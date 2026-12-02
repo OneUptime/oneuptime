@@ -84,6 +84,23 @@ Aggiungi questo alla tua configurazione MCP (vedi [VS Code con GitHub Copilot](#
   }
 }
 ```
+@tab ChatGPT
+In ChatGPT, apri Impostazioni > App e connettori, scegli Crea e inserisci `https://oneuptime.com/mcp`. ChatGPT ti chiede di accedere a OneUptime la prima volta che gli servono i tuoi dati.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Quindi esegui `codex mcp login oneuptime` per accedere.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 Qualsiasi altro client che supporta l'autorizzazione MCP funziona allo stesso modo: dagli l'indirizzo e scopre da solo tutto il resto. Vedi [Accedere (OAuth 2.1)](#accedere-oauth-21) per il protocollo.
@@ -205,6 +222,32 @@ La variabile di input con `"password": true` chiede la chiave all'avvio del serv
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

@@ -100,7 +100,13 @@
     "toggleWrap": "줄 바꿈 전환",
     "linkCopied": "링크 복사됨",
     "zoomImage": "클릭하여 이미지 확대",
-    "closePreview": "이미지 미리보기 닫기"
+    "closePreview": "이미지 미리보기 닫기",
+    "searchFilterAll": "전체",
+    "searchFilterLabel": "검색 범위 필터",
+    "searchRecent": "최근",
+    "searchClearRecent": "지우기",
+    "searchQuickStarts": "인기 시작 페이지",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "시작하기",

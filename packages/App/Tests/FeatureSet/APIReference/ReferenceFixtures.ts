@@ -258,12 +258,36 @@ export const PAGE_FIXTURES: Record<string, PageFixture> = {
   introduction: {
     page: "introduction",
     slug: "introduction",
-    pageData: { featuredResources: FIXTURE_RESOURCES },
+    pageData: {
+      featuredResources: FIXTURE_RESOURCES,
+      apiBaseUrl: "https://oneuptime.com/api",
+      quickstartExamples: fixtureCodeExamples({
+        query: {},
+        select: { _id: true, name: true },
+        limit: 10,
+        skip: 0,
+      }),
+      quickstartResponse: JSON.stringify(
+        {
+          data: [{ _id: "monitor-id", name: "Production API" }],
+          count: 1,
+          skip: 0,
+          limit: 10,
+        },
+        null,
+        2,
+      ),
+    },
   },
   authentication: {
     page: "authentication",
     slug: "authentication",
-    pageData: {},
+    pageData: {
+      hostUrl: "https://oneuptime.com",
+      authExamples: fixtureCodeExamples({
+        select: { name: true, monitorType: true },
+      }),
+    },
   },
   pagination: {
     page: "pagination",

@@ -100,7 +100,13 @@
     "toggleWrap": "Activer/désactiver le retour à la ligne",
     "linkCopied": "Lien copié",
     "zoomImage": "Cliquer pour agrandir l’image",
-    "closePreview": "Fermer l’aperçu"
+    "closePreview": "Fermer l’aperçu",
+    "searchFilterAll": "Tout",
+    "searchFilterLabel": "Filtrer la portée de recherche",
+    "searchRecent": "Récents",
+    "searchClearRecent": "Effacer",
+    "searchQuickStarts": "Points de départ populaires",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Bien démarrer",

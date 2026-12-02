@@ -1,12 +1,23 @@
 import { Alert, Linking, Share } from "react-native";
 import { getServerUrl } from "../storage/serverUrl";
 
-export type DashboardRecordKind = "incident" | "alert" | "monitor";
+export type DashboardRecordKind =
+  | "incident"
+  | "alert"
+  | "monitor"
+  | "incident-episode"
+  | "alert-episode"
+  | "security-case"
+  | "scheduled-maintenance";
 
 const RECORD_PATH_SEGMENT: Readonly<Record<DashboardRecordKind, string>> = {
   incident: "incidents",
   alert: "alerts",
   monitor: "monitors",
+  "incident-episode": "incidents/episodes",
+  "alert-episode": "alerts/episodes",
+  "security-case": "security-events/cases",
+  "scheduled-maintenance": "scheduled-maintenance-events",
 };
 
 export function buildDashboardRecordUrl(data: {

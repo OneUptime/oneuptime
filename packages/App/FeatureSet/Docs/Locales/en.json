@@ -100,7 +100,13 @@
     "toggleWrap": "Toggle line wrap",
     "linkCopied": "Link copied",
     "zoomImage": "Click to enlarge image",
-    "closePreview": "Close image preview"
+    "closePreview": "Close image preview",
+    "searchFilterAll": "All",
+    "searchFilterLabel": "Filter search scope",
+    "searchRecent": "Recent",
+    "searchClearRecent": "Clear",
+    "searchQuickStarts": "Popular starting points",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Get Started",

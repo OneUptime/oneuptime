@@ -100,7 +100,13 @@
     "toggleWrap": "Växla radbrytning",
     "linkCopied": "Länk kopierad",
     "zoomImage": "Klicka för att förstora bilden",
-    "closePreview": "Stäng bildförhandsvisning"
+    "closePreview": "Stäng bildförhandsvisning",
+    "searchFilterAll": "Alla",
+    "searchFilterLabel": "Filtrera sökområde",
+    "searchRecent": "Senaste",
+    "searchClearRecent": "Rensa",
+    "searchQuickStarts": "Populära startpunkter",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Kom igång",

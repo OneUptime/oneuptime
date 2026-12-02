@@ -9,6 +9,12 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import UnsavedChanges from "../../Utils/NewVersion/UnsavedChanges";
 import {
+  getSubmitShortcutAriaKeyShortcuts,
+  getSubmitShortcutHint,
+  isDestructiveButtonStyle,
+  isSubmitShortcutEvent,
+} from "../../Utils/SubmitShortcut";
+import {
   bringFieldInErrorIntoView,
   focusInvalidControl,
 } from "../../Utils/BringIntoView";
@@ -34,7 +40,7 @@ import Steps from "./Steps/Steps";
 import Field, { FormFieldCollapsibleSection } from "./Types/Field";
 import Fields from "./Types/Fields";
 import FormFieldSchemaType from "./Types/FormFieldSchemaType";
-import { FormStep } from "./Types/FormStep";
+import { FormStep, FormStepState } from "./Types/FormStep";
 import FormValues from "./Types/FormValues";
 import Validation from "./Validation";
 import { isFormSectionConfigured } from "./Utils/AdvancedFormSection";
@@ -1527,6 +1533,43 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
       currentFormStepId && formSteps && formSteps.length > 1,
     );
 
+    const effectiveSubmitButtonStyle: ButtonStyleType =
+      props.submitButtonStyleType ?? ButtonStyleType.PRIMARY;
+    const isSubmitButtonBusy: boolean = Boolean(
+      isLoading || isDropdownOptionsLoading,
+    );
+    const isDestructiveSubmit: boolean = isDestructiveButtonStyle(
+      effectiveSubmitButtonStyle,
+    );
+    const showSubmitShortcutHint: boolean =
+      effectiveSubmitButtonStyle === ButtonStyleType.PRIMARY &&
+      !isSubmitButtonBusy &&
+      !isDestructiveSubmit;
+
+    /*
+     * Universal Cmd/Ctrl+Enter submission for forms that own their own footer
+     * buttons. When hideSubmitButton is true, the hosting Modal or SideOver
+     * owns the submit shortcut and its safety guards.
+     */
+    const handleFormKeyDown: (
+      event: React.KeyboardEvent<HTMLDivElement>,
+    ) => void = (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (!showSubmitButton || !isSubmitShortcutEvent(event)) {
+        return;
+      }
+
+      if (isSubmitButtonBusy || isDestructiveSubmit) {
+        return;
+      }
+
+      if (!footer.showActionButton && !footer.showNextButton) {
+        return;
+      }
+
+      event.preventDefault();
+      submitForm();
+    };
+
     return (
       <div
         className="row"
@@ -1535,6 +1578,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         data-unsaved-changes-scope="form"
         onPointerDownCapture={noteReaderActed}
         onKeyDownCapture={noteReaderActed}
+        onKeyDown={handleFormKeyDown}
         onClickCapture={noteReaderActed}
         onInputCapture={noteReaderActed}
         onChangeCapture={noteReaderActed}
@@ -1581,34 +1625,154 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                 className={`${showsStepList ? "w-auto pt-6" : "w-full pt-1"}`}
                 style={{ flex: "1 1 auto" }}
               >
-                {showsStepList && activeStep && (
-                  <div className="mb-5 flex items-center justify-between gap-3 lg:hidden">
-                    <p
-                      className="ml-auto text-right text-sm text-gray-500 lg:hidden"
-                      role="status"
+                {showsStepList && activeStep && formSteps && (
+                  <div
+                    className="mb-5 lg:hidden"
+                    data-testid="form-compact-steps"
+                  >
+                    <div className="flex items-baseline justify-between gap-3">
+                      <p
+                        className="flex flex-wrap items-baseline gap-x-2 text-xs font-medium text-gray-500 lg:hidden"
+                        role="status"
+                      >
+                        {/*
+                         * Counted in the reader's digits, as every other count
+                         * on the page: "مرحله ۱ از ۲" in Persian, Latin digits
+                         * in Arabic and every other language (#7933). A plain
+                         * number went into the sentence as String() wrote it.
+                         */}
+                        {translator.translateTemplate(
+                          "Step {{current}} of {{total}}",
+                          {
+                            current: translator.formatNumber(
+                              activeStepIndex + 1,
+                            ),
+                            total: translator.formatNumber(formSteps.length),
+                          },
+                        )}
+                        <span className="text-sm font-semibold text-gray-900">
+                          {activeStep.isTitleProductName
+                            ? activeStep.title
+                            : translateString(activeStep.title) ??
+                              activeStep.title}
+                        </span>
+                      </p>
+                    </div>
+
+                    <div
+                      className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-200"
+                      aria-hidden="true"
+                      data-testid="form-compact-steps-progress"
                     >
-                      {/*
-                       * Counted in the reader's digits, as every other count
-                       * on the page: "مرحله ۱ از ۲" in Persian, Latin digits
-                       * in Arabic and every other language (#7933). A plain
-                       * number went into the sentence as String() wrote it.
-                       */}
-                      {translator.translateTemplate(
-                        "Step {{current}} of {{total}}",
-                        {
-                          current: translator.formatNumber(activeStepIndex + 1),
-                          total: translator.formatNumber(
-                            formSteps?.length || 0,
-                          ),
-                        },
-                      )}
-                      <span className="block font-medium text-gray-900">
-                        {activeStep.isTitleProductName
-                          ? activeStep.title
-                          : translateString(activeStep.title) ??
-                            activeStep.title}
-                      </span>
-                    </p>
+                      <div
+                        className="h-full rounded-full bg-indigo-600 transition-all duration-200 ease-out motion-reduce:transition-none"
+                        style={{
+                          width: `${Math.round(
+                            ((activeStepIndex + 1) / formSteps.length) * 100,
+                          )}%`,
+                        }}
+                      />
+                    </div>
+
+                    <ol
+                      role="list"
+                      className="mt-2.5 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+                      data-testid="form-compact-steps-list"
+                    >
+                      {formSteps.map((step: FormStep<T>, index: number) => {
+                        const stepTitle: string = step.isTitleProductName
+                          ? step.title
+                          : translateString(step.title) ?? step.title;
+
+                        let state: FormStepState = FormStepState.INACTIVE;
+
+                        if (activeStepIndex > index) {
+                          state = FormStepState.COMPLETED;
+                        } else if (activeStepIndex === index) {
+                          state = FormStepState.ACTIVE;
+                        }
+
+                        const isClickable: boolean =
+                          state === FormStepState.COMPLETED ||
+                          (state === FormStepState.INACTIVE &&
+                            Boolean(props.allowAnyStepNavigation));
+
+                        if (isClickable) {
+                          return (
+                            <li key={step.id} className="shrink-0">
+                              <button
+                                type="button"
+                                data-testid={`compact-form-step-${step.id}`}
+                                onClick={() => {
+                                  setCurrentFormStepId(step.id);
+                                }}
+                                className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-1 text-xs font-medium text-gray-700 transition-colors duration-150 ease-out hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                              >
+                                {state === FormStepState.COMPLETED ? (
+                                  <svg
+                                    className="h-3.5 w-3.5 shrink-0 text-indigo-600"
+                                    viewBox="0 0 20 20"
+                                    fill="currentColor"
+                                    aria-hidden="true"
+                                  >
+                                    <path
+                                      fillRule="evenodd"
+                                      d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 10-1.06 1.061l2.5 2.5a.75.75 0 001.137-.089l4-5.5z"
+                                      clipRule="evenodd"
+                                    />
+                                  </svg>
+                                ) : (
+                                  <span
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full bg-gray-300"
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span className="whitespace-nowrap">
+                                  {stepTitle}
+                                </span>
+                              </button>
+                            </li>
+                          );
+                        }
+
+                        if (state === FormStepState.ACTIVE) {
+                          return (
+                            <li key={step.id} className="shrink-0">
+                              <span
+                                aria-current="step"
+                                data-testid={`compact-form-step-${step.id}`}
+                                className="inline-flex items-center gap-1.5 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-200 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                              >
+                                <span
+                                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-600"
+                                  aria-hidden="true"
+                                />
+                                <span className="whitespace-nowrap">
+                                  {stepTitle}
+                                </span>
+                              </span>
+                            </li>
+                          );
+                        }
+
+                        return (
+                          <li key={step.id} className="shrink-0">
+                            <span
+                              data-testid={`compact-form-step-${step.id}`}
+                              className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-gray-50 px-2.5 py-1 text-xs font-medium text-gray-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:px-3"
+                            >
+                              <span
+                                className="h-1.5 w-1.5 shrink-0 rounded-full bg-gray-300"
+                                aria-hidden="true"
+                              />
+                              <span className="whitespace-nowrap">
+                                {stepTitle}
+                              </span>
+                            </span>
+                          </li>
+                        );
+                      })}
+                    </ol>
                   </div>
                 )}
                 {props.error && !serverErrorFieldName && (
@@ -1629,7 +1793,10 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                   </div>
                 )}
 
-                <div>
+                <div
+                  key={currentFormStepId ?? "single"}
+                  className={showsStepList ? "ou-animate-panel-in" : undefined}
+                >
                   {(() => {
                     const currentStep: FormStep<T> | undefined =
                       formSteps?.find((step: FormStep<T>) => {
@@ -1914,10 +2081,19 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                         isLoading={
                           isLoading || isDropdownOptionsLoading || false
                         }
-                        buttonStyle={
-                          props.submitButtonStyleType || ButtonStyleType.PRIMARY
-                        }
+                        buttonStyle={effectiveSubmitButtonStyle}
                         style={primaryButtonStyle}
+                        shortcutHint={
+                          showSubmitShortcutHint
+                            ? getSubmitShortcutHint()
+                            : undefined
+                        }
+                        isShortcutHintVisualOnly={showSubmitShortcutHint}
+                        ariaKeyShortcuts={
+                          showSubmitShortcutHint
+                            ? getSubmitShortcutAriaKeyShortcuts()
+                            : undefined
+                        }
                       />
                     </div>
                   )}

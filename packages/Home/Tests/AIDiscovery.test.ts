@@ -557,6 +557,10 @@ describe("the resellers, for machines", () => {
     expect(md).toContain(
       "- [SLEXN](https://www.slexn.com) (슬렉슨), Seoul, South Korea: Software solutions and consulting.",
     );
+    expect(md).toContain("### Europe, Middle East and Africa");
+    expect(md).toContain(
+      "- [QBS Software](https://www.qbssoftware.com), United Kingdom: Software distribution, through more than 6,000 reseller partners across EMEA.",
+    );
   });
 
   test("/resellers.md says how to become one, and where to write", () => {
@@ -729,7 +733,7 @@ describe("the cloud marketplaces, for machines", () => {
       md.split("\n").filter((line: string): boolean => {
         return line.startsWith("### ");
       }),
-    ).toEqual(["### Asia Pacific"]);
+    ).toEqual(["### Asia Pacific", "### Europe, Middle East and Africa"]);
   });
 
   test("pricing markdown names OneUptime Cloud's public listings under the plans", () => {

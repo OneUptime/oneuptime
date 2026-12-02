@@ -22,7 +22,7 @@ export interface StatePickerItem {
 
 interface StatePickerSheetProps {
   visible: boolean;
-  recordLabel: "incident" | "alert";
+  recordLabel: string;
   states: StatePickerItem[];
   currentStateId?: string;
   isSubmitting: boolean;

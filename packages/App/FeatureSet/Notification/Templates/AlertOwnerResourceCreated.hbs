@@ -9,8 +9,6 @@
   project". Same pattern as StatusPageSubscriberReport.hbs.
 --}}
 {{> Logo this}}
-{{> EmailTitle title=(concat "Alert " alertNumber ": " alertTitle) }}
-
 {{!--
   Severity is the "how bad is this" signal and used to render as one more grey
   row indistinguishable from "Declared By". `{{#if}}`, not
@@ -20,6 +18,7 @@
 {{#if severityBadgeText}}
 {{> SeverityBadge badgeText=severityBadgeText badgeColor=severityColor badgeTextColor=severityTextColor }}
 {{/if}}
+{{> EmailTitle title=(concat "Alert " alertNumber ": " alertTitle) }}
 
 {{#if flapWarning}}
 {{> WarningBanner text=flapWarning }}

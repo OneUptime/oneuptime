@@ -22,6 +22,11 @@
                 aria-label="<%= t('ui.closeSearch') %>"
                 class="docs-kbd inline-flex cursor-pointer items-center px-1.5 py-1 text-[11px] font-medium">ESC</button>
     </div>
+    <div id="search-filters" class="docs-search__filters" role="group" aria-label="<%= t('ui.searchFilterLabel') %>">
+        <button type="button" data-search-scope="all" aria-pressed="true" class="docs-search__pill is-active"><%- t('ui.searchFilterAll') %></button>
+        <button type="button" data-search-scope="docs" aria-pressed="false" class="docs-search__pill"><%- t('ui.docs') %></button>
+        <button type="button" data-search-scope="api" aria-pressed="false" class="docs-search__pill"><%- t('ui.apiReference') %></button>
+    </div>
     <div id="search-results" class="docs-search__results" role="listbox" aria-label="<%= t('ui.searchAriaLabel') %>"></div>
     <div class="docs-search__footer">
         <span class="docs-search__hint"><kbd class="docs-kbd px-1 py-0.5">&uarr;</kbd><kbd class="docs-kbd px-1 py-0.5">&darr;</kbd> <%- t('ui.searchHintNavigate') %></span>

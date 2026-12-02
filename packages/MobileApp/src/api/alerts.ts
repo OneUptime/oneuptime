@@ -152,7 +152,17 @@ export async function fetchAlertById(
       "/api/alert/get-list?skip=0&limit=1",
       {
         query: { _id: alertId },
-        select: { ...baseSelect, remediationNotes: true },
+        select: {
+          ...baseSelect,
+          remediationNotes: true,
+          alertEpisodeId: true,
+          alertEpisode: {
+            _id: true,
+            title: true,
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+          },
+        },
         sort: {},
       },
       {

@@ -53,7 +53,65 @@ function dataFor(projectId) {
   }
   const incidentEpisodes = [{ ...incidents[0], _id: "incident-episode-1", title: "Checkout service degradation", episodeNumber: 36, episodeNumberWithPrefix: "IE-36", incidentCount: 2, incidents, lastIncidentAddedAt: now }];
   const alertEpisodes = [{ ...alerts[0], _id: "alert-episode-1", title: "Database resource pressure", episodeNumber: 18, episodeNumberWithPrefix: "AE-18", alertCount: 2, alerts, lastAlertAddedAt: now }];
-  return { monitors, incidents, alerts, incidentEpisodes, alertEpisodes, ownership };
+  const maintenanceStates = [
+    { _id: "sm-state-scheduled", name: "Scheduled", color: { r: 245, g: 158, b: 11 }, order: 1, isScheduledState: true, isOngoingState: false, isEndedState: false, isResolvedState: false },
+    { _id: "sm-state-ongoing", name: "Ongoing", color: { r: 37, g: 99, b: 235 }, order: 2, isScheduledState: false, isOngoingState: true, isEndedState: false, isResolvedState: false },
+    { _id: "sm-state-completed", name: "Completed", color: { r: 16, g: 185, b: 129 }, order: 3, isScheduledState: false, isOngoingState: false, isEndedState: true, isResolvedState: true },
+  ];
+  const scheduledMaintenances = [
+    {
+      _id: "sm-1",
+      projectId,
+      title: staging ? "Staging Replica Failover" : "Primary PostgreSQL 17 Upgrade",
+      description: "Rolling upgrade of the primary database cluster with brief read-only failover.",
+      scheduledMaintenanceNumber: 14,
+      scheduledMaintenanceNumberWithPrefix: "SM-14",
+      startsAt: "2026-09-10T09:00:00Z",
+      endsAt: "2026-09-10T12:00:00Z",
+      createdAt: "2026-09-08T10:00:00Z",
+      currentScheduledMaintenanceStateId: maintenanceStates[1]._id,
+      currentScheduledMaintenanceState: maintenanceStates[1],
+      monitors: [monitors[0], monitors[1]],
+      statusPages: [{ _id: "sp-1", name: "Acme Public Status" }],
+      labels: [labels[1]],
+      isVisibleOnStatusPage: true,
+    },
+    {
+      _id: "sm-2",
+      projectId,
+      title: "Edge TLS Certificate Rotation",
+      description: "Zero-downtime certificate rotation across edge gateways.",
+      scheduledMaintenanceNumber: 15,
+      scheduledMaintenanceNumberWithPrefix: "SM-15",
+      startsAt: "2026-09-11T02:00:00Z",
+      endsAt: "2026-09-11T04:00:00Z",
+      createdAt: "2026-09-09T10:00:00Z",
+      currentScheduledMaintenanceStateId: maintenanceStates[0]._id,
+      currentScheduledMaintenanceState: maintenanceStates[0],
+      monitors: [monitors[0]],
+      statusPages: [{ _id: "sp-1", name: "Acme Public Status" }],
+      labels: [labels[0]],
+      isVisibleOnStatusPage: true,
+    },
+    {
+      _id: "sm-3",
+      projectId,
+      title: "Redis Cluster Minor Patch",
+      description: "Completed memory compaction and patch upgrade.",
+      scheduledMaintenanceNumber: 13,
+      scheduledMaintenanceNumberWithPrefix: "SM-13",
+      startsAt: "2026-09-09T01:00:00Z",
+      endsAt: "2026-09-09T02:30:00Z",
+      createdAt: "2026-09-07T09:00:00Z",
+      currentScheduledMaintenanceStateId: maintenanceStates[2]._id,
+      currentScheduledMaintenanceState: maintenanceStates[2],
+      monitors: [monitors[1]],
+      statusPages: [{ _id: "sp-1", name: "Acme Public Status" }],
+      labels: [],
+      isVisibleOnStatusPage: true,
+    },
+  ];
+  return { monitors, incidents, alerts, incidentEpisodes, alertEpisodes, maintenanceStates, scheduledMaintenances, ownership };
 }
 
 // A list's filters as the app sends them (api/recordFilters.ts), answered as the server would.
@@ -224,6 +282,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
   const securityState = { cases: securityCasesFor(user), runs: securityRunsFor(), notes: [{ _id: "0e7e0000-0001-4000-8000-000000000001", note: "Called Alice: she is at home and did not sign in.", createdAt: "2026-09-10T09:55:00Z", createdByUser: priya }] };
   const overrides = new Map();
   const feeds = new Map();
+  const maintenanceStateOverrides = new Map();
   await page.clock.setFixedTime(new Date(now));
   await page.addInitScript(({ tokens: storedTokens, signedIn: authenticated }) => {
     if (!sessionStorage.getItem("preview-initialized")) {
@@ -388,6 +447,28 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
     else if (url.pathname.includes("/monitor/get-list")) { rows = data.monitors; }
     else if (url.pathname.includes("/incident-episode/get-list")) { rows = data.incidentEpisodes; }
     else if (url.pathname.includes("/alert-episode/get-list")) { rows = data.alertEpisodes; }
+    else if (url.pathname === "/api/scheduled-maintenance-state/get-list") { rows = data.maintenanceStates; }
+    else if (url.pathname === "/api/scheduled-maintenance/get-list") {
+      rows = data.scheduledMaintenances.map((item) => {
+        const overriddenStateId = maintenanceStateOverrides.get(`${projectId}:${item._id}`);
+        if (!overriddenStateId) { return item; }
+        const matched = data.maintenanceStates.find((s) => { return s._id === overriddenStateId; });
+        return matched ? { ...item, currentScheduledMaintenanceStateId: matched._id, currentScheduledMaintenanceState: matched } : item;
+      });
+    }
+    else if (url.pathname === "/api/scheduled-maintenance-state-timeline") {
+      mutations.push({ path: url.pathname, projectId, body });
+      if (body.data?.scheduledMaintenanceId && body.data?.scheduledMaintenanceStateId) {
+        maintenanceStateOverrides.set(
+          `${projectId}:${body.data.scheduledMaintenanceId}`,
+          body.data.scheduledMaintenanceStateId,
+        );
+      }
+      return reply({});
+    }
+    else if (url.pathname === "/api/scheduled-maintenance-feed/get-list") {
+      rows = [{ _id: "sm-feed-1", feedInfoInMarkdown: "Maintenance moved to **Ongoing**.", displayColor: { r: 37, g: 99, b: 235 }, postedAt: "2026-09-10T09:05:00Z", createdAt: "2026-09-10T09:05:00Z" }];
+    }
     else if (url.pathname.includes("/incident-state/get-list") || url.pathname.includes("/alert-state/get-list")) { rows = states; }
     else if (url.pathname.includes("/monitor-status/get-list")) { rows = statuses; }
     else if (url.pathname.includes("-note/get-list")) { rows = [{ _id: "note-1", note: "Investigating database connections. Next update in 15 minutes.", createdAt: "2026-09-10T09:50:00Z", createdByUser: user }]; }

@@ -84,6 +84,23 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
   }
 }
 ```
+@tab ChatGPT
+在 ChatGPT 中打开设置 > 应用和连接器，选择创建，然后输入 `https://oneuptime.com/mcp`。ChatGPT 首次需要您的数据时，会请您登录 OneUptime。
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+然后运行 `codex mcp login oneuptime` 登录。
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 任何其他支持 MCP 授权的客户端都以相同方式工作：把地址交给它，它会自己发现其余的一切。协议请参见 [登录（OAuth 2.1）](#登录oauth-21)。
@@ -205,6 +222,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

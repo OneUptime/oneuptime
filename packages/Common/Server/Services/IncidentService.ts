@@ -1,4 +1,7 @@
 import DatabaseConfig from "../DatabaseConfig";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+} from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import MonitorOpenRecords from "../Utils/Monitor/MonitorOpenRecords";
 import MonitorIncidentPause, {
   MonitorHeldStatus,
@@ -5072,6 +5075,10 @@ ${FeedMarkdown.asMarkdown(incident.remediationNotes || "No remediation notes pro
           appendMessageBlocks: incidentCreateMessageBlocks,
           sendWorkspaceNotification: true,
           announcesRecord: true,
+          keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+            WorkspaceLiveMessageAnnouncementRecordType.Incident,
+            incident.id!,
+          ),
         },
       });
     } catch (error) {

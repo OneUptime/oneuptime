@@ -40,6 +40,10 @@ export interface JSONSchema {
  * and destructiveHint to require confirmation before dangerous ones.
  */
 export interface ToolAnnotations {
+  /*
+   * The tool's own title, set when it is listed (getListedToolAnnotations in
+   * Tools/ToolAnnotations), not where a tool is made.
+   */
   title?: string;
   readOnlyHint?: boolean;
   destructiveHint?: boolean;

@@ -4,9 +4,15 @@
  * The hints every tool carries, each one stated outright. Clients read them
  * to decide what to run without asking: Claude runs a read-only tool on its
  * own and always asks before a destructive one. MCP directories hold every
- * tool to them: the Claude Connectors Directory requires a readOnlyHint or a
- * destructiveHint on each tool, and ChatGPT's app directory requires
- * readOnlyHint, destructiveHint and openWorldHint, each set to true or false.
+ * tool to them: the Claude Connectors Directory requires a title annotation
+ * and a readOnlyHint or a destructiveHint on each tool, and ChatGPT's app
+ * directory requires readOnlyHint, destructiveHint and openWorldHint, each
+ * set to true or false.
+ *
+ * A tool's title is given once, on the tool, and listed twice: as its
+ * `title`, which MCP's 2025-06-18 spec and ChatGPT name a tool by, and as
+ * `annotations.title`, the older place, which the Claude Connectors
+ * Directory reads (getListedToolAnnotations, below).
  *
  * Every tool that changes something is destructive. Most writes in OneUptime
  * overwrite or delete a record, move an incident or an alert to another
@@ -97,4 +103,32 @@ export function writeToolAnnotations(options?: {
     openWorldHint: options?.openWorld === true,
     ...(options?.idempotent ? { idempotentHint: true } : {}),
   };
+}
+
+/*
+ * The annotations a tool is listed with in tools/list (Handlers/ToolHandler):
+ * its hints, and its title. The Claude Connectors Directory names a tool in
+ * its listing by annotations.title, and its submission portal flags every
+ * tool without one ("Missing title annotation"); MCP's 2025-06-18 spec and
+ * ChatGPT name it by the title on the tool. The spec allows both, so every
+ * tool says it in both, in the same words, from the one title it is given.
+ */
+export function getListedToolAnnotations(tool: {
+  title?: string | undefined;
+  annotations?: ToolAnnotations | undefined;
+}): ToolAnnotations | undefined {
+  if (!tool.title) {
+    return tool.annotations;
+  }
+
+  // The title first, where MCP's ToolAnnotations has it, then the hints.
+  const annotations: ToolAnnotations = {
+    title: tool.title,
+    ...tool.annotations,
+  };
+
+  // Its own title, should its hints have been given another.
+  annotations.title = tool.title;
+
+  return annotations;
 }

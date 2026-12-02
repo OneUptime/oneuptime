@@ -26,6 +26,7 @@ import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import { createWhatsAppMessageFromTemplate } from "Common/Server/Utils/WhatsAppTemplateUtil";
 import Markdown, { MarkdownContentType } from "Common/Server/Types/Markdown";
 import EmailColorUtil from "Common/Utils/Email/EmailColorUtil";
+import EmailPreheaderUtil from "Common/Utils/Email/EmailPreheaderUtil";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import MonitorStatusTimeline from "Common/Models/DatabaseModels/MonitorStatusTimeline";
@@ -415,17 +416,31 @@ async function notifyOwnersOfStatusChange(data: {
       MarkdownContentType.Email,
     )) || "";
 
+  const rootCausePlainText: string = Markdown.convertToPlainText(
+    monitorStatusTimeline.rootCause || "",
+  );
+
+  // Build the "Was X for Y" string
+  const previousStatusDurationText: string =
+    previousStatus?.name && previousStatusDuration
+      ? `Was ${previousStatus.name} for ${previousStatusDuration}`
+      : "";
+
+  const preheader: string = EmailPreheaderUtil.build([
+    previousStatus?.name
+      ? `${previousStatus.name} → ${monitorStatus!.name!}`
+      : monitorStatus!.name!,
+    previousStatusDurationText,
+    rootCausePlainText,
+    monitorStatusTimeline.project?.name,
+  ]);
+
   for (const user of delivery.owners) {
     await delivery.tell(user, async (): Promise<void> => {
-      // Build the "Was X for Y" string
-      const previousStatusDurationText: string =
-        previousStatus?.name && previousStatusDuration
-          ? `Was ${previousStatus.name} for ${previousStatusDuration}`
-          : "";
-
       const vars: Dictionary<string> = {
         monitorName: monitor.name!,
         projectName: monitorStatusTimeline.project!.name!,
+        preheader: preheader,
         currentStatus: monitorStatus!.name!,
         ...EmailColorUtil.getTemplateVariables(
           "currentStatus",

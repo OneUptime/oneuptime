@@ -155,7 +155,17 @@ export async function fetchIncidentById(
       "/api/incident/get-list?skip=0&limit=1",
       {
         query: { _id: incidentId },
-        select: { ...baseSelect, remediationNotes: true },
+        select: {
+          ...baseSelect,
+          remediationNotes: true,
+          incidentEpisodeId: true,
+          incidentEpisode: {
+            _id: true,
+            title: true,
+            episodeNumber: true,
+            episodeNumberWithPrefix: true,
+          },
+        },
         sort: {},
       },
       {

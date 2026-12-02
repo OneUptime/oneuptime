@@ -413,6 +413,8 @@ describe("IncidentOwner:SendCreatedResourceEmail worker", () => {
       incidentTitle: "Checkout is down",
       incidentNumber: "#12",
       projectName: "Acme Status",
+      preheader:
+        "Major · Identified · Checkout Monitor, Payments Monitor · The primary database ran out of disk · Acme Status",
       currentState: "Identified",
       incidentDescription: expectedDescriptionHtml,
       resourcesAffected: "Checkout Monitor, Payments Monitor",

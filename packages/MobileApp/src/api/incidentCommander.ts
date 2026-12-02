@@ -14,6 +14,58 @@ import type { ColorField, NoteItem } from "./types";
  *   - Reading and posting Public Status Page updates + reach preview
  */
 
+export type CommanderRecordKind =
+  | "incident"
+  | "alert"
+  | "incident-episode"
+  | "alert-episode";
+
+interface CommanderRecordMeta {
+  recordPath: string;
+  userOwnerPath: string;
+  teamOwnerPath: string;
+  recordIdColumn: string;
+  severityIdColumn: string;
+  isIncidentFamily: boolean;
+}
+
+const COMMANDER_RECORD_META: Readonly<
+  Record<CommanderRecordKind, CommanderRecordMeta>
+> = {
+  incident: {
+    recordPath: "/api/incident",
+    userOwnerPath: "/api/incident-owner-user",
+    teamOwnerPath: "/api/incident-owner-team",
+    recordIdColumn: "incidentId",
+    severityIdColumn: "incidentSeverityId",
+    isIncidentFamily: true,
+  },
+  alert: {
+    recordPath: "/api/alert",
+    userOwnerPath: "/api/alert-owner-user",
+    teamOwnerPath: "/api/alert-owner-team",
+    recordIdColumn: "alertId",
+    severityIdColumn: "alertSeverityId",
+    isIncidentFamily: false,
+  },
+  "incident-episode": {
+    recordPath: "/api/incident-episode",
+    userOwnerPath: "/api/incident-episode-owner-user",
+    teamOwnerPath: "/api/incident-episode-owner-team",
+    recordIdColumn: "incidentEpisodeId",
+    severityIdColumn: "incidentSeverityId",
+    isIncidentFamily: true,
+  },
+  "alert-episode": {
+    recordPath: "/api/alert-episode",
+    userOwnerPath: "/api/alert-episode-owner-user",
+    teamOwnerPath: "/api/alert-episode-owner-team",
+    recordIdColumn: "alertEpisodeId",
+    severityIdColumn: "alertSeverityId",
+    isIncidentFamily: false,
+  },
+};
+
 export interface SeverityOption {
   _id: string;
   name: string;
@@ -301,6 +353,26 @@ export async function createIncident(
   };
 }
 
+export async function updateRecordSeverity(
+  projectId: string,
+  kind: CommanderRecordKind,
+  recordId: string,
+  severityId: string,
+): Promise<void> {
+  const meta: CommanderRecordMeta = COMMANDER_RECORD_META[kind];
+  await apiClient.put(
+    `${meta.recordPath}/${encodeURIComponent(recordId)}`,
+    {
+      data: {
+        [meta.severityIdColumn]: severityId,
+      },
+    },
+    {
+      headers: { tenantid: projectId },
+    },
+  );
+}
+
 export async function updateIncidentSeverity(
   projectId: string,
   incidentId: string,
@@ -339,12 +411,12 @@ export async function updateAlertSeverity(
 
 export async function fetchRecordUserOwnerRows(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   recordId: string,
 ): Promise<RecordUserOwnerRow[]> {
-  const path: string =
-    kind === "incident" ? "/api/incident-owner-user" : "/api/alert-owner-user";
-  const recordIdColumn: string = kind === "incident" ? "incidentId" : "alertId";
+  const meta: CommanderRecordMeta = COMMANDER_RECORD_META[kind];
+  const path: string = meta.userOwnerPath;
+  const recordIdColumn: string = meta.recordIdColumn;
 
   const response: AxiosResponse = await apiClient.post(
     `${path}/get-list?skip=0&limit=100`,
@@ -403,13 +475,13 @@ export async function fetchRecordUserOwnerRows(
 
 export async function addRecordUserOwner(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   recordId: string,
   userId: string,
 ): Promise<void> {
-  const path: string =
-    kind === "incident" ? "/api/incident-owner-user" : "/api/alert-owner-user";
-  const recordIdColumn: string = kind === "incident" ? "incidentId" : "alertId";
+  const meta: CommanderRecordMeta = COMMANDER_RECORD_META[kind];
+  const path: string = meta.userOwnerPath;
+  const recordIdColumn: string = meta.recordIdColumn;
 
   await apiClient.post(
     path,
@@ -428,11 +500,10 @@ export async function addRecordUserOwner(
 
 export async function removeRecordUserOwner(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   ownerRowId: string,
 ): Promise<void> {
-  const path: string =
-    kind === "incident" ? "/api/incident-owner-user" : "/api/alert-owner-user";
+  const path: string = COMMANDER_RECORD_META[kind].userOwnerPath;
 
   await apiClient.delete(`${path}/${ownerRowId}`, {
     headers: { tenantid: projectId },
@@ -464,24 +535,37 @@ export async function fetchProjectOnCallPolicies(
 export async function executeOnCallPolicyForRecord(
   projectId: string,
   input: {
-    kind: "incident" | "alert";
+    kind: CommanderRecordKind;
     recordId: string;
     onCallDutyPolicyId: string;
     isObserverPage?: boolean;
   },
 ): Promise<void> {
-  const data: Record<string, unknown> = {
-    projectId,
-    onCallDutyPolicyId: input.onCallDutyPolicyId,
-    ...(input.kind === "incident"
+  const triggerPayload: Record<string, unknown> =
+    input.kind === "incident"
       ? {
           triggeredByIncidentId: input.recordId,
           userNotificationEventType: "Incident Created",
         }
-      : {
-          triggeredByAlertId: input.recordId,
-          userNotificationEventType: "Alert Created",
-        }),
+      : input.kind === "alert"
+        ? {
+            triggeredByAlertId: input.recordId,
+            userNotificationEventType: "Alert Created",
+          }
+        : input.kind === "incident-episode"
+          ? {
+              triggeredByIncidentEpisodeId: input.recordId,
+              userNotificationEventType: "Incident Episode Created",
+            }
+          : {
+              triggeredByAlertEpisodeId: input.recordId,
+              userNotificationEventType: "Alert Episode Created",
+            };
+
+  const data: Record<string, unknown> = {
+    projectId,
+    onCallDutyPolicyId: input.onCallDutyPolicyId,
+    ...triggerPayload,
     ...(input.isObserverPage ? { isObserverPage: true } : {}),
   };
 
@@ -593,12 +677,12 @@ function isSoftPermissionOrNotFound(err: unknown): boolean {
 
 export async function fetchRecordTeamOwnerRows(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   recordId: string,
 ): Promise<RecordTeamOwnerRow[]> {
-  const path: string =
-    kind === "incident" ? "/api/incident-owner-team" : "/api/alert-owner-team";
-  const recordIdColumn: string = kind === "incident" ? "incidentId" : "alertId";
+  const meta: CommanderRecordMeta = COMMANDER_RECORD_META[kind];
+  const path: string = meta.teamOwnerPath;
+  const recordIdColumn: string = meta.recordIdColumn;
 
   const response: AxiosResponse = await apiClient.post(
     `${path}/get-list?skip=0&limit=100`,
@@ -649,13 +733,13 @@ export async function fetchRecordTeamOwnerRows(
 
 export async function addRecordTeamOwner(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   recordId: string,
   teamId: string,
 ): Promise<void> {
-  const path: string =
-    kind === "incident" ? "/api/incident-owner-team" : "/api/alert-owner-team";
-  const recordIdColumn: string = kind === "incident" ? "incidentId" : "alertId";
+  const meta: CommanderRecordMeta = COMMANDER_RECORD_META[kind];
+  const path: string = meta.teamOwnerPath;
+  const recordIdColumn: string = meta.recordIdColumn;
 
   await apiClient.post(
     path,
@@ -672,11 +756,10 @@ export async function addRecordTeamOwner(
 
 export async function removeRecordTeamOwner(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   ownerRowId: string,
 ): Promise<void> {
-  const path: string =
-    kind === "incident" ? "/api/incident-owner-team" : "/api/alert-owner-team";
+  const path: string = COMMANDER_RECORD_META[kind].teamOwnerPath;
 
   await apiClient.delete(`${path}/${encodeURIComponent(ownerRowId)}`, {
     headers: { tenantid: projectId },
@@ -685,11 +768,11 @@ export async function removeRecordTeamOwner(
 
 export async function updateRecordLabels(
   projectId: string,
-  kind: "incident" | "alert",
+  kind: CommanderRecordKind,
   recordId: string,
   labelIds: string[],
 ): Promise<void> {
-  const path: string = kind === "incident" ? "/api/incident" : "/api/alert";
+  const path: string = COMMANDER_RECORD_META[kind].recordPath;
   await apiClient.put(
     `${path}/${encodeURIComponent(recordId)}`,
     {
@@ -995,4 +1078,324 @@ export async function fetchIncidentTemplates(
     // Missing permissions or older servers never block declaring an incident.
     return [];
   }
+}
+
+export interface EpisodeMemberSummary {
+  _id: string;
+  recordId: string;
+  title: string;
+  number?: string;
+  stateName?: string;
+  stateColor?: ColorField | string | null;
+  severityName?: string;
+  severityColor?: ColorField | string | null;
+  addedAt?: string;
+}
+
+export async function fetchIncidentEpisodeMembers(
+  projectId: string,
+  episodeId: string,
+): Promise<EpisodeMemberSummary[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      "/api/incident-episode-member/get-list?skip=0&limit=50",
+      {
+        query: { incidentEpisodeId: episodeId },
+        select: {
+          _id: true,
+          incidentId: true,
+          addedAt: true,
+          incident: {
+            _id: true,
+            title: true,
+            incidentNumber: true,
+            incidentNumberWithPrefix: true,
+            currentIncidentState: { _id: true, name: true, color: true },
+            incidentSeverity: { _id: true, name: true, color: true },
+          },
+        },
+        sort: { addedAt: "DESC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rawRows: unknown = response.data?.data;
+    if (!Array.isArray(rawRows)) {
+      return [];
+    }
+
+    const items: EpisodeMemberSummary[] = [];
+    for (const raw of rawRows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const inc: Record<string, unknown> | null =
+        row["incident"] && typeof row["incident"] === "object"
+          ? (row["incident"] as Record<string, unknown>)
+          : null;
+      const memberId: string = toPlainText(row["_id"]);
+      const recordId: string =
+        toPlainText(inc?.["_id"]) || toPlainText(row["incidentId"]);
+      if (!memberId || !recordId) {
+        continue;
+      }
+      const state: Record<string, unknown> | null =
+        inc?.["currentIncidentState"] &&
+        typeof inc["currentIncidentState"] === "object"
+          ? (inc["currentIncidentState"] as Record<string, unknown>)
+          : null;
+      const severity: Record<string, unknown> | null =
+        inc?.["incidentSeverity"] && typeof inc["incidentSeverity"] === "object"
+          ? (inc["incidentSeverity"] as Record<string, unknown>)
+          : null;
+      const prefixed: string = toPlainText(
+        inc?.["incidentNumberWithPrefix"],
+      ).trim();
+      const rawNum: unknown = inc?.["incidentNumber"];
+      const number: string | undefined =
+        prefixed ||
+        (typeof rawNum === "number" || typeof rawNum === "string"
+          ? `#${rawNum}`
+          : undefined);
+      items.push({
+        _id: memberId,
+        recordId,
+        title: toPlainText(inc?.["title"]).trim() || "Untitled incident",
+        number,
+        stateName: toPlainText(state?.["name"]).trim() || undefined,
+        stateColor: (state?.["color"] as ColorField | string | null) ?? null,
+        severityName: toPlainText(severity?.["name"]).trim() || undefined,
+        severityColor:
+          (severity?.["color"] as ColorField | string | null) ?? null,
+        addedAt: toPlainText(row["addedAt"]).trim() || undefined,
+      });
+    }
+    return items;
+  } catch (err: unknown) {
+    if (isSoftPermissionOrNotFound(err)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchAlertEpisodeMembers(
+  projectId: string,
+  episodeId: string,
+): Promise<EpisodeMemberSummary[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      "/api/alert-episode-member/get-list?skip=0&limit=50",
+      {
+        query: { alertEpisodeId: episodeId },
+        select: {
+          _id: true,
+          alertId: true,
+          addedAt: true,
+          alert: {
+            _id: true,
+            title: true,
+            alertNumber: true,
+            alertNumberWithPrefix: true,
+            currentAlertState: { _id: true, name: true, color: true },
+            alertSeverity: { _id: true, name: true, color: true },
+          },
+        },
+        sort: { addedAt: "DESC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rawRows: unknown = response.data?.data;
+    if (!Array.isArray(rawRows)) {
+      return [];
+    }
+
+    const items: EpisodeMemberSummary[] = [];
+    for (const raw of rawRows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const alertObj: Record<string, unknown> | null =
+        row["alert"] && typeof row["alert"] === "object"
+          ? (row["alert"] as Record<string, unknown>)
+          : null;
+      const memberId: string = toPlainText(row["_id"]);
+      const recordId: string =
+        toPlainText(alertObj?.["_id"]) || toPlainText(row["alertId"]);
+      if (!memberId || !recordId) {
+        continue;
+      }
+      const state: Record<string, unknown> | null =
+        alertObj?.["currentAlertState"] &&
+        typeof alertObj["currentAlertState"] === "object"
+          ? (alertObj["currentAlertState"] as Record<string, unknown>)
+          : null;
+      const severity: Record<string, unknown> | null =
+        alertObj?.["alertSeverity"] &&
+        typeof alertObj["alertSeverity"] === "object"
+          ? (alertObj["alertSeverity"] as Record<string, unknown>)
+          : null;
+      const prefixed: string = toPlainText(
+        alertObj?.["alertNumberWithPrefix"],
+      ).trim();
+      const rawNum: unknown = alertObj?.["alertNumber"];
+      const number: string | undefined =
+        prefixed ||
+        (typeof rawNum === "number" || typeof rawNum === "string"
+          ? `#${rawNum}`
+          : undefined);
+      items.push({
+        _id: memberId,
+        recordId,
+        title: toPlainText(alertObj?.["title"]).trim() || "Untitled alert",
+        number,
+        stateName: toPlainText(state?.["name"]).trim() || undefined,
+        stateColor: (state?.["color"] as ColorField | string | null) ?? null,
+        severityName: toPlainText(severity?.["name"]).trim() || undefined,
+        severityColor:
+          (severity?.["color"] as ColorField | string | null) ?? null,
+        addedAt: toPlainText(row["addedAt"]).trim() || undefined,
+      });
+    }
+    return items;
+  } catch (err: unknown) {
+    if (isSoftPermissionOrNotFound(err)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchIncidentEpisodePublicNotes(
+  projectId: string,
+  episodeId: string,
+): Promise<NoteItem[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      "/api/incident-episode-public-note/get-list?skip=0&limit=50",
+      {
+        query: { incidentEpisodeId: episodeId },
+        select: {
+          _id: true,
+          note: true,
+          createdAt: true,
+          createdByUser: { _id: true, name: true },
+        },
+        sort: { createdAt: "DESC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+    return Array.isArray(response.data?.data) ? response.data.data : [];
+  } catch (err: unknown) {
+    if (isSoftPermissionOrNotFound(err)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function createIncidentEpisodePublicNote(
+  projectId: string,
+  episodeId: string,
+  note: string,
+  options: {
+    shouldStatusPageSubscribersBeNotifiedOnNoteCreated?: boolean;
+  } = {},
+): Promise<void> {
+  await apiClient.post(
+    "/api/incident-episode-public-note",
+    {
+      data: {
+        incidentEpisodeId: episodeId,
+        note,
+        projectId,
+        shouldStatusPageSubscribersBeNotifiedOnNoteCreated:
+          options.shouldStatusPageSubscribersBeNotifiedOnNoteCreated ?? true,
+      },
+    },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function updateIncidentEpisodePublicNote(
+  projectId: string,
+  noteId: string,
+  note: string,
+): Promise<void> {
+  await apiClient.put(
+    `/api/incident-episode-public-note/${encodeURIComponent(noteId)}`,
+    { data: { note } },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function deleteIncidentEpisodePublicNote(
+  projectId: string,
+  noteId: string,
+): Promise<void> {
+  await apiClient.delete(
+    `/api/incident-episode-public-note/${encodeURIComponent(noteId)}`,
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function updateIncidentEpisodeInternalNote(
+  projectId: string,
+  noteId: string,
+  note: string,
+): Promise<void> {
+  await apiClient.put(
+    `/api/incident-episode-internal-note/${encodeURIComponent(noteId)}`,
+    { data: { note } },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function deleteIncidentEpisodeInternalNote(
+  projectId: string,
+  noteId: string,
+): Promise<void> {
+  await apiClient.delete(
+    `/api/incident-episode-internal-note/${encodeURIComponent(noteId)}`,
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function updateAlertEpisodeInternalNote(
+  projectId: string,
+  noteId: string,
+  note: string,
+): Promise<void> {
+  await apiClient.put(
+    `/api/alert-episode-internal-note/${encodeURIComponent(noteId)}`,
+    { data: { note } },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function deleteAlertEpisodeInternalNote(
+  projectId: string,
+  noteId: string,
+): Promise<void> {
+  await apiClient.delete(
+    `/api/alert-episode-internal-note/${encodeURIComponent(noteId)}`,
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function updateEpisodeRootCauseAndRemediation(
+  projectId: string,
+  kind: "incident-episode" | "alert-episode",
+  episodeId: string,
+  data: { rootCause?: string; remediationNotes?: string },
+): Promise<void> {
+  const path: string = COMMANDER_RECORD_META[kind].recordPath;
+  await apiClient.put(
+    `${path}/${encodeURIComponent(episodeId)}`,
+    { data },
+    { headers: { tenantid: projectId } },
+  );
 }

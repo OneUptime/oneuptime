@@ -33,6 +33,8 @@ import ScheduledMaintenancePublicNote from "../../Models/DatabaseModels/Schedule
 import ScheduledMaintenanceState from "../../Models/DatabaseModels/ScheduledMaintenanceState";
 import StateMoveCheck from "../Utils/StateMoveCheck";
 import { StateMoveRecord, StateMoveState } from "../../Utils/StateMove";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
 import ScheduledMaintenanceStateTimeline from "../../Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
 import { IsBillingEnabled } from "../EnvironmentConfig";
 import StateTimelineRowsKept from "../Utils/Database/StateTimelineRowsKept";
@@ -733,6 +735,24 @@ export class Service extends ProjectReferencesService<ScheduledMaintenanceStateT
           isCurrentState: isCurrentState,
           getStates: getProjectStates,
         })));
+
+    if (
+      isCurrentState &&
+      onCreate.carryForward.statusTimelineBeforeThisStatus &&
+      createdItem.projectId &&
+      createdItem.scheduledMaintenanceId
+    ) {
+      WorkspaceRecordAnnouncementCard.refreshInBackground({
+        projectId: createdItem.projectId,
+        recordType:
+          WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+        recordId: createdItem.scheduledMaintenanceId,
+        stateName: stateName,
+        stateEmoji: stateEmoji,
+        isOngoing: isMovingIntoProgress && !isEnd,
+        isEnded: isEnd,
+      });
+    }
 
     if (isStart) {
       if (

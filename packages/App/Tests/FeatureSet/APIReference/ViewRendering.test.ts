@@ -270,8 +270,15 @@ describe("command palette", () => {
     html = await renderPage(PAGE_FIXTURES["introduction"]!);
   });
 
-  it("has an opener in the top bar and one for narrow screens", () => {
-    expect(countMatches(html, /<button[^>]*data-search-open/g)).toBe(2);
+  it("has an opener in the top bar and one for narrow screens (plus the introduction hero trigger)", () => {
+    const headerMatch: RegExpMatchArray | null = html.match(
+      /<header[\s\S]*?<\/header>/,
+    );
+    expect(headerMatch).not.toBeNull();
+    expect(
+      countMatches(headerMatch![0]!, /<button[^>]*data-search-open/g),
+    ).toBe(2);
+    expect(countMatches(html, /<button[^>]*data-search-open/g)).toBe(3);
   });
 
   it("serialises the whole navigation as its index", () => {
@@ -655,5 +662,138 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
       '<nav class="max-lg:hidden lg:block" data-reference-site-links',
     );
     expect(html).toContain("data-shortcut-kbd");
+  });
+
+  it("renders category filter pills, clear button, recent searches, and cross-site Docs lookup in Cmd+K (#11970)", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["introduction"]!);
+
+    expect(html).toContain('id="reference-search-clear"');
+    expect(html).toContain('id="reference-search-filters"');
+    expect(html).toContain('data-search-scope="all"');
+    expect(html).toContain('data-search-scope="guides"');
+    expect(html).toContain('data-search-scope="resources"');
+    expect(html).toContain('data-search-scope="data-types"');
+    expect(html).toContain('data-search-scope="docs"');
+    expect(html).toContain("oneuptime-reference-recent-searches");
+    expect(html).toContain("/docs/search/");
+  });
+
+  it("renders redesigned Introduction landing page with Base URL card, Quickstart, conventions, ecosystem, distinct resource icons, and category directory (#11971)", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["introduction"]!);
+
+    expect(html).toContain('class="intro-hero');
+    expect(html).toContain("https://oneuptime.com/api");
+    expect(html).toContain("ApiKey: YOUR_API_KEY");
+    expect(html).toContain('id="quickstart"');
+    expect(html).toContain("/api/monitor/get-list");
+    expect(html).toContain('id="conventions"');
+    expect(html).toContain('id="ecosystem"');
+    expect(html).toContain('id="directory"');
+    expect(html).toContain("/api/monitor");
+    expect(html).toContain("/api/incident");
+    expect(html).toContain("/api/status-page");
+    expect(html).toContain("/api/on-call-duty-policy");
+    expect(html).toContain("/docs/en/cli/index");
+    expect(html).toContain("/docs/en/terraform/quick-start");
+    expect(html).toContain("/docs/en/ai/mcp-server");
+  });
+
+  it("renders collapsible category accordions, unique sidebar/drawer filter inputs, and method-tagged endpoint TOC hooks (#11972)", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toContain('id="sidebar-nav-filter"');
+    expect(modelHtml).toContain('id="drawer-nav-filter"');
+    expect(modelHtml).toContain("data-ref-nav-toggle");
+    expect(modelHtml).toContain("oneuptime-reference-nav-state");
+    expect(modelHtml).toContain("data-endpoint-chip");
+    expect(modelHtml).toContain('data-method-badge="POST"');
+    expect(modelHtml).toContain("ref-sidebar-endpoints");
+
+    // Active resource's category ("Monitors & Probes") should start expanded; unrelated categories collapsed.
+    expect(modelHtml).toMatch(
+      /data-ref-group-key="resources:Monitors &amp; Probes"[\s\S]*?aria-expanded="true"/,
+    );
+    expect(modelHtml).toMatch(
+      /data-ref-group-key="resources:Incidents"[\s\S]*?aria-expanded="false"/,
+    );
+  });
+
+  it("renders Endpoints Overview card, Interactive Schema Explorer, two-column endpoint layout, Code Studio language select, and Response Status Studio (#11973)", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toContain('href="#list-all-monitor"');
+    expect(modelHtml).toContain('href="#get-item-by-id"');
+    expect(modelHtml).toContain('href="#create"');
+    expect(modelHtml).toContain('href="#update"');
+    expect(modelHtml).toContain('href="#delete"');
+    expect(modelHtml).toContain("data-schema-explorer");
+    expect(modelHtml).toContain('id="schema-filter-input"');
+    expect(modelHtml).toContain('data-schema-filter-mode="required"');
+    expect(modelHtml).toContain('data-schema-filter-mode="writable"');
+    expect(modelHtml).toContain('data-schema-filter-mode="readonly"');
+    expect(modelHtml).toContain("2xl:grid-cols-12");
+    expect(modelHtml).toContain("2xl:sticky");
+    expect(modelHtml).toContain("data-code-lang-select");
+    expect(modelHtml).toContain("data-response-studio");
+    expect(modelHtml).toContain('data-response-status="200"');
+    expect(modelHtml).toContain('data-response-status="400"');
+    expect(modelHtml).toContain('data-response-status="401"');
+    expect(modelHtml).toContain('data-response-status="404"');
+  });
+
+  it("renders interactive Try It API Playground drawer, triggers on every endpoint, sessionStorage key guard, and DELETE confirmation (#11974)", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toContain('id="try-it-drawer"');
+    expect(modelHtml).toContain('id="try-it-base-url"');
+    expect(modelHtml).toContain('id="try-it-apikey"');
+    expect(modelHtml).toContain('id="try-it-body"');
+    expect(modelHtml).toContain('id="try-it-delete-guard"');
+    expect(modelHtml).toContain('id="try-it-send"');
+    expect(modelHtml).toContain('id="try-it-cancel"');
+    expect(modelHtml).toContain('id="try-it-curl-code"');
+    expect(modelHtml).toContain('id="try-it-response-body"');
+    expect(modelHtml).toContain("oneuptime-reference-playground-apikey");
+    expect(modelHtml).toContain("AbortController");
+    expect(countMatches(modelHtml, /data-try-it-open/g)).toBeGreaterThanOrEqual(
+      12,
+    );
+  });
+
+  it("elevates all 7 Guide pages with multi-language Auth, Pagination loop, live Permissions filter & copy, OpenAPI builder, Errors retry/refusalCodes, Data Types catalog, and Master Admin copy/Try It (#11975)", async () => {
+    const authHtml: string = await renderPage(PAGE_FIXTURES["authentication"]!);
+    expect(authHtml).toContain('class="code-tabs-container');
+    expect(authHtml).toContain('id="troubleshooting"');
+
+    const paginationHtml: string = await renderPage(
+      PAGE_FIXTURES["pagination"]!,
+    );
+    expect(paginationHtml).toContain('id="paginating-all-records"');
+    expect(paginationHtml).toContain("listAllMonitors");
+
+    const permissionsHtml: string = await renderPage(
+      PAGE_FIXTURES["permissions"]!,
+    );
+    expect(permissionsHtml).toContain('id="permissions-filter-input"');
+    expect(permissionsHtml).toContain("data-permissions-explorer");
+    expect(countOccurrences(permissionsHtml, "data-copy-scope")).toBe(
+      countOccurrences(permissionsHtml, "data-copy-button"),
+    );
+
+    const openApiHtml: string = await renderPage(PAGE_FIXTURES["openapi"]!);
+    expect(openApiHtml).toContain('id="openapi-builder"');
+    expect(openApiHtml).toContain("data-openapi-builder");
+    expect(openApiHtml).toContain('id="openapi-builder-url"');
+    expect(openApiHtml).toContain('id="openapi-builder-download"');
+
+    const errorsHtml: string = await renderPage(PAGE_FIXTURES["errors"]!);
+    expect(errorsHtml).toContain('id="refusal-codes"');
+    expect(errorsHtml).toContain('id="retry-strategy"');
+    expect(errorsHtml).toContain("fetchWithRetry");
+
+    const dataTypesHtml: string = await renderPage(DATA_TYPES_GUIDE_PAGE);
+    expect(dataTypesHtml).toContain('href="#equal-to-or-null"');
+    expect(dataTypesHtml).toContain('id="all-data-types"');
+    expect(dataTypesHtml).toContain("/reference/en/object-id");
   });
 });

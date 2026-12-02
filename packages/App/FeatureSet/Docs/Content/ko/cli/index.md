@@ -124,8 +124,9 @@ oneuptime resources
 | `--api-key <key>` | 저장된 키 대신 이 명령에 쓸 API 키 |
 | `--url <url>` | 이 명령에 쓸 OneUptime 주소 |
 | `--context <name>` | 현재 컨텍스트 대신 이 명령에 쓸 저장된 컨텍스트 |
-| `-o, --output <format>` | `table`, `json` 또는 `wide`: [출력 형식](/docs/cli/output-formats) 참조 |
+| `-o, --output <format>` | `table`, `json` 또는 `wide`, `yaml`: [출력 형식](/docs/cli/output-formats) 참조 |
 | `--json` | `-o json`과 같습니다 |
+| `-q, --quiet` | 리소스 ID만 한 줄에 하나씩 출력합니다 |
 | `--no-color` | 색 없이 출력합니다 |
 | `-V, --version` | CLI 버전을 출력합니다 |
 | `-h, --help` | 명령의 도움말을 보여 줍니다 |

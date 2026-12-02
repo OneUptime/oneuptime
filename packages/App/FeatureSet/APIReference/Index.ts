@@ -14,7 +14,11 @@ import { StaticPath } from "./Utils/Config";
 import { DEFAULT_DOCS_LANGUAGE, isSupportedDocsLanguage } from "./Utils/I18n";
 import ResourceUtil, { ModelDocumentation } from "./Utils/Resources";
 import DataTypeUtil, { DataTypeDocumentation } from "./Utils/DataTypes";
-import { getNavigationForLanguage } from "./Utils/RenderContext";
+import {
+  getNavigationForLanguage,
+  getSearchIndexForLanguage,
+} from "./Utils/RenderContext";
+import { ReferenceSearchEntry } from "./Utils/Navigation";
 import { getReferenceSitemapXml } from "./Utils/Sitemap";
 import Dictionary from "Common/Types/Dictionary";
 import { IsBillingEnabled } from "Common/Server/EnvironmentConfig";
@@ -166,6 +170,40 @@ const APIReferenceFeatureSet: FeatureSet = {
         } catch (err) {
           return next(err);
         }
+      },
+    );
+
+    /*
+     * Lightweight cached search index for cross-site Cmd+K search (e.g. from
+     * the Docs site). Mounted ahead of /reference/:lang so it never matches a
+     * language or legacy page route.
+     */
+    app.get(
+      "/reference/search-index/:lang.json",
+      (req: ExpressRequest, res: ExpressResponse) => {
+        const lang: string = req.params["lang"] || "";
+        if (!isSupportedDocsLanguage(lang)) {
+          return res.status(404).json({ error: "Unsupported language" });
+        }
+
+        const entries: Array<ReferenceSearchEntry> =
+          getSearchIndexForLanguage(lang);
+
+        res.setHeader("Cache-Control", "public, max-age=600");
+        return res.json({
+          lang: lang,
+          entries: entries.map((entry: ReferenceSearchEntry) => {
+            return {
+              name: entry.name,
+              slug: entry.slug,
+              section: entry.section,
+              sectionId: entry.sectionId,
+              description: entry.description,
+              apiPath: entry.apiPath || "",
+              url: `/reference/${lang}/${entry.slug}`,
+            };
+          }),
+        });
       },
     );
 
