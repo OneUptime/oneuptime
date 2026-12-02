@@ -13,6 +13,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   CommanderActionGrid,
   PAGE_AGAIN_ACTION_MIN_WIDTH,
+  RESPONSE_ACTION_HEIGHT,
   RESPONSE_ACTION_MIN_WIDTH,
   ResponseActions,
   ResponseDetailHeader,
@@ -82,16 +83,23 @@ describe("The detail header", () => {
       lineHeight: typography.title.lineHeight,
       color: lightColors.textPrimary,
     });
+    /*
+     * What the record is, in plain secondary words: the title is the one
+     * thing on the header that should catch the eye.
+     */
     expect(screen.getByText("Incident")).toHaveStyle({
-      color: lightColors.actionPrimary,
-      textTransform: "uppercase",
+      color: lightColors.textSecondary,
     });
+    expect(
+      StyleSheet.flatten(screen.getByText("Incident").props.style)
+        .textTransform,
+    ).toBeUndefined();
     expect(screen.getByText("INC-42")).toHaveStyle({
       color: lightColors.textSecondary,
     });
     expect(screen.getByText("Investigating")).toHaveStyle({
       color: lightColors.textPrimary,
-      fontWeight: "700",
+      fontWeight: "600",
     });
     expect(screen.getByText("Urgent")).toHaveStyle({
       color: lightColors.severityCritical,
@@ -129,6 +137,13 @@ describe("The detail header", () => {
     );
 
     expect(screen.getByTestId("test-commander-grid")).toBeTruthy();
+    for (const name of ["Change state", "Manage owners"]) {
+      expect(screen.getByRole("button", { name })).toHaveStyle({
+        minHeight: 68,
+        borderColor: lightColors.borderSubtle,
+        backgroundColor: lightColors.backgroundElevated,
+      });
+    }
     await fireEvent.press(screen.getByRole("button", { name: "Change state" }));
     await fireEvent.press(
       screen.getByRole("button", { name: "Manage owners" }),
@@ -148,8 +163,8 @@ describe("The detail header", () => {
     );
     expect(screen.getByTestId("detail-state-dot")).toHaveStyle({
       backgroundColor: "#facc15",
-      width: 10,
-      height: 10,
+      width: 8,
+      height: 8,
     });
     expect(screen.getByTestId("detail-state-pill")).toHaveStyle({
       backgroundColor: lightColors.backgroundElevated,
@@ -368,7 +383,7 @@ describe("Response actions", () => {
     expect(
       screen.getByRole("button", { name: "Acknowledge incident" }),
     ).toHaveStyle({
-      minHeight: 54,
+      minHeight: RESPONSE_ACTION_HEIGHT,
       minWidth: RESPONSE_ACTION_MIN_WIDTH,
       borderRadius: radius.md,
       backgroundColor: lightColors.actionPrimary,
@@ -377,9 +392,16 @@ describe("Response actions", () => {
       color: lightColors.textInverse,
     });
     expect(
+      StyleSheet.flatten(
+        screen.getByRole("button", { name: "Acknowledge incident" }).props
+          .style,
+      ).boxShadow,
+    ).toBeUndefined();
+    expect(RESPONSE_ACTION_HEIGHT).toBeGreaterThanOrEqual(48);
+    expect(
       screen.getByRole("button", { name: "Resolve incident" }),
     ).toHaveStyle({
-      minHeight: 54,
+      minHeight: RESPONSE_ACTION_HEIGHT,
       backgroundColor: lightColors.backgroundElevated,
       borderColor: lightColors.borderDefault,
       borderWidth: 1,

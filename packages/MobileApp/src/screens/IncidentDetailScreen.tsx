@@ -5,12 +5,10 @@ import {
   Alert,
   Linking,
   Pressable,
-  StyleSheet,
   Text,
   View,
   type ViewStyle,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
@@ -971,41 +969,15 @@ export default function IncidentDetailScreen({
               padding: spacing.md + 2,
               marginBottom: spacing.lg,
               borderRadius: radius.lg,
-              overflow: "hidden",
               borderWidth: 1,
-              borderColor: withAlpha(theme.colors.actionPrimary, 0.35),
+              borderColor: theme.colors.borderSubtle,
               backgroundColor: pressed
-                ? withAlpha(
-                    theme.colors.actionPrimary,
-                    theme.dark ? 0.24 : 0.14,
-                  )
+                ? theme.colors.backgroundTertiary
                 : theme.colors.backgroundElevated,
-              transform: pressed ? [{ scale: 0.99 }] : undefined,
               ...elevation("card", theme.dark),
             };
           }}
         >
-          <LinearGradient
-            pointerEvents="none"
-            colors={[
-              withAlpha(theme.colors.actionPrimary, theme.dark ? 0.2 : 0.1),
-              withAlpha(theme.colors.accentCyan, theme.dark ? 0.1 : 0.04),
-            ]}
-            start={{ x: 0, y: 0.5 }}
-            end={{ x: 1, y: 0.5 }}
-            style={StyleSheet.absoluteFill}
-          />
-          <View
-            pointerEvents="none"
-            style={{
-              position: "absolute",
-              left: 0,
-              top: 0,
-              bottom: 0,
-              width: 3.5,
-              backgroundColor: theme.colors.actionPrimary,
-            }}
-          />
           <View
             style={{
               width: 40,
@@ -1013,13 +985,13 @@ export default function IncidentDetailScreen({
               borderRadius: radius.md,
               alignItems: "center",
               justifyContent: "center",
-              backgroundColor: theme.colors.actionPrimary,
+              backgroundColor: theme.colors.cardAccent,
             }}
           >
             <Ionicons
               name="videocam"
               size={20}
-              color={theme.colors.textInverse}
+              color={theme.colors.actionPrimary}
             />
           </View>
           <View style={{ flex: 1, gap: 2 }}>
@@ -1056,7 +1028,7 @@ export default function IncidentDetailScreen({
             <Text
               style={{
                 ...typography.footnote,
-                fontWeight: "700",
+                fontWeight: "600",
                 color: theme.colors.textInverse,
               }}
             >
@@ -1084,7 +1056,6 @@ export default function IncidentDetailScreen({
                   icon: (isResolved
                     ? "refresh-outline"
                     : "swap-horizontal-outline") as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -1097,7 +1068,6 @@ export default function IncidentDetailScreen({
             label: "Severity",
             accessibilityLabel: "Change incident severity",
             icon: "flame-outline",
-            iconColor: theme.colors.statusWarning,
             onPress: () => {
               setSeveritySheetVisible(true);
             },
@@ -1107,7 +1077,6 @@ export default function IncidentDetailScreen({
             label: "Owners",
             accessibilityLabel: "Manage incident owners",
             icon: "people-outline",
-            iconColor: theme.colors.actionPrimary,
             onPress: () => {
               setOwnersSheetVisible(true);
             },
@@ -1117,7 +1086,6 @@ export default function IncidentDetailScreen({
             label: "Labels",
             accessibilityLabel: "Manage incident labels",
             icon: "pricetags-outline",
-            iconColor: theme.colors.accentCyan,
             onPress: () => {
               setLabelsSheetVisible(true);
             },
@@ -1127,7 +1095,6 @@ export default function IncidentDetailScreen({
             label: "Page On-Call",
             accessibilityLabel: "Page on-call policy",
             icon: "megaphone-outline",
-            iconColor: theme.colors.statusError,
             onPress: () => {
               setPageOnCallSheetVisible(true);
             },
@@ -1137,7 +1104,6 @@ export default function IncidentDetailScreen({
             label: "Status Update",
             accessibilityLabel: "Post public status page update",
             icon: "globe-outline",
-            iconColor: theme.colors.statusSuccess,
             onPress: () => {
               openNoteModal("public");
             },

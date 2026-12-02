@@ -930,7 +930,6 @@ export default function IncidentEpisodeDetailScreen({
                   icon: (isResolved
                     ? "refresh-outline"
                     : "swap-horizontal-outline") as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -943,7 +942,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Severity",
             accessibilityLabel: "Change incident episode severity",
             icon: "flame-outline",
-            iconColor: theme.colors.statusWarning,
             onPress: () => {
               setSeveritySheetVisible(true);
             },
@@ -953,7 +951,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Owners",
             accessibilityLabel: "Manage incident episode owners",
             icon: "people-outline",
-            iconColor: theme.colors.actionPrimary,
             onPress: () => {
               setOwnersSheetVisible(true);
             },
@@ -963,7 +960,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Labels",
             accessibilityLabel: "Manage incident episode labels",
             icon: "pricetags-outline",
-            iconColor: theme.colors.accentCyan,
             onPress: () => {
               setLabelsSheetVisible(true);
             },
@@ -973,7 +969,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Page On-Call",
             accessibilityLabel: "Page on-call policy",
             icon: "megaphone-outline",
-            iconColor: theme.colors.statusError,
             onPress: () => {
               setPageOnCallSheetVisible(true);
             },
@@ -983,7 +978,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Status Update",
             accessibilityLabel: "Post public status page update",
             icon: "globe-outline",
-            iconColor: theme.colors.statusSuccess,
             onPress: () => {
               openNoteModal("public");
             },

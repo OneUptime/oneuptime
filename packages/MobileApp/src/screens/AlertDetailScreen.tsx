@@ -846,7 +846,6 @@ export default function AlertDetailScreen({
                   icon: (isResolved
                     ? "refresh-outline"
                     : "swap-horizontal-outline") as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -859,7 +858,6 @@ export default function AlertDetailScreen({
             label: "Severity",
             accessibilityLabel: "Change alert severity",
             icon: "flame-outline",
-            iconColor: theme.colors.statusWarning,
             onPress: () => {
               setSeveritySheetVisible(true);
             },
@@ -869,7 +867,6 @@ export default function AlertDetailScreen({
             label: "Owners",
             accessibilityLabel: "Manage alert owners",
             icon: "people-outline",
-            iconColor: theme.colors.actionPrimary,
             onPress: () => {
               setOwnersSheetVisible(true);
             },
@@ -879,7 +876,6 @@ export default function AlertDetailScreen({
             label: "Labels",
             accessibilityLabel: "Manage alert labels",
             icon: "pricetags-outline",
-            iconColor: theme.colors.accentCyan,
             onPress: () => {
               setLabelsSheetVisible(true);
             },
@@ -889,7 +885,6 @@ export default function AlertDetailScreen({
             label: "Page On-Call",
             accessibilityLabel: "Page on-call policy",
             icon: "megaphone-outline",
-            iconColor: theme.colors.statusError,
             onPress: () => {
               setPageOnCallSheetVisible(true);
             },
@@ -901,7 +896,6 @@ export default function AlertDetailScreen({
                   label: "Declare Incident",
                   accessibilityLabel: "Declare incident from alert",
                   icon: "warning-outline" as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   emphasized: true,
                   onPress: handleDeclareIncidentFromAlert,
                 },

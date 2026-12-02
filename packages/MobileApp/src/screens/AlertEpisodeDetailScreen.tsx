@@ -796,7 +796,6 @@ export default function AlertEpisodeDetailScreen({
                   icon: (isResolved
                     ? "refresh-outline"
                     : "swap-horizontal-outline") as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -809,7 +808,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Severity",
             accessibilityLabel: "Change alert episode severity",
             icon: "flame-outline",
-            iconColor: theme.colors.statusWarning,
             onPress: () => {
               setSeveritySheetVisible(true);
             },
@@ -819,7 +817,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Owners",
             accessibilityLabel: "Manage alert episode owners",
             icon: "people-outline",
-            iconColor: theme.colors.actionPrimary,
             onPress: () => {
               setOwnersSheetVisible(true);
             },
@@ -829,7 +826,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Labels",
             accessibilityLabel: "Manage alert episode labels",
             icon: "pricetags-outline",
-            iconColor: theme.colors.accentCyan,
             onPress: () => {
               setLabelsSheetVisible(true);
             },
@@ -839,7 +835,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Page On-Call",
             accessibilityLabel: "Page on-call policy",
             icon: "megaphone-outline",
-            iconColor: theme.colors.statusError,
             onPress: () => {
               setPageOnCallSheetVisible(true);
             },
