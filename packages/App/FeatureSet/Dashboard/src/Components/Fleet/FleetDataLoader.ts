@@ -166,6 +166,17 @@ export interface FleetLoadResult {
   hadPartialFailure: boolean;
 }
 
+export function hasDatabaseServerCollector(
+  row: Pick<
+    DatabaseServer,
+    "otelCollectorStatus" | "agentVersion" | "collectorLastSeenAt"
+  >,
+): boolean {
+  return Boolean(
+    row.otelCollectorStatus || row.agentVersion || row.collectorLastSeenAt,
+  );
+}
+
 export async function loadProjectFleet(data: {
   projectId: ObjectID;
   offProducts: ReadonlyArray<ProductKey>;
@@ -826,7 +837,7 @@ export async function loadProjectFleet(data: {
 
         return result.data
           .filter((row: DatabaseServer): boolean => {
-            return Boolean(row._id);
+            return Boolean(row._id) && hasDatabaseServerCollector(row);
           })
           .map((row: DatabaseServer): FleetItem => {
             const id: string = row._id!.toString();
@@ -1023,6 +1034,7 @@ export async function loadProjectFleet(data: {
               status: isConnected
                 ? FleetConnectionStatus.Connected
                 : FleetConnectionStatus.Disconnected,
+              version: row.reportedVersion || null,
               probeRecord: row,
               isOutdated: release.status === ProbeReleaseStatus.Outdated,
               latestVersion:

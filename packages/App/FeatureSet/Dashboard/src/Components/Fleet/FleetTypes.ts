@@ -78,6 +78,20 @@ export interface FleetFilterState {
   outdatedOnly: boolean;
 }
 
+export type FleetSortColumn =
+  | "resource"
+  | "type"
+  | "status"
+  | "version"
+  | "lastHeartbeat";
+
+export type FleetSortDirection = "asc" | "desc";
+
+export interface FleetSortState {
+  column: FleetSortColumn;
+  direction: FleetSortDirection;
+}
+
 export const FLEET_CATEGORY_LABELS: Readonly<Record<FleetCategory, string>> = {
   [FleetCategory.HostCollector]: translationKey("Host Collectors"),
   [FleetCategory.KubernetesAgent]: translationKey("Kubernetes Agents"),
@@ -117,6 +131,7 @@ export const FLEET_CONSOLE_COPY: Readonly<{
   manageProbes: string;
   manageRunners: string;
   refreshButton: string;
+  autoRefreshLabel: string;
   summaryTotal: string;
   summaryConnected: string;
   summaryAttention: string;
@@ -150,6 +165,12 @@ export const FLEET_CONSOLE_COPY: Readonly<{
   troubleshootOpenResource: string;
   troubleshootOpenGuide: string;
   troubleshootUpgradeInstead: string;
+  tabTroubleshoot: string;
+  tabUpgrade: string;
+  probeUpgradeTitle: string;
+  probeUpgradeIntro: string;
+  probeUpgradeStepsTitle: string;
+  probeUpgradeSteps: ReadonlyArray<string>;
 }> = {
   title: translationKey("Agents, Probes & Connections"),
   description: translationKey(
@@ -159,6 +180,7 @@ export const FLEET_CONSOLE_COPY: Readonly<{
   manageProbes: translationKey("Manage Custom Probes"),
   manageRunners: translationKey("Manage Project Runners"),
   refreshButton: translationKey("Refresh"),
+  autoRefreshLabel: translationKey("Auto-refresh (30s)"),
   summaryTotal: translationKey("Total Fleet"),
   summaryConnected: translationKey("Connected"),
   summaryAttention: translationKey("Needs Attention"),
@@ -198,6 +220,24 @@ export const FLEET_CONSOLE_COPY: Readonly<{
   troubleshootOpenResource: translationKey("Open resource"),
   troubleshootOpenGuide: translationKey("Open setup guide"),
   troubleshootUpgradeInstead: translationKey("View upgrade instructions"),
+  tabTroubleshoot: translationKey("Troubleshoot"),
+  tabUpgrade: translationKey("Upgrade"),
+  probeUpgradeTitle: translationKey("Upgrade {{name}}"),
+  probeUpgradeIntro: translationKey(
+    "This custom probe is running an older release than this OneUptime instance. Update the probe container or package to get the latest checks and fixes.",
+  ),
+  probeUpgradeStepsTitle: translationKey("How to update this probe"),
+  probeUpgradeSteps: [
+    translationKey(
+      "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.",
+    ),
+    translationKey(
+      "Restart the probe keeping your existing PROBE_ID and PROBE_KEY environment variables.",
+    ),
+    translationKey(
+      "Confirm the probe reconnects and reports the new version on this Fleet Console or under Monitors → Settings → Probes.",
+    ),
+  ],
 };
 
 export const FLEET_TROUBLESHOOT_STEPS: Readonly<
@@ -296,6 +336,102 @@ export function getFleetSummaryCounts(
     attention: attention,
     outdated: outdated,
   };
+}
+
+export function canFleetItemUpgrade(item: FleetItem): boolean {
+  if (!item.isOutdated) {
+    return false;
+  }
+
+  return Boolean(
+    (item.agentKind && item.version && item.latestVersion) || item.probeRecord,
+  );
+}
+
+export function getFleetRowPrimaryAction(item: FleetItem): {
+  label: string;
+  mode: "upgrade" | "troubleshoot";
+} {
+  const isUnhealthy: boolean =
+    item.status === FleetConnectionStatus.Error ||
+    item.status === FleetConnectionStatus.Disconnected;
+
+  // Never hide error/disconnection troubleshooting behind an Upgrade CTA.
+  if (isUnhealthy) {
+    return {
+      label: FLEET_CONSOLE_COPY.actionTroubleshoot,
+      mode: "troubleshoot",
+    };
+  }
+
+  if (canFleetItemUpgrade(item)) {
+    return {
+      label: FLEET_CONSOLE_COPY.actionUpgrade,
+      mode: "upgrade",
+    };
+  }
+
+  return {
+    label: FLEET_CONSOLE_COPY.actionGuide,
+    mode: "troubleshoot",
+  };
+}
+
+export function sortFleetItemsBy(
+  items: ReadonlyArray<FleetItem>,
+  sort: FleetSortState,
+  translate?: (text: string) => string,
+): Array<FleetItem> {
+  if (sort.column === "status" && sort.direction === "asc") {
+    return sortFleetItems(items);
+  }
+
+  const tr: (text: string) => string =
+    translate ||
+    ((text: string): string => {
+      return text;
+    });
+  const dir: number = sort.direction === "asc" ? 1 : -1;
+
+  return [...items].sort((a: FleetItem, b: FleetItem): number => {
+    let diff: number = 0;
+
+    if (sort.column === "resource") {
+      diff = a.name.localeCompare(b.name);
+    } else if (sort.column === "type") {
+      diff = tr(a.typeLabel).localeCompare(tr(b.typeLabel));
+    } else if (sort.column === "status") {
+      diff = STATUS_SORT_RANK[a.status] - STATUS_SORT_RANK[b.status];
+    } else if (sort.column === "version") {
+      const aVer: string = a.version || "";
+      const bVer: string = b.version || "";
+      if (!aVer && bVer) {
+        return 1;
+      }
+      if (aVer && !bVer) {
+        return -1;
+      }
+      diff = aVer.localeCompare(bVer, undefined, { numeric: true });
+    } else if (sort.column === "lastHeartbeat") {
+      const aTime: number | null = a.lastSeenAt ? a.lastSeenAt.getTime() : null;
+      const bTime: number | null = b.lastSeenAt ? b.lastSeenAt.getTime() : null;
+      if (aTime === null && bTime !== null) {
+        return 1;
+      }
+      if (aTime !== null && bTime === null) {
+        return -1;
+      }
+      if (aTime !== null && bTime !== null) {
+        diff = aTime - bTime;
+      }
+    }
+
+    if (diff !== 0) {
+      return diff * dir;
+    }
+
+    return a.name.localeCompare(b.name);
+  });
 }
 
 export function sortFleetItems(
