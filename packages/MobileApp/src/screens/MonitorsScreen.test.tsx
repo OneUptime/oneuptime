@@ -1935,15 +1935,16 @@ describe("Monitors in light and dark appearance", () => {
     });
   });
 
-  test("the selected filter chip uses an inverse label on its fill", async () => {
+  test("the selected filter chip is a soft accent capsule with an accent label", async () => {
     await renderInTheme("dark");
 
     const chip: RenderedElement = screen.getByRole("button", {
       name: "All monitors",
     });
-    expect(chip).toHaveStyle({ backgroundColor: darkColors.actionPrimary });
+    const capsule: RenderedElement = chip.children[0] as RenderedElement;
+    expect(capsule).toHaveStyle({ backgroundColor: darkColors.cardAccent });
     expect(flatStyle(within(chip).getByText("All")).color).toBe(
-      darkColors.textInverse,
+      darkColors.actionPrimary,
     );
   });
 

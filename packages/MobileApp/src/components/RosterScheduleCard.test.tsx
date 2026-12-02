@@ -6,7 +6,6 @@ import RosterScheduleCard, { getInitials } from "./RosterScheduleCard";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
 import { radius, spacing } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
 import type { ProjectOnCallScheduleItem } from "../api/types";
 
 let mockColorScheme: "light" | "dark" = "light";
@@ -45,7 +44,7 @@ describe("Roster coverage cards", () => {
     );
     expect(screen.getByText("Sam")).toBeTruthy();
     expect(screen.getByText(/Next: Priya/)).toBeTruthy();
-    expect(screen.getByText("YOU")).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
     expect(screen.getByText("Handoff")).toBeTruthy();
     expect(screen.queryByText("Production")).toBeNull();
   });
@@ -56,7 +55,7 @@ describe("Roster coverage cards", () => {
     );
     expect(screen.getByText("Nobody on call")).toBeTruthy();
     expect(screen.getByText(/Next: Priya/)).toBeTruthy();
-    expect(screen.queryByText("YOU")).toBeNull();
+    expect(screen.queryByText("You")).toBeNull();
     expect(screen.queryByText("Handoff")).toBeNull();
     /*
      * A gap is marked by more than its words: the coverage panel turns the
@@ -66,8 +65,9 @@ describe("Roster coverage cards", () => {
     expect(screen.getByTestId("roster-coverage-schedule")).toHaveStyle({
       backgroundColor: lightColors.statusWarningBg,
     });
+    // The coverage panel says it; the card around it stays a plain card.
     expect(screen.getByTestId("roster-card-schedule")).toHaveStyle({
-      borderColor: withAlpha(lightColors.statusWarning, 0.45),
+      borderColor: lightColors.borderSubtle,
     });
   });
 
@@ -241,7 +241,7 @@ describe("Roster coverage cards in dark mode", () => {
       );
       expect(screen.getByTestId("roster-card-schedule")).toHaveStyle({
         backgroundColor: darkColors.backgroundElevated,
-        borderColor: withAlpha(darkColors.statusWarning, 0.45),
+        borderColor: darkColors.borderSubtle,
       });
       expect(screen.getByTestId("roster-coverage-schedule")).toHaveStyle({
         backgroundColor: darkColors.statusWarningBg,
