@@ -64,9 +64,7 @@ function isRetryableLockWaitError(error: unknown): boolean {
   ];
 
   return codes.some((code: unknown): boolean => {
-    return (
-      typeof code === "string" && LOCK_WAIT_RETRYABLE_CODES.includes(code)
-    );
+    return typeof code === "string" && LOCK_WAIT_RETRYABLE_CODES.includes(code);
   });
 }
 

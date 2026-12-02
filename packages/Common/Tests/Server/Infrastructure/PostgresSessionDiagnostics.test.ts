@@ -93,9 +93,7 @@ describe("PostgresDatabase.verifyRuntimeSessionSettings", () => {
     jest.restoreAllMocks();
   });
 
-  function buildFakeDataSource(
-    showValues: Record<string, string>,
-  ): DataSource {
+  function buildFakeDataSource(showValues: Record<string, string>): DataSource {
     return {
       isInitialized: true,
       query: jest.fn(async (sql: string) => {
@@ -319,7 +317,10 @@ describe("SchemaMigrationRunner.applySessionLockTimeout", () => {
       lockTimeoutInMs: 0,
     });
 
-    expect(queries).toEqual(["SET lock_timeout = 2000", "SET lock_timeout = 0"]);
+    expect(queries).toEqual([
+      "SET lock_timeout = 2000",
+      "SET lock_timeout = 0",
+    ]);
   });
 
   test("runPendingMigrations applies SET lock_timeout before running pending migrations", async () => {

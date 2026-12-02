@@ -133,9 +133,12 @@ describe("withPostgresAdvisoryLock", () => {
       if (sql.includes("pg_advisory_lock")) {
         attempts += 1;
         if (attempts === 1) {
-          throw Object.assign(new Error("canceling statement due to lock timeout"), {
-            code: "55P03",
-          });
+          throw Object.assign(
+            new Error("canceling statement due to lock timeout"),
+            {
+              code: "55P03",
+            },
+          );
         }
         if (attempts === 2) {
           throw Object.assign(

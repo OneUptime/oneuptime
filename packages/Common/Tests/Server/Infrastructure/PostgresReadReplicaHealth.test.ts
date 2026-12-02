@@ -154,9 +154,11 @@ describe("PostgresDatabase.checkReadReplicaStatus", () => {
     expect(status.error).toContain("ECONNREFUSED");
     expect(status.checkedAt).toBeDefined();
     expect(release).toHaveBeenCalledTimes(1);
-    expect(warnings.some((w: string) => {
-      return w.includes("ECONNREFUSED");
-    })).toBe(true);
+    expect(
+      warnings.some((w: string) => {
+        return w.includes("ECONNREFUSED");
+      }),
+    ).toBe(true);
   });
 
   test("handles createQueryRunner throwing without crashing", async () => {
@@ -275,9 +277,12 @@ describe("PostgresDatabase.isReadReplicaFailoverError", () => {
     ],
     [
       "unique violation 23505",
-      Object.assign(new Error("duplicate key value violates unique constraint"), {
-        code: "23505",
-      }),
+      Object.assign(
+        new Error("duplicate key value violates unique constraint"),
+        {
+          code: "23505",
+        },
+      ),
     ],
     ["generic application error", new Error("unexpected application bug")],
     ["null", null],
@@ -442,9 +447,11 @@ describe("DatabaseService.withReadRepository safe primary failover", () => {
     expect(stats.fallbackCount).toBe(1);
     expect(stats.lastError).toContain("conflict with recovery");
     expect(stats.lastFallbackAt).not.toBeNull();
-    expect(warnings.some((w: string) => {
-      return w.includes("falling back to primary");
-    })).toBe(true);
+    expect(
+      warnings.some((w: string) => {
+        return w.includes("falling back to primary");
+      }),
+    ).toBe(true);
   });
 
   test("falls back to primary when replica disconnects with ECONNREFUSED or connection terminated", async () => {
