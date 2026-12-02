@@ -71325,5 +71325,7 @@
   "Success URL": "URL de succès",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "Indiquez à OneUptime quand votre tâche doit s'exécuter. La tâche signale chaque exécution aux URL du moniteur, et une exécution manquée, échouée ou trop longue est signalée.",
   "The timezone the schedule is read in. Defaults to UTC.": "Le fuseau horaire dans lequel le calendrier est lu. UTC par défaut.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Quand la tâche doit s'exécuter. Une exécution qui ne se signale pas après l'heure prévue et le délai de grâce est manquée."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Quand la tâche doit s'exécuter. Une exécution qui ne se signale pas après l'heure prévue et le délai de grâce est manquée.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "Faites appeler par votre tâche l'URL de démarrage de ce moniteur quand elle commence, puis son URL de succès ou d'échec quand elle se termine.",
+  "No run has been reported since this monitor was created {{duration}} ago": "Aucune exécution n'a été signalée depuis la création de ce moniteur il y a {{duration}}"
 }

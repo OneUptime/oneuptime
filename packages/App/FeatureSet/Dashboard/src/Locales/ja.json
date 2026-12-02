@@ -71325,5 +71325,7 @@
   "Success URL": "成功URL",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "ジョブをいつ実行するかをOneUptimeに指定します。ジョブは各実行をモニターのURLに報告し、未実施、失敗、または長すぎる実行は通知されます。",
   "The timezone the schedule is read in. Defaults to UTC.": "スケジュールを解釈するタイムゾーン。デフォルトはUTCです。",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "ジョブを実行するタイミング。予定時刻と猶予期間を過ぎても報告がない実行は未実施と見なされます。"
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "ジョブを実行するタイミング。予定時刻と猶予期間を過ぎても報告がない実行は未実施と見なされます。",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "ジョブの開始時にこのモニターの開始URLへ、終了時に成功URLまたは失敗URLへpingを送るよう設定してください。",
+  "No run has been reported since this monitor was created {{duration}} ago": "このモニターが {{duration}} 前に作成されてから、実行が報告されていません"
 }

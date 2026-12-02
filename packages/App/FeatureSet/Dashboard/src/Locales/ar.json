@@ -71325,5 +71325,7 @@
   "Success URL": "عنوان URL للنجاح",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "أخبر OneUptime متى يجب أن تعمل مهمتك. تبلّغ المهمة عن كل تشغيل إلى عناوين URL الخاصة بالمراقب، ويتم الإبلاغ عن أي تشغيل فائت أو فاشل أو طويل جدًا.",
   "The timezone the schedule is read in. Defaults to UTC.": "المنطقة الزمنية التي تُقرأ بها الجدولة. الافتراضي هو UTC.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "متى يجب أن تعمل المهمة. التشغيل الذي لا يبلّغ بعد الوقت المجدول وفترة السماح يُعدّ فائتًا."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "متى يجب أن تعمل المهمة. التشغيل الذي لا يبلّغ بعد الوقت المجدول وفترة السماح يُعدّ فائتًا.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "اجعل مهمتك ترسل إشارة إلى عنوان URL للبدء الخاص بهذه المراقبة عند بدئها، ثم إلى عنوان URL للنجاح أو للفشل عند انتهائها.",
+  "No run has been reported since this monitor was created {{duration}} ago": "لم يُبلَّغ عن أي تشغيل منذ إنشاء هذه المراقبة قبل {{duration}}"
 }

@@ -71325,5 +71325,7 @@
   "Success URL": "सफलता URL",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "OneUptime को बताएं कि आपका जॉब कब चलना चाहिए। जॉब हर रन की रिपोर्ट मॉनिटर के URL पर करता है, और छूटा हुआ, विफल या बहुत लंबा रन रिपोर्ट किया जाता है।",
   "The timezone the schedule is read in. Defaults to UTC.": "वह टाइमज़ोन जिसमें शेड्यूल पढ़ा जाता है। डिफ़ॉल्ट UTC है।",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "जॉब कब चलना चाहिए। निर्धारित समय और छूट अवधि के बाद भी रिपोर्ट न करने वाला रन छूटा हुआ माना जाता है।"
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "जॉब कब चलना चाहिए। निर्धारित समय और छूट अवधि के बाद भी रिपोर्ट न करने वाला रन छूटा हुआ माना जाता है।",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "अपने जॉब से शुरू होते समय इस मॉनिटर के स्टार्ट URL को पिंग करवाएँ, फिर खत्म होने पर उसके सफलता या विफलता URL को।",
+  "No run has been reported since this monitor was created {{duration}} ago": "यह मॉनिटर {{duration}} पहले बनाया गया था, तब से किसी रन की सूचना नहीं मिली है"
 }

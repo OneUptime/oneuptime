@@ -71325,5 +71325,7 @@
   "Success URL": "成功 URL",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "告诉 OneUptime 您的任务应在何时运行。任务会将每次运行上报到监控的 URL，遗漏、失败或运行过久的情况都会被报告。",
   "The timezone the schedule is read in. Defaults to UTC.": "解读计划所用的时区。默认为 UTC。",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "任务应在何时运行。超过计划时间和宽限期仍未上报的运行将被视为遗漏。"
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "任务应在何时运行。超过计划时间和宽限期仍未上报的运行将被视为遗漏。",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "在作业开始时 ping 此监视器的开始 URL，结束时再 ping 其成功 URL 或失败 URL。",
+  "No run has been reported since this monitor was created {{duration}} ago": "自此监视器于 {{duration}} 前创建以来，未报告任何运行"
 }

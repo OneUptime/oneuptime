@@ -71325,5 +71325,7 @@
   "Success URL": "URL успеха",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "Укажите OneUptime, когда должно выполняться ваше задание. Задание сообщает о каждом запуске на URL монитора, а пропущенный, неудачный или слишком долгий запуск фиксируется.",
   "The timezone the schedule is read in. Defaults to UTC.": "Часовой пояс, в котором читается расписание. По умолчанию UTC.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Когда должно выполняться задание. Запуск, который не отчитался после запланированного времени и льготного периода, считается пропущенным."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Когда должно выполняться задание. Запуск, который не отчитался после запланированного времени и льготного периода, считается пропущенным.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "Настройте задание так, чтобы при запуске оно обращалось к URL старта этого монитора, а по завершении — к URL успеха или URL ошибки.",
+  "No run has been reported since this monitor was created {{duration}} ago": "С момента создания этого монитора {{duration}} назад не было сообщено ни об одном запуске"
 }

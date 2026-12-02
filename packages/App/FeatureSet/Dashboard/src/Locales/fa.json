@@ -71325,5 +71325,7 @@
   "Success URL": "نشانی موفقیت",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "به OneUptime بگویید کار شما چه زمانی باید اجرا شود. کار هر اجرا را به نشانی‌های پایشگر گزارش می‌دهد و اجرای از دست رفته، ناموفق یا بیش از حد طولانی گزارش می‌شود.",
   "The timezone the schedule is read in. Defaults to UTC.": "منطقه زمانی که زمان‌بندی در آن خوانده می‌شود. پیش‌فرض UTC است.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "کار چه زمانی باید اجرا شود. اجرایی که پس از زمان برنامه‌ریزی‌شده و مهلت اضافی گزارش ندهد از دست رفته محسوب می‌شود."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "کار چه زمانی باید اجرا شود. اجرایی که پس از زمان برنامه‌ریزی‌شده و مهلت اضافی گزارش ندهد از دست رفته محسوب می‌شود.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "کار خود را طوری تنظیم کنید که هنگام شروع، نشانی شروع این مانیتور را پینگ کند و هنگام پایان، نشانی موفقیت یا شکست آن را.",
+  "No run has been reported since this monitor was created {{duration}} ago": "از زمانی که این مانیتور {{duration}} پیش ساخته شد، هیچ اجرایی گزارش نشده است"
 }

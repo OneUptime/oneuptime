@@ -71325,5 +71325,7 @@
   "Success URL": "Succes-URL",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "Fortæl OneUptime, hvornår dit job skal køre. Jobbet melder hver kørsel til monitorens URL'er, og en udeblevet, mislykket eller for lang kørsel rapporteres.",
   "The timezone the schedule is read in. Defaults to UTC.": "Tidszonen, som tidsplanen læses i. Standard er UTC.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Hvornår jobbet skal køre. En kørsel, der ikke melder sig efter det planlagte tidspunkt og udsættelsesperioden, er udeblevet."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Hvornår jobbet skal køre. En kørsel, der ikke melder sig efter det planlagte tidspunkt og udsættelsesperioden, er udeblevet.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "Lad dit job pinge denne monitors start-URL, når det begynder, og derefter dens succes- eller fejl-URL, når det slutter.",
+  "No run has been reported since this monitor was created {{duration}} ago": "Der er ikke meldt nogen kørsel, siden denne monitor blev oprettet for {{duration}} siden"
 }

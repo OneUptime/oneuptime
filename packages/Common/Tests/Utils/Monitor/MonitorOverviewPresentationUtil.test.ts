@@ -3808,6 +3808,40 @@ describe("MonitorOverviewPresentationUtil push monitors the server has judged", 
     );
   });
 
+  it("a cron job waits for its first run, and judged offline says no run was reported", () => {
+    const waiting: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, {
+        createdAt: secondsAgo(3600),
+        heartbeat: {},
+      }),
+    );
+
+    expect(waiting.runState).toBe(MonitorOverviewRunState.AwaitingFirstData);
+    expect(waiting.headline).toEqual({ text: "Waiting for first run" });
+    expect(waiting.explanation).toBe(
+      "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.",
+    );
+    expect(waiting.callToAction).toEqual({
+      text: "Setup instructions",
+      linkKey: "documentation",
+    });
+    expect(waiting.sections.setup).toBe(MonitorOverviewSetupKind.HeartbeatUrl);
+
+    const judged: MonitorOverviewPresentation = build(
+      running(MonitorType.CronJob, {
+        currentStatus: OFFLINE,
+        createdAt: secondsAgo(3 * DAY),
+        heartbeat: {},
+      }),
+    );
+
+    expect(judged.tone).toBe("danger");
+    expect(judged.headline).toEqual({
+      text: "No run has been reported since this monitor was created 3d ago",
+    });
+    expect(judged.explanation).toBe(waiting.explanation);
+  });
+
   it("an email or agent monitor judged degraded or offline leads with its tone", () => {
     const email: MonitorOverviewPresentation = build(
       running(MonitorType.IncomingEmail, {

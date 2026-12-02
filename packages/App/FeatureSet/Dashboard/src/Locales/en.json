@@ -71325,5 +71325,7 @@
   "Success URL": "Success URL",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.",
   "The timezone the schedule is read in. Defaults to UTC.": "The timezone the schedule is read in. Defaults to UTC.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "When the job should run. A run that does not report in after its scheduled time and the grace period is missed."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.",
+  "No run has been reported since this monitor was created {{duration}} ago": "No run has been reported since this monitor was created {{duration}} ago"
 }

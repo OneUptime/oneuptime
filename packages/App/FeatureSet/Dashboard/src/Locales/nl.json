@@ -71325,5 +71325,7 @@
   "Success URL": "Succes-URL",
   "Tell OneUptime when your job should run. The job reports each run to the monitor's URLs, and a run that is missed, fails or takes too long is reported.": "Vertel OneUptime wanneer je taak moet draaien. De taak meldt elke run aan de URL's van de monitor, en een gemiste, mislukte of te lange run wordt gemeld.",
   "The timezone the schedule is read in. Defaults to UTC.": "De tijdzone waarin het schema wordt gelezen. Standaard UTC.",
-  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Wanneer de taak moet draaien. Een run die zich na de geplande tijd en de respijttijd niet meldt, is gemist."
+  "When the job should run. A run that does not report in after its scheduled time and the grace period is missed.": "Wanneer de taak moet draaien. Een run die zich na de geplande tijd en de respijttijd niet meldt, is gemist.",
+  "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.": "Laat je job bij de start de start-URL van deze monitor pingen, en bij het einde de succes- of mislukt-URL.",
+  "No run has been reported since this monitor was created {{duration}} ago": "Er is geen uitvoering gemeld sinds deze monitor {{duration}} geleden is aangemaakt"
 }
