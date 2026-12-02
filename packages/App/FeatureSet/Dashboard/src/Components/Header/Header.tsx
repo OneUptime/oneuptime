@@ -10,6 +10,7 @@ import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
  */
 import AskAI from "./AskAI";
 import Help from "./Help";
+import QuickCreate from "./QuickCreate";
 import Search from "./Search";
 import Logo from "./Logo";
 import ProjectPicker from "./ProjectPicker";
@@ -1359,6 +1360,10 @@ const DashboardHeader: FunctionComponent<ComponentProps> = (
             ) : (
               <></>
             )}
+            <QuickCreate
+              selectedProject={props.selectedProject}
+              wrapperClassName={FROM_TABLET_WIDTH_CLASS_NAME}
+            />
             <div className={FROM_TABLET_WIDTH_CLASS_NAME}>
               <Search />
             </div>
