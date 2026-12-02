@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   act,
   cleanup,
@@ -453,7 +454,7 @@ describe("FormSubmissionsTable Answers Modal, Stepping, Copy & CSV Export", () =
   });
 
   test("FormSubmissionAnswersModal shows metadata header, copies answers, and steps with buttons & arrow keys", async () => {
-    const copySpy: jest.SpiedFunction<typeof Clipboard.copyToClipboard> = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValue(undefined);
 
@@ -544,9 +545,7 @@ describe("FormSubmissionsTable Answers Modal, Stepping, Copy & CSV Export", () =
       limit: 100,
     } as never);
 
-    const downloadSpy: jest.SpiedFunction<
-      typeof TableColumnsToCsv.downloadCsv
-    > = jest
+    const downloadSpy: SpyInstance<typeof TableColumnsToCsv.downloadCsv> = jest
       .spyOn(TableColumnsToCsv, "downloadCsv")
       .mockImplementation(() => {});
 
@@ -606,14 +605,14 @@ describe("FormShareEmbedSection & FormPreviewModal viewport toggle", () => {
     );
 
     jest.spyOn(QRCodeLoader, "loadQRCodeImage").mockResolvedValue(fakeDataUrl);
-    const copySpy: jest.SpiedFunction<typeof Clipboard.copyToClipboard> = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValue(undefined);
 
-    const createObjectUrlSpy: jest.Mock = jest
+    const createObjectUrlSpy: Mock = jest
       .fn()
       .mockReturnValue("blob:form-qr-svg");
-    const revokeObjectUrlSpy: jest.Mock = jest.fn();
+    const revokeObjectUrlSpy: Mock = jest.fn();
     Object.defineProperty(window.URL, "createObjectURL", {
       configurable: true,
       value: createObjectUrlSpy,
@@ -655,7 +654,7 @@ describe("FormShareEmbedSection & FormPreviewModal viewport toggle", () => {
     const qrImg: HTMLElement = await screen.findByTestId("form-share-qr-image");
     expect(qrImg).toHaveAttribute("src", fakeDataUrl);
 
-    const anchorClickSpy: jest.SpiedFunction<
+    const anchorClickSpy: SpyInstance<
       typeof HTMLAnchorElement.prototype.click
     > = jest
       .spyOn(HTMLAnchorElement.prototype, "click")

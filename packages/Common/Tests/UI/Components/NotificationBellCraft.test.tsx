@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import IconProp from "../../../Types/Icon/IconProp";
@@ -57,7 +58,7 @@ describe("NotificationBell popover craft (#11990)", () => {
   });
 
   test("sticky Notification settings footer link renders when callback is provided and closes popover on click", () => {
-    const onSettingsClick: jest.Mock = jest.fn();
+    const onSettingsClick: Mock = jest.fn();
 
     render(
       <NotificationBell
@@ -97,7 +98,7 @@ describe("NotificationBell popover craft (#11990)", () => {
   });
 
   test("roving ArrowDown, ArrowUp, Home and End keys navigate notification items and settings footer", () => {
-    const onSettingsClick: jest.Mock = jest.fn();
+    const onSettingsClick: Mock = jest.fn();
 
     render(
       <NotificationBell

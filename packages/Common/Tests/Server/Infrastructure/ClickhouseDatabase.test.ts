@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { execFileSync } from "child_process";
 import fs from "fs";
 import http from "http";
@@ -406,11 +407,9 @@ describe("ClickhouseDatabase", () => {
 
     test("uses dataSource.ping() and returns true on { success: true }", async () => {
       const apiGetSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(API, "get");
-      const ping: jest.Mock<() => Promise<{ success: true }>> = jest.fn(
-        async () => {
-          return { success: true as const };
-        },
-      );
+      const ping: Mock<() => Promise<{ success: true }>> = jest.fn(async () => {
+        return { success: true as const };
+      });
       const db: ClickhouseDatabase = new ClickhouseDatabase({
         url: httpUrl,
         database: "oneuptime",
@@ -428,7 +427,7 @@ describe("ClickhouseDatabase", () => {
 
     test("returns false and logs error when ping() returns { success: false, error }", async () => {
       const pingError: Error = new Error("TLS handshake failed");
-      const ping: jest.Mock<() => Promise<{ success: false; error: Error }>> =
+      const ping: Mock<() => Promise<{ success: false; error: Error }>> =
         jest.fn(async () => {
           return { success: false as const, error: pingError };
         });
@@ -448,7 +447,7 @@ describe("ClickhouseDatabase", () => {
     });
 
     test("returns false when ping() returns { success: false } without error", async () => {
-      const ping: jest.Mock<() => Promise<{ success: false }>> = jest.fn(
+      const ping: Mock<() => Promise<{ success: false }>> = jest.fn(
         async () => {
           return { success: false as const };
         },
@@ -467,7 +466,7 @@ describe("ClickhouseDatabase", () => {
     });
 
     test("returns false when ping() rejects", async () => {
-      const ping: jest.Mock<() => Promise<never>> = jest.fn(async () => {
+      const ping: Mock<() => Promise<never>> = jest.fn(async () => {
         throw new Error("ECONNREFUSED");
       });
       const db: ClickhouseDatabase = new ClickhouseDatabase({

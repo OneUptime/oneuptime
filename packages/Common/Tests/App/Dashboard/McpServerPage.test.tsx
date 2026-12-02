@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -1519,7 +1520,8 @@ describe("a client's setup", () => {
   });
 
   test("live health check button calls /mcp/health and displays Healthy or Unreachable status", async () => {
-    const fetchMock: jest.Mock = jest.fn();
+    const fetchMock: Mock<(...args: Array<unknown>) => Promise<unknown>> =
+      jest.fn<(...args: Array<unknown>) => Promise<unknown>>();
     const originalFetch: typeof globalThis.fetch = globalThis.fetch;
     globalThis.fetch = fetchMock as unknown as typeof globalThis.fetch;
 
@@ -1578,12 +1580,14 @@ describe("a client's setup", () => {
     createdKey.name = "MCP Agent Key";
     createdKey.apiKey = new HashedString("ou-created-secret-98765");
 
-    const createSpy: jest.SpyInstance = jest
-      .spyOn(ModelAPI, "create")
-      .mockResolvedValue({
-        data: createdKey,
-      } as never);
-    const giveRoleSpy: jest.SpyInstance = jest
+    const createSpy: SpyInstance<
+      (
+        ...args: Parameters<typeof ModelAPI.create>
+      ) => ReturnType<typeof ModelAPI.create>
+    > = jest.spyOn(ModelAPI, "create").mockResolvedValue({
+      data: createdKey,
+    } as never);
+    const giveRoleSpy: SpyInstance<typeof RoleAccess.giveRoleAccess> = jest
       .spyOn(RoleAccess, "giveRoleAccess")
       .mockResolvedValue(undefined);
 

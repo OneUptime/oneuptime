@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import {
   act,
   cleanup,
@@ -71,9 +72,13 @@ let mockSteps: Array<RunbookStep> = makeInitialSteps();
 let savedSteps: Array<RunbookStep> | null = null;
 let lastToast: { title: string; options?: ToastOptions | undefined } | null =
   null;
-let toastInfoSpy: jest.SpiedFunction<typeof Toast.info>;
-let apiPostSpy: jest.SpiedFunction<typeof API.post>;
-let navigateSpy: jest.SpiedFunction<typeof Navigation.navigate>;
+type ApiPost = (
+  ...args: Parameters<typeof API.post>
+) => ReturnType<typeof API.post>;
+
+let toastInfoSpy: SpyInstance<typeof Toast.info>;
+let apiPostSpy: SpyInstance<ApiPost>;
+let navigateSpy: SpyInstance<typeof Navigation.navigate>;
 
 function openStep(title: string): void {
   const header: HTMLElement | undefined = screen
@@ -429,7 +434,7 @@ describe("RunbookVariableChips expand, filter and click-to-insert", () => {
   });
 
   test("falls back to Clipboard.copyToClipboard when onInsert is omitted", async () => {
-    const copySpy: jest.SpiedFunction<typeof Clipboard.copyToClipboard> = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValue(undefined);
 

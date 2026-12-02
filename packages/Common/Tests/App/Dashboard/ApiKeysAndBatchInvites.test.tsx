@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -226,7 +227,7 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
   });
 
   test("warns when Done is clicked before copying, allows second-click 'Done anyway', and copies quick snippets through Clipboard", async () => {
-    const onDone: jest.Mock = jest.fn();
+    const onDone: Mock = jest.fn();
 
     render(
       <ShownOnceSecretModal

@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import { describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import React from "react";
@@ -34,8 +35,8 @@ describe("OtpCodeInput", () => {
   });
 
   test("strips spaces and hyphens on paste and auto-submits once on the 6th digit", () => {
-    const onChange: jest.Mock = jest.fn();
-    const onComplete: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
+    const onComplete: Mock = jest.fn();
 
     render(
       <OtpCodeInput
@@ -75,8 +76,8 @@ describe("OtpCodeInput", () => {
 
   test("supports typing, backspace, arrow navigation, and clean re-completion without double submit", async () => {
     const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
-    const onComplete: jest.Mock = jest.fn();
-    const onEnterPress: jest.Mock = jest.fn();
+    const onComplete: Mock = jest.fn();
+    const onEnterPress: Mock = jest.fn();
 
     render(
       <OtpCodeInput
@@ -116,7 +117,7 @@ describe("OtpCodeInput", () => {
   });
 
   test("does not invoke onComplete when disabled", () => {
-    const onComplete: jest.Mock = jest.fn();
+    const onComplete: Mock = jest.fn();
 
     render(
       <OtpCodeInput dataTestId="otp" disabled={true} onComplete={onComplete} />,

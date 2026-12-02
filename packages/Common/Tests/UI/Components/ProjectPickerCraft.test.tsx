@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -86,7 +87,7 @@ describe("ProjectPicker craft (#11990)", () => {
     const projects: Array<Project> = makeProjects(
       PROJECT_PICKER_FILTER_THRESHOLD,
     );
-    const onProjectSelected: jest.Mock = jest.fn();
+    const onProjectSelected: Mock = jest.fn();
 
     render(
       <ProjectPicker

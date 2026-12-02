@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -136,7 +137,7 @@ afterEach(() => {
 describe("Checkbox shiftKey and onClick forwarding", () => {
   test("forwards optional onClick with shiftKey without changing onChange arity", () => {
     const shiftStates: Array<boolean> = [];
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
 
     render(
       <CheckboxElement

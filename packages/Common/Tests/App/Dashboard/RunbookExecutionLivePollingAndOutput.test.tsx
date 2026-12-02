@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import {
   act,
   cleanup,
@@ -78,14 +79,18 @@ function makeExecution(options: {
   return execution;
 }
 
+type GetItem = (
+  ...args: Parameters<typeof ModelAPI.getItem>
+) => ReturnType<typeof ModelAPI.getItem>;
+
 function stubExecutionApi(
   resolver: () => RunbookExecution,
-): jest.SpiedFunction<typeof ModelAPI.getItem> {
+): SpyInstance<GetItem> {
   goTo(
     `/dashboard/${PROJECT_ID}/runbooks/${RUNBOOK_ID}/executions/${EXECUTION_ID}`,
   );
 
-  const getItemSpy: jest.SpiedFunction<typeof ModelAPI.getItem> = jest
+  const getItemSpy: SpyInstance<GetItem> = jest
     .spyOn(ModelAPI, "getItem")
     .mockImplementation((async () => {
       return resolver();
@@ -160,10 +165,9 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
       startedAt: new Date(NOW.getTime() - 10_000),
     });
 
-    const getItemSpy: jest.SpiedFunction<typeof ModelAPI.getItem> =
-      stubExecutionApi(() => {
-        return execution;
-      });
+    const getItemSpy: SpyInstance<GetItem> = stubExecutionApi(() => {
+      return execution;
+    });
 
     render(
       <MemoryRouter>
@@ -227,10 +231,9 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
       ],
     });
 
-    const getItemSpy: jest.SpiedFunction<typeof ModelAPI.getItem> =
-      stubExecutionApi(() => {
-        return execution;
-      });
+    const getItemSpy: SpyInstance<GetItem> = stubExecutionApi(() => {
+      return execution;
+    });
 
     render(
       <MemoryRouter>
@@ -257,7 +260,7 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
   });
 
   test("shows per-step duration pills, retains total elapsed duration after completion, and copies terminal & AI outputs", async () => {
-    const copySpy: jest.SpiedFunction<typeof Clipboard.copyToClipboard> = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValue(undefined);
 

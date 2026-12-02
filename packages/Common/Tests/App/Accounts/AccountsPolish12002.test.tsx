@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import {
   act,
   cleanup,
@@ -248,11 +249,12 @@ describe("Accounts polish (#12002)", () => {
     ).toHaveLength(1);
 
     // Failed clipboard write must NOT show "Copied" and must show fallback note.
-    const copySpy: jest.SpiedFunction<typeof Clipboard.copyToClipboard> = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValueOnce(false);
-    const selectSpy: jest.SpiedFunction<typeof Clipboard.selectForManualCopy> =
-      jest.spyOn(Clipboard, "selectForManualCopy").mockImplementation(() => {});
+    const selectSpy: SpyInstance<typeof Clipboard.selectForManualCopy> = jest
+      .spyOn(Clipboard, "selectForManualCopy")
+      .mockImplementation(() => {});
 
     await user.click(copyButton);
     expect(copySpy).toHaveBeenCalledWith("AAAA-BBBB\nCCCC-DDDD");
@@ -344,8 +346,10 @@ describe("Accounts polish (#12002)", () => {
 
   test("Accounts Footer includes a quiet Light / Dark / System theme switcher beside LanguageSwitcher", async () => {
     const user: ReturnType<typeof userEvent.setup> = userEvent.setup();
-    const setPrefSpy: jest.SpiedFunction<typeof ThemeUtil.setPreference> =
-      jest.spyOn(ThemeUtil, "setPreference");
+    const setPrefSpy: SpyInstance<typeof ThemeUtil.setPreference> = jest.spyOn(
+      ThemeUtil,
+      "setPreference",
+    );
 
     render(
       <MemoryRouter>

@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -159,8 +160,9 @@ describe("AskAiHistory search, date grouping, inline rename, and Load more", () 
   });
 
   test("inline rename saves on Enter and cancels on Escape without closing the panel", () => {
-    const onRename: jest.Mock = jest.fn();
-    const outerKeyDown: jest.Mock = jest.fn();
+    const onRename: Mock<(conversationId: string, title: string) => void> =
+      jest.fn<(conversationId: string, title: string) => void>();
+    const outerKeyDown: Mock = jest.fn();
 
     render(
       <div onKeyDown={outerKeyDown}>
@@ -202,7 +204,7 @@ describe("AskAiHistory search, date grouping, inline rename, and Load more", () 
   });
 
   test("Load more button triggers pagination when hasMore is true", () => {
-    const onLoadMore: jest.Mock = jest.fn();
+    const onLoadMore: Mock = jest.fn();
 
     const { rerender } = render(
       <AskAiHistory
@@ -271,8 +273,8 @@ describe("ChatMessageList Regenerate, user Copy & Edit & re-ask, and AskAiConver
     );
     installClipboard(writeText);
 
-    const onRegenerate: jest.Mock = jest.fn();
-    const onEditAndReask: jest.Mock = jest.fn();
+    const onRegenerate: Mock = jest.fn();
+    const onEditAndReask: Mock = jest.fn();
 
     render(
       <ChatMessageList
@@ -313,9 +315,9 @@ describe("ChatMessageList Regenerate, user Copy & Edit & re-ask, and AskAiConver
   });
 
   test("AskAiConversation wires Edit & re-ask to populate and focus composer, and toggles Jump to bottom on scroll", () => {
-    const setInputValue: jest.Mock = jest.fn();
-    const retryAnswer: jest.Mock = jest.fn();
-    const onFocusComposer: jest.Mock = jest.fn();
+    const setInputValue: Mock = jest.fn();
+    const retryAnswer: Mock = jest.fn();
+    const onFocusComposer: Mock = jest.fn();
 
     const chat: UseAiChat = {
       conversations: [],
@@ -375,7 +377,7 @@ describe("ChatMessageList Regenerate, user Copy & Edit & re-ask, and AskAiConver
     );
 
     const thread: HTMLElement = screen.getByTestId("ai-chat-thread");
-    const scrollToSpy: jest.Mock = jest.fn();
+    const scrollToSpy: Mock = jest.fn();
     Object.defineProperty(thread, "scrollTo", {
       value: scrollToSpy,
       configurable: true,

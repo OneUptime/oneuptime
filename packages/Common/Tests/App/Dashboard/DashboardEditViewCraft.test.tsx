@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -340,8 +341,10 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
   });
 
   test("returns platform-appropriate save and duplicate shortcut labels", () => {
-    const spy: jest.SpiedFunction<typeof PlatformUtil.isApplePlatform> =
-      jest.spyOn(PlatformUtil, "isApplePlatform");
+    const spy: SpyInstance<typeof PlatformUtil.isApplePlatform> = jest.spyOn(
+      PlatformUtil,
+      "isApplePlatform",
+    );
 
     spy.mockReturnValue(true);
     expect(getDashboardHistoryShortcutLabels()).toEqual({
@@ -365,11 +368,11 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
 
 describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", () => {
   test("renders Duplicate and Delete buttons beside Edit in edit mode and stops drag propagation", () => {
-    const onSelect: jest.Mock = jest.fn();
-    const onEdit: jest.Mock = jest.fn();
-    const onDuplicate: jest.Mock = jest.fn();
-    const onDelete: jest.Mock = jest.fn();
-    const onParentPointerDown: jest.Mock = jest.fn();
+    const onSelect: Mock = jest.fn();
+    const onEdit: Mock = jest.fn();
+    const onDuplicate: Mock = jest.fn();
+    const onDelete: Mock = jest.fn();
+    const onParentPointerDown: Mock = jest.fn();
 
     const widget: ReturnType<
       typeof DashboardTextComponentUtil.getDefaultComponent
@@ -486,8 +489,8 @@ describe("AddWidgetModal miniature SVG visual previews", () => {
 
 describe("BlankCanvas starter presets and Start from a template", () => {
   test("renders 5 one-click starter cards and Start from a template for editors", () => {
-    const onQuickAddWidget: jest.Mock = jest.fn();
-    const onStartFromTemplateClick: jest.Mock = jest.fn();
+    const onQuickAddWidget: Mock = jest.fn();
+    const onStartFromTemplateClick: Mock = jest.fn();
 
     render(
       <BlankCanvasElement
@@ -533,7 +536,7 @@ describe("BlankCanvas starter presets and Start from a template", () => {
 
 describe("DashboardToolbar inline time range, manual refresh & CountdownCircle", () => {
   test("renders inline TimeRangePickerDropdown with step buttons, Refresh now button, and Save shortcut hint", () => {
-    const onRefreshClick: jest.Mock = jest.fn();
+    const onRefreshClick: Mock = jest.fn();
     const config: DashboardViewConfig = makeConfig([
       makeTextWidget("22222222-2222-4222-8222-222222222222", "Status"),
     ]);
@@ -626,8 +629,10 @@ describe("DashboardToolbar inline time range, manual refresh & CountdownCircle",
 
   test("CountdownCircle uses a visibility-aware 1s tick with zero requestAnimationFrame calls", () => {
     jest.useFakeTimers();
-    const rafSpy: jest.SpiedFunction<typeof window.requestAnimationFrame> =
-      jest.spyOn(window, "requestAnimationFrame");
+    const rafSpy: SpyInstance<typeof window.requestAnimationFrame> = jest.spyOn(
+      window,
+      "requestAnimationFrame",
+    );
 
     let visibility: DocumentVisibilityState = "visible";
     Object.defineProperty(document, "visibilityState", {

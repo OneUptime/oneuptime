@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import React from "react";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
@@ -171,7 +172,7 @@ describe("TimeRangeShorthand pure helpers", () => {
 describe("TimeRangePickerDropdown quick input, default range & step buttons", () => {
   test("parses shorthand relative input on Enter and supports preset filtering with arrow keys", () => {
     jest.useFakeTimers().setSystemTime(FIXED_NOW);
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
 
     render(
       <TimeRangePickerDropdown
@@ -229,8 +230,8 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
 
   test("renders Default (...) choice first and supports backward/forward step panning", () => {
     jest.useFakeTimers().setSystemTime(FIXED_NOW);
-    const onChange: jest.Mock = jest.fn();
-    const onDefaultSelect: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
+    const onDefaultSelect: Mock = jest.fn();
 
     const { rerender } = render(
       <TimeRangePickerDropdown
