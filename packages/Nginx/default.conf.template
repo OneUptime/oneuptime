@@ -683,6 +683,15 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
+    # Localhost-only nginx connection/worker diagnostics when queried by IP
+    # (e.g. http://127.0.0.1:7849/nginx_status). Any non-loopback peer gets 403.
+    location ~ ^/nginx_status$ {
+        stub_status;
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+    }
+
 }
 
 # 
@@ -1249,8 +1258,20 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    # PWA manifest and service worker with proper headers for home
-    location ~* ^/(manifest\.json|service-worker\.js)$ {
+    # Localhost-only nginx connection/worker diagnostics (Day 2 troubleshooting).
+    # Accessible from inside the container via `curl http://localhost:7849/nginx_status`;
+    # any non-loopback peer receives 403 regardless of Host or X-Forwarded-For.
+    location = /nginx_status {
+        stub_status;
+        allow 127.0.0.1;
+        allow ::1;
+        deny all;
+    }
+
+    # PWA service worker: must never be cached. Split from manifest.json and
+    # kept free of `proxy_pass` inside `if` blocks so nginx never drops
+    # add_header directives in a nested `if` pseudo-location.
+    location ~* ^/service-worker\.js$ {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
         set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
@@ -1259,25 +1280,46 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $visitor_scheme;
 
-        # Cache manifest for 1 hour, service worker for no cache
-        if ($uri ~* "service-worker\.js$") {
-            add_header Cache-Control "no-cache, no-store, must-revalidate" always;
-            add_header Pragma "no-cache" always;
-            add_header Expires "0" always;
-        }
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
 
-        if ($uri ~* "manifest\.json$") {
-            add_header Cache-Control "public, max-age=3600" always;
-        }
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "no-cache, no-store, must-revalidate" always;
+        add_header Pragma "no-cache" always;
+        add_header Expires "0" always;
 
-        # Serve from home if billing enabled, dashboard otherwise
+        # Serve from home if billing enabled, app otherwise.
+        set $pwa_backend ${BACKEND_APP_TARGET};
         if ($billing_enabled = true) {
-            proxy_pass $backend_home;
+            set $pwa_backend $backend_home;
         }
+        proxy_pass $pwa_backend;
+    }
 
-        if ($billing_enabled != true) {
-            proxy_pass ${BACKEND_APP_TARGET};
+    # PWA manifest: cached for 1 hour.
+    location ~* ^/manifest\.json$ {
+        resolver ${NGINX_RESOLVER} valid=30s;
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        set $backend_home http://${SERVER_HOME_HOSTNAME}:${HOME_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=3600" always;
+
+        # Serve from home if billing enabled, app otherwise.
+        set $pwa_backend ${BACKEND_APP_TARGET};
+        if ($billing_enabled = true) {
+            set $pwa_backend $backend_home;
         }
+        proxy_pass $pwa_backend;
     }
 
 
@@ -1572,6 +1614,9 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         # must match nginx.conf's access_log exactly; see /telemetry above.
         access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
 
+        # Matches LARGE_REQUEST_BODY_LIMIT (50 MiB) on KubernetesCostIngest.
+        client_max_body_size 50M;
+
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
@@ -1718,9 +1763,17 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_pass ${BACKEND_APP_TARGET};
     }
 
-    location ~ /opentelemetry.proto.collector* {
+    location ^~ /opentelemetry.proto.collector. {
         resolver ${NGINX_RESOLVER} valid=30s;
         set $backend_app_grpc grpc://${SERVER_APP_HOSTNAME}:4317;
+
+        # Operator-controllable ingest logging, enabled by default. Parameters
+        # must match nginx.conf's access_log exactly; see /telemetry above.
+        access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
+
+        # Bound gRPC read/send timeouts for long-running OTLP export batches.
+        grpc_read_timeout 120s;
+        grpc_send_timeout 120s;
 
         # OTLP/gRPC carries the same batch as OTLP/HTTP on /otlp, so it takes
         # the same 4M (GH#3978). Past it nginx answers with its own HTTP 413
@@ -1748,13 +1801,7 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        # Use upstream X-Forwarded-Proto if available (for webhook signature validation behind proxies like ngrok)
-        # Falls back to $scheme if not set
-        set $forwarded_proto $http_x_forwarded_proto;
-        if ($forwarded_proto = '') {
-            set $forwarded_proto $scheme;
-        }
-        proxy_set_header X-Forwarded-Proto $forwarded_proto;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
         proxy_set_header X-Forwarded-Host $host;
 
         # enable WebSockets
@@ -1778,6 +1825,13 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
+        # Operator-controllable ingest logging, enabled by default. Parameters
+        # must match nginx.conf's access_log exactly; see /telemetry above.
+        access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
+
+        # Matches LARGE_REQUEST_BODY_LIMIT (50 MiB) on Fluent log ingest.
+        client_max_body_size 50M;
+
         rewrite ^/fluentd/logs(.*)$ /fluentd/v1/logs$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
     }
@@ -1793,6 +1847,13 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        # Operator-controllable ingest logging, enabled by default. Parameters
+        # must match nginx.conf's access_log exactly; see /telemetry above.
+        access_log /var/log/nginx/access.log main buffer=64k flush=10s if=$ingest_access_log;
+
+        # Matches LARGE_REQUEST_BODY_LIMIT (50 MiB) on Syslog ingest.
+        client_max_body_size 50M;
 
         proxy_pass ${BACKEND_APP_TARGET};
     }
@@ -2385,6 +2446,11 @@ ${PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
         proxy_pass ${BACKEND_APP_TARGET};
+
+        # Keep idle Socket.IO WebSockets alive well past nginx's 60s default
+        # (matching /mqtt).
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
 
         client_max_body_size 50M;
     }
