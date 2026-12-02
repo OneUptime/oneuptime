@@ -261,7 +261,10 @@ const OtpCodeInput: FunctionComponent<ComponentProps> = (
                 ) : isActiveSlot ? (
                   <span className="h-5 w-0.5 animate-pulse bg-indigo-500" />
                 ) : (
-                  <span className="text-gray-300">·</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-gray-300"
+                  />
                 )}
               </div>
             );

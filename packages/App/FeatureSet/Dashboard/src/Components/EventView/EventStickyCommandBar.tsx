@@ -4,6 +4,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
+import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
 import useTranslateValue from "Common/UI/Utils/Translation";
@@ -176,7 +177,7 @@ const EventStickyCommandBar: FunctionComponent<EventStickyCommandBarProps> = (
           )}
           {props.identifier && props.title && (
             <span aria-hidden="true" className="shrink-0 text-gray-400">
-              ·
+              <InlineSeparator markOnly />
             </span>
           )}
           {props.title && (
