@@ -6,14 +6,12 @@ import {
   Modal,
   Platform,
   Pressable,
-  StyleSheet,
   View,
   useWindowDimensions,
   type ListRenderItemInfo,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import {
   SafeAreaInsetsContext,
@@ -110,14 +108,16 @@ export default function ProjectSwitcher(): React.JSX.Element {
   const windowLayout: WindowLayout = useWindowLayout();
   const width: number = pane.width;
   /*
+   * The header's title: the project's mark, its name and a chevron that says
+   * a menu opens - no frame, no shadow, so the header reads as one quiet bar
+   * the way the system's own titles do. It fills only while pressed.
+   *
    * A phone on its side has a short navigation bar - iOS draws it 32 points
-   * tall in a compact height - and the 44-point pill is taller than that
-   * bar. On a short window the pill is slimmer: the project's name on a
-   * smaller avatar, without the "Project" caption, and the touch area is
-   * still 44 points tall.
+   * tall in a compact height - so there the button is slimmer, on a smaller
+   * mark, and the touch area is still 44 points tall.
    */
   const slim: boolean = windowLayout.heightClass === "compact";
-  const avatarSize: number = slim ? 24 : 32;
+  const avatarSize: number = slim ? 24 : 28;
   const activeInitials: string = getInitials(activeProject?.name);
 
   return (
@@ -141,17 +141,15 @@ export default function ProjectSwitcher(): React.JSX.Element {
             maxWidth: Math.min(300, Math.max(160, width - 128)),
             flexDirection: "row",
             alignItems: "center",
-            gap: spacing.sm,
-            paddingLeft: slim ? 3 : 6,
-            paddingRight: spacing.md - 2,
-            paddingVertical: slim ? 2 : 5,
-            borderRadius: radius.pill,
+            gap: spacing.sm + 2,
+            paddingLeft: slim ? 3 : spacing.xs + 2,
+            paddingRight: spacing.sm,
+            paddingVertical: slim ? 2 : spacing.xs,
+            marginLeft: slim ? 0 : -(spacing.xs + 2),
+            borderRadius: radius.md,
             backgroundColor: pressed
               ? theme.colors.backgroundTertiary
-              : theme.colors.backgroundElevated,
-            borderWidth: 1,
-            borderColor: theme.colors.borderSubtle,
-            ...elevation("card", theme.dark),
+              : "transparent",
           };
         }}
       >
@@ -160,26 +158,19 @@ export default function ProjectSwitcher(): React.JSX.Element {
           style={{
             width: avatarSize,
             height: avatarSize,
-            borderRadius: avatarSize / 2,
-            overflow: "hidden",
+            borderRadius: slim ? 7 : 8,
             backgroundColor: theme.colors.actionPrimary,
             alignItems: "center",
             justifyContent: "center",
           }}
         >
-          <LinearGradient
-            pointerEvents="none"
-            colors={["rgba(255, 255, 255, 0.2)", "rgba(0, 0, 0, 0.1)"]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
           {activeInitials ? (
             <AppText
-              variant={slim ? "caption" : "footnote"}
-              weight="800"
+              variant="caption"
+              weight="700"
               tone="inverse"
-              maxFontSizeMultiplier={slim ? 1.2 : 1.3}
+              maxFontSizeMultiplier={1.2}
+              style={{ letterSpacing: 0.2 }}
             >
               {activeInitials}
             </AppText>
@@ -191,39 +182,20 @@ export default function ProjectSwitcher(): React.JSX.Element {
             />
           )}
         </View>
-        <View style={{ flexShrink: 1, minWidth: 0, gap: 0 }}>
-          {slim ? null : (
-            <AppText
-              variant="caption"
-              tone="secondary"
-              weight="700"
-              numberOfLines={1}
-              maxFontSizeMultiplier={1.3}
-              style={{
-                fontSize: 10,
-                lineHeight: 12,
-                letterSpacing: 0.5,
-                textTransform: "uppercase",
-              }}
-            >
-              Project
-            </AppText>
-          )}
-          <AppText
-            variant="subhead"
-            weight="700"
-            numberOfLines={1}
-            maxFontSizeMultiplier={1.3}
-            style={{ lineHeight: 18, letterSpacing: -0.15 }}
-          >
-            {activeProject?.name ||
-              (isLoadingProjects ? "Loading project…" : "Choose project")}
-          </AppText>
-        </View>
+        <AppText
+          variant="headline"
+          numberOfLines={1}
+          maxFontSizeMultiplier={1.3}
+          style={{ flexShrink: 1, minWidth: 0 }}
+        >
+          {activeProject?.name ||
+            (isLoadingProjects ? "Loading project…" : "Choose project")}
+        </AppText>
         <Ionicons
           name="chevron-down"
-          size={15}
-          color={theme.colors.textTertiary}
+          size={14}
+          color={theme.colors.textSecondary}
+          style={{ marginLeft: -spacing.xxs }}
         />
       </Pressable>
       {hostSheet ? null : <ProjectSheet sheet={ownSheet} />}
@@ -326,8 +298,8 @@ function ProjectSheet({
           <View
             style={{
               paddingHorizontal: spacing.xl,
-              paddingBottom: spacing.lg,
-              gap: spacing.md,
+              paddingBottom: spacing.md,
+              gap: spacing.sm + 2,
             }}
           >
             <View
@@ -339,7 +311,7 @@ function ProjectSheet({
             >
               <AppText
                 accessibilityRole="header"
-                variant="title2"
+                variant="title3"
                 style={{ flex: 1 }}
               >
                 Switch project
@@ -381,7 +353,11 @@ function ProjectSheet({
                 </View>
               </Pressable>
             </View>
-            <AppText variant="subhead" tone="secondary">
+            <AppText
+              variant="subhead"
+              tone="secondary"
+              style={{ marginTop: -spacing.sm }}
+            >
               One project at a time. Your selection stays with you when you
               reopen the app.
             </AppText>
@@ -424,9 +400,9 @@ function ProjectSheet({
             keyboardShouldPersistTaps="handled"
             keyboardDismissMode="on-drag"
             contentContainerStyle={{
-              paddingHorizontal: spacing.xl,
+              paddingHorizontal: spacing.md,
               paddingBottom,
-              gap: spacing.sm + 2,
+              gap: spacing.xxs,
             }}
             ListEmptyComponent={
               isLoadingProjects ? (
@@ -494,20 +470,15 @@ function ProjectSheet({
                     pressed: boolean;
                   }): StyleProp<ViewStyle> => {
                     return {
-                      minHeight: 72,
-                      // The thicker selected border must not shift the row.
-                      paddingHorizontal: spacing.lg - (selected ? 1 : 0),
-                      paddingVertical: spacing.md - (selected ? 1 : 0),
-                      borderWidth: selected ? 2 : 1,
-                      borderColor: selected
-                        ? theme.colors.actionPrimary
-                        : theme.colors.borderSubtle,
-                      borderRadius: radius.lg,
+                      minHeight: 60,
+                      paddingHorizontal: spacing.sm + 2,
+                      paddingVertical: spacing.sm + 2,
+                      borderRadius: radius.md,
                       backgroundColor: selected
                         ? theme.colors.cardAccent
                         : pressed
                           ? theme.colors.backgroundTertiary
-                          : theme.colors.backgroundElevated,
+                          : "transparent",
                       flexDirection: "row",
                       alignItems: "center",
                       gap: spacing.md,
@@ -517,24 +488,24 @@ function ProjectSheet({
                   <View
                     testID={`project-switcher-option-avatar-${item._id}`}
                     style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: radius.md,
+                      width: 36,
+                      height: 36,
+                      borderRadius: 10,
                       alignItems: "center",
                       justifyContent: "center",
                       backgroundColor: selected
                         ? theme.colors.actionPrimary
-                        : theme.colors.cardAccent,
+                        : theme.colors.backgroundTertiary,
                     }}
                   >
                     {initials ? (
                       <AppText
-                        variant="subhead"
+                        variant="footnote"
                         weight="700"
                         color={
                           selected
                             ? theme.colors.textInverse
-                            : theme.colors.actionPrimary
+                            : theme.colors.textSecondary
                         }
                         maxFontSizeMultiplier={1.3}
                       >
@@ -543,34 +514,36 @@ function ProjectSheet({
                     ) : (
                       <Ionicons
                         name="folder-outline"
-                        size={18}
+                        size={17}
                         color={
                           selected
                             ? theme.colors.textInverse
-                            : theme.colors.actionPrimary
+                            : theme.colors.textSecondary
                         }
                       />
                     )}
                   </View>
-                  <View style={{ flex: 1, minWidth: 0, gap: spacing.xxs }}>
-                    <AppText variant="headline" numberOfLines={2}>
+                  <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                    <AppText
+                      variant="body"
+                      weight={selected ? "600" : "500"}
+                      numberOfLines={2}
+                    >
                       {item.name}
                     </AppText>
                     {selected ? (
-                      <AppText variant="footnote" weight="600" tone="accent">
+                      <AppText variant="footnote" tone="secondary">
                         Current project
                       </AppText>
                     ) : null}
                   </View>
-                  <Ionicons
-                    name={selected ? "checkmark-circle" : "ellipse-outline"}
-                    size={24}
-                    color={
-                      selected
-                        ? theme.colors.actionPrimary
-                        : theme.colors.textTertiary
-                    }
-                  />
+                  {selected ? (
+                    <Ionicons
+                      name="checkmark"
+                      size={22}
+                      color={theme.colors.actionPrimary}
+                    />
+                  ) : null}
                 </Pressable>
               );
             }}
