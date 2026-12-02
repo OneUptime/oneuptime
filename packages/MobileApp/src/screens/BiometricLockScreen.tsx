@@ -102,7 +102,7 @@ export default function BiometricLockScreen({
       centered
       icon="lock-closed"
       title="Unlock your workspace"
-      eyebrow="WELCOME BACK"
+      eyebrow="Welcome back"
       compact
       description={`Use ${describeBiometric(biometricType)} to unlock`}
     >
