@@ -19,6 +19,7 @@ import ProductCompare, {
   getProductCompareSlugs,
   Product,
 } from "../Utils/ProductCompare";
+import { getProductComparePageLocals } from "../Utils/ProductComparePage";
 import {
   getProviderLogoMarkup,
   getProviderLogoShapesHtml,
@@ -243,8 +244,8 @@ describe("the pages draw their marks inline, never as images", () => {
         cta: true,
         blackLogo: false,
         requestDemoCta: false,
-        productConfig: product,
-        productMark: getCompareMark(product),
+        // Exactly what Routes.ts hands the page.
+        ...getProductComparePageLocals(slug)!,
         onlyShowCompareTable: false,
         seo: seoFor(`/compare/${slug}`),
         homeUrl: HOME_URL,

@@ -1,12 +1,10 @@
 import Reviews from "../../Utils/Reviews";
 import Pricing, { getWatchedTablePricingContent } from "../../Utils/Pricing";
-import { getCompareMark } from "../../Utils/CompareMark";
 import ProductCompare, {
-  Product,
   getCompareIndexGroups,
   getProductCompareSlugs,
-  getRelatedComparisons,
 } from "../../Utils/ProductCompare";
+import { getProductComparePageLocals } from "../../Utils/ProductComparePage";
 import { getSelfHostedContent } from "../../Utils/SelfHosted";
 import { getResellersPageContent } from "../../Utils/Resellers";
 import {
@@ -264,7 +262,6 @@ export const MARKETING_PAGES: Array<MarketingPage> = [
     template: "product-compare.ejs",
     locals: async (): Promise<Record<string, unknown>> => {
       const slug: string = compareProduct();
-      const productConfig: Product = ProductCompare(slug);
       return {
         support: false,
         enableGoogleTagManager: false,
@@ -272,18 +269,13 @@ export const MARKETING_PAGES: Array<MarketingPage> = [
         cta: true,
         blackLogo: false,
         requestDemoCta: false,
-        productConfig: productConfig,
-        productSlug: slug,
-        productMark: getCompareMark(productConfig),
-        allComparisonGroups: getCompareIndexGroups(getProductCompareSlugs()),
-        relatedComparisons: getRelatedComparisons(slug),
-        featuredReviews: [
-          Reviews.reviewsList1[0],
-          Reviews.reviewsList2[0],
-          Reviews.reviewsList3[0],
-        ].filter(Boolean),
+        // Exactly what Routes.ts hands the page.
+        ...getProductComparePageLocals(slug)!,
         onlyShowCompareTable: false,
         seo: seoFor(`/compare/${slug}`),
+        githubStars: "7.4k",
+        githubContributors: "120",
+        githubCommits: "30k",
       };
     },
   },
