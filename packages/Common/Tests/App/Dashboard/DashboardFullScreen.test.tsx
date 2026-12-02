@@ -763,13 +763,15 @@ describe("coming back", () => {
 
     await press(screen.getByText("Past 1 Hour"));
 
-    const dialog: HTMLElement = screen.getByRole("dialog");
+    const picker: HTMLElement = screen.getByRole("radiogroup", {
+      name: "Time range",
+    });
 
-    expect(view()).toContainElement(dialog);
+    expect(picker.closest("[inert]")).toBeNull();
 
-    await pressEscape(dialog);
+    await pressEscape(picker);
 
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Time range" })).toBeNull();
     expect(isShownFullScreen()).toBe(true);
   });
 
@@ -1116,7 +1118,11 @@ describe("everything still works full screen", () => {
 
     const catalog: HTMLElement = screen.getByRole("dialog");
 
-    expect(view()).toContainElement(catalog);
+    expect(catalog).toBeInTheDocument();
+    expect(catalog.closest("[inert]")).toBeNull();
+    expect(catalog.closest('[data-testid="modal-portal-root"]')).toHaveClass(
+      "z-50",
+    );
 
     await press(within(catalog).getAllByRole("button", { name: /^Text/ })[0]!);
 
@@ -1173,7 +1179,10 @@ describe("everything still works full screen", () => {
     const question: HTMLElement = screen.getByRole("dialog");
 
     expect(question).toHaveTextContent("Discard unsaved changes?");
-    expect(view()).toContainElement(question);
+    expect(question.closest("[inert]")).toBeNull();
+    expect(question.closest('[data-testid="modal-portal-root"]')).toHaveClass(
+      "z-50",
+    );
 
     // The dialog takes the Escape: the dashboard stays full screen, still editing.
     await pressEscape(question);
@@ -1190,14 +1199,16 @@ describe("everything still works full screen", () => {
 
     await press(screen.getByText("Past 1 Hour"));
 
-    const picker: HTMLElement = screen.getByRole("dialog");
+    const picker: HTMLElement = screen.getByRole("radiogroup", {
+      name: "Time range",
+    });
 
-    expect(view()).toContainElement(picker);
+    expect(picker.closest("[inert]")).toBeNull();
 
     // A quick range applies at once, and the picker closes.
     await press(within(picker).getByRole("radio", { name: "Past 1 Day" }));
 
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("radiogroup", { name: "Time range" })).toBeNull();
     expect(canvas()).toHaveAttribute("data-range", "Past 1 Day");
     expect(isShownFullScreen()).toBe(true);
     // The pick goes in the address, as it does on the page.
