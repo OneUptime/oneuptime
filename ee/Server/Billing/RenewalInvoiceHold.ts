@@ -326,7 +326,9 @@ export default class RenewalInvoiceHold {
   }
 
   // The project billed through the customer, for the message. Never throws.
-  private async findProject(customerId: string | null): Promise<Project | null> {
+  private async findProject(
+    customerId: string | null,
+  ): Promise<Project | null> {
     if (!customerId) {
       return null;
     }
