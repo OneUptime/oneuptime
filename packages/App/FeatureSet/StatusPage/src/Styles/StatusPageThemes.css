@@ -7,8 +7,9 @@
  * AdminDashboard, and Accounts are completely untouched.
  *
  * Available themes:
- *   - modern  (default): elevated brand masthead, soft tinted hero with halo
- *     emblem and frosted metric tile, crisp bordered cards.
+ *   - modern  (default): flat white masthead and cards on a quiet canvas,
+ *     hairline borders, a plain status card whose emblem carries the status
+ *     colour (StatusPageNeutral.css).
  *   - bold: rich full-color semantic status hero banner with WCAG-safe white
  *     ink, prominent cover banner framing, generous card geometry.
  *   - minimal: pure flat monochrome canvas, razor-sharp hairlines with zero
@@ -98,6 +99,7 @@ html[data-status-page-theme][data-status-page-style="bold"]
     rgba(255, 255, 255, 0.45) 1px,
     transparent 1px
   ) !important;
+  background-size: 18px 18px;
   opacity: 0.16 !important;
 }
 
@@ -115,11 +117,6 @@ html[data-status-page-theme][data-status-page-style="bold"]
   .status-hero-emblem {
   background-color: rgba(255, 255, 255, 0.15) !important;
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.24) !important;
-}
-
-html[data-status-page-theme][data-status-page-style="bold"]
-  .status-hero-pulse {
-  background-color: #ffffff !important;
 }
 
 html[data-status-page-theme][data-status-page-style="bold"]
@@ -308,11 +305,8 @@ html[data-status-page-theme][data-status-page-style="minimal"].dark
 
 html[data-status-page-theme][data-status-page-style="minimal"].dark
   .status-page-brand-mark {
-  background-color: #18181b !important;
-  background-image: linear-gradient(180deg, #27272a 0%, #18181b 100%) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.12),
-    0 0 0 1px #27272a !important;
+  background-color: #fafafa !important;
+  color: #09090b !important;
 }
 
 html[data-status-page-theme][data-status-page-style="minimal"].dark
@@ -379,6 +373,7 @@ html[data-status-page-theme][data-status-page-style="compact"]
 html[data-status-page-theme][data-status-page-style="compact"]
   .status-hero-accent-rail {
   height: 2px !important;
+  background-color: var(--ou-hero-accent, #10b981);
 }
 
 html[data-status-page-theme][data-status-page-style="compact"]

@@ -251,42 +251,45 @@ html[data-status-page-theme].dark :is(
   outline-color: #94a3b8 !important;
 }
 
-/* --- Status Page Masthead, Cover Banner, Logo Plate & Footer Band ------- */
+/* --- Type ---------------------------------------------------------------- */
 
+/*
+ * Inter set the way product interfaces set it: grayscale antialiasing, and
+ * the alternates that read cleanest at small sizes - an open 4, 6 and 9 and
+ * a single-storey a. A font without them (Vazirmatn's Arabic letters)
+ * ignores the request.
+ */
+html[data-status-page-theme] body {
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+/* --- Canvas, masthead and cards ----------------------------------------- */
+
+/*
+ * One quiet canvas, one card surface, one hairline. Depth comes from the
+ * border, not from blurred shadows or tinted glows: the page belongs to the
+ * customer's brand, and its status colours are the only colour it carries.
+ */
 html[data-status-page-theme]:not(.dark) .status-page-shell {
   background-color: #f8fafc;
-  background-image: radial-gradient(
-    ellipse 85% 360px at 50% 0%,
-    rgba(15, 23, 42, 0.024) 0%,
-    transparent 70%
-  );
 }
 
 html[data-status-page-theme].dark .status-page-shell {
   background-color: var(--ou-background-primary);
-  background-image: radial-gradient(
-    ellipse 80% 420px at 50% 0%,
-    rgba(148, 163, 184, 0.06) 0%,
-    transparent 72%
-  );
 }
 
 html[data-status-page-theme]:not(.dark) .status-page-card {
   border-color: rgba(15, 23, 42, 0.08) !important;
-  box-shadow:
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 8px 24px -16px rgba(15, 23, 42, 0.08);
-  transition:
-    border-color 180ms ease-out,
-    box-shadow 180ms ease-out;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: border-color 160ms ease-out;
 }
 
 html[data-status-page-theme].dark .status-page-card {
   border-color: rgba(148, 163, 184, 0.14) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.04),
-    0 1px 2px rgba(0, 0, 0, 0.28),
-    0 12px 28px -18px rgba(0, 0, 0, 0.45);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
 /* Remove stray markdown paragraph margins inside collapsible group descriptions */
@@ -305,38 +308,22 @@ html[data-status-page-theme].dark [data-testid="status-page-group-description"] 
 html[data-status-page-theme] .status-page-masthead {
   background-color: #ffffff;
   border-color: rgba(15, 23, 42, 0.08) !important;
-  box-shadow:
-    0 1px 0 rgba(15, 23, 42, 0.03),
-    0 6px 20px -16px rgba(15, 23, 42, 0.12);
 }
 
 html[data-status-page-theme].dark .status-page-masthead {
   background-color: var(--ou-surface-primary) !important;
   border-color: rgba(148, 163, 184, 0.14) !important;
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.03),
-    0 8px 24px -16px rgba(0, 0, 0, 0.45);
 }
 
-/* Brand identity mark (shown when no custom logo is uploaded) */
+/* Brand identity mark (shown when no custom logo is uploaded): a flat tile */
 html[data-status-page-theme]:not(.dark) .status-page-brand-mark {
-  background-color: #111827;
-  background-image: linear-gradient(180deg, #27272a 0%, #09090b 100%);
+  background-color: #0f172a;
   color: #ffffff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 1px 2px rgba(15, 23, 42, 0.18),
-    0 4px 10px -4px rgba(15, 23, 42, 0.26);
 }
 
 html[data-status-page-theme].dark .status-page-brand-mark {
-  background-color: #1e293b;
-  background-image: linear-gradient(180deg, #334155 0%, #1e293b 100%);
-  color: #f8fafc;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.16),
-    0 0 0 1px rgba(148, 163, 184, 0.2),
-    0 4px 12px -4px rgba(0, 0, 0, 0.5);
+  background-color: #f1f5f9;
+  color: #0f172a;
 }
 
 html[data-status-page-theme] .status-page-brand-title {
@@ -348,32 +335,20 @@ html[data-status-page-theme].dark .status-page-header-link:hover {
   color: #f8fafc !important;
 }
 
+/* Subscribe: one solid, flat call to action */
 html[data-status-page-theme]:not(.dark) .status-page-header-subscribe {
-  background-color: #111827 !important;
-  background-image: linear-gradient(180deg, #27272a 0%, #111827 100%);
+  background-color: #0f172a !important;
   color: #ffffff !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.14),
-    0 1px 2px rgba(15, 23, 42, 0.14),
-    0 4px 12px -6px rgba(15, 23, 42, 0.3);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.12);
 }
 
 html[data-status-page-theme]:not(.dark) .status-page-header-subscribe:hover {
-  background-color: #1f2937 !important;
-  background-image: linear-gradient(180deg, #3f3f46 0%, #18181b 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.18),
-    0 2px 4px rgba(15, 23, 42, 0.16),
-    0 6px 16px -6px rgba(15, 23, 42, 0.34);
+  background-color: #1e293b !important;
 }
 
 html[data-status-page-theme].dark .status-page-header-subscribe {
   background-color: #f8fafc !important;
-  color: #09090b !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(0, 0, 0, 0.3),
-    0 6px 16px -8px rgba(248, 250, 252, 0.25);
+  color: #0f172a !important;
 }
 
 html[data-status-page-theme].dark .status-page-header-subscribe:hover {
@@ -393,45 +368,39 @@ html[data-status-page-theme].dark .status-page-header-mobile-menu {
 }
 
 html[data-status-page-theme] .status-page-cover-banner {
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 8px 24px -14px rgba(15, 23, 42, 0.14);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 html[data-status-page-theme] .status-page-cover-scrim {
   box-shadow: inset 0 0 0 1px rgba(15, 23, 42, 0.06);
-  background-image: linear-gradient(
-    180deg,
-    transparent 55%,
-    rgba(15, 23, 42, 0.08) 100%
-  );
 }
 
 html[data-status-page-theme].dark .status-page-cover-scrim {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
-  background-image: linear-gradient(
-    180deg,
-    transparent 50%,
-    rgba(2, 6, 23, 0.28) 100%
-  );
 }
 
 html[data-status-page-theme].dark [data-ou-logo-plate] {
   border-radius: 0.625rem;
   padding: 0.25rem 0.625rem;
   background-color: rgba(255, 255, 255, 0.96);
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.2),
-    0 2px 6px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.2);
 }
 
-/* --- Architectural Footer Band ------------------------------------------ */
+/* --- Footer ------------------------------------------------------------- */
+
+/*
+ * The footer sits on the canvas, set off by a hairline, so the page ends
+ * quietly instead of in a second band of white.
+ */
+html[data-status-page-theme] .status-page-footer-band {
+  background-color: transparent !important;
+}
 
 html[data-status-page-theme]:not(.dark) .status-page-footer-band {
-  background-color: #ffffff;
   border-color: rgba(15, 23, 42, 0.08) !important;
 }
 
 html[data-status-page-theme].dark .status-page-footer-band {
-  background-color: var(--ou-surface-primary) !important;
   border-color: rgba(148, 163, 184, 0.14) !important;
 }
 
@@ -460,17 +429,14 @@ html[data-status-page-theme].dark .status-page-footer-link:hover {
 }
 
 html[data-status-page-theme]:not(.dark) .status-page-footer-powered {
-  background-color: #f8fafc;
-  border-color: rgba(15, 23, 42, 0.09);
+  background-color: #ffffff;
+  border-color: rgba(15, 23, 42, 0.1);
   color: #475569;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
 
 html[data-status-page-theme]:not(.dark) a.status-page-footer-powered:hover {
-  background-color: #ffffff;
-  border-color: rgba(15, 23, 42, 0.18);
+  border-color: rgba(15, 23, 42, 0.2);
   color: #0f172a;
-  box-shadow: 0 2px 6px -2px rgba(15, 23, 42, 0.1);
 }
 
 html[data-status-page-theme].dark .status-page-footer-powered {
@@ -486,14 +452,12 @@ html[data-status-page-theme].dark a.status-page-footer-powered:hover {
 }
 
 html[data-status-page-theme]:not(.dark) .status-page-theme-switch {
-  border: 1px solid rgba(15, 23, 42, 0.08);
+  border: 1px solid rgba(15, 23, 42, 0.1);
   background-color: #ffffff;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 html[data-status-page-theme]:not(.dark) .status-page-theme-switch:hover {
-  border-color: rgba(15, 23, 42, 0.18);
-  background-color: #f8fafc;
+  border-color: rgba(15, 23, 42, 0.2);
   color: #0f172a;
 }
 
@@ -509,196 +473,25 @@ html[data-status-page-theme].dark .status-page-theme-switch:hover {
   color: #f8fafc;
 }
 
-/* --- Status Hero Banner: Architectural Surface + Optical Beacon --------- */
+/* --- Overall status banner ---------------------------------------------- */
 
-@keyframes status-hero-halo-pulse {
-  0%,
-  100% {
-    transform: scale(0.96);
-    opacity: 0.32;
-  }
-  50% {
-    transform: scale(1.22);
-    opacity: 0.06;
-  }
-}
-
+/*
+ * A plain card. The status colour lives in the emblem - a solid disc in a
+ * soft ring of the same colour - and in the dots beside the figures, so the
+ * banner reads at a glance without washing the card in colour. The visual
+ * themes (StatusPageThemes.css) draw on the rail and mesh layers; this one
+ * leaves them empty.
+ */
 html[data-status-page-theme] .status-hero-banner {
   background-color: #ffffff;
-  background-image:
-    radial-gradient(
-      ellipse 56% 160% at 6% 50%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 14%, transparent) 0%,
-      transparent 68%
-    ),
-    radial-gradient(
-      ellipse 42% 120% at 96% 0%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 6%, transparent) 0%,
-      transparent 66%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 5%, #ffffff) 0%,
-      #ffffff 74%
-    );
-  border-color: color-mix(
-    in srgb,
-    var(--ou-hero-accent, #10b981) 24%,
-    #e2e8f0
-  ) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 2px rgba(15, 23, 42, 0.04),
-    0 14px 36px -22px color-mix(in srgb, var(--ou-hero-accent, #10b981) 42%, rgba(15, 23, 42, 0.16));
-}
-
-html[data-status-page-theme][dir="rtl"] .status-hero-banner {
-  background-image:
-    radial-gradient(
-      ellipse 56% 160% at 94% 50%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 14%, transparent) 0%,
-      transparent 68%
-    ),
-    radial-gradient(
-      ellipse 42% 120% at 4% 0%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 6%, transparent) 0%,
-      transparent 66%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 5%, #ffffff) 0%,
-      #ffffff 74%
-    );
+  border-color: rgba(15, 23, 42, 0.08) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
 }
 
 html[data-status-page-theme].dark .status-hero-banner {
   background-color: var(--ou-surface-primary) !important;
-  background-image:
-    radial-gradient(
-      ellipse 58% 170% at 6% 50%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 24%, transparent) 0%,
-      transparent 68%
-    ),
-    radial-gradient(
-      ellipse 45% 130% at 96% 0%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 10%, transparent) 0%,
-      transparent 65%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 9%, transparent) 0%,
-      transparent 75%
-    );
-  border-color: color-mix(
-    in srgb,
-    var(--ou-hero-accent, #10b981) 34%,
-    #334155
-  ) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 2px 6px rgba(0, 0, 0, 0.28),
-    0 18px 40px -22px color-mix(in srgb, var(--ou-hero-accent, #10b981) 44%, rgba(0, 0, 0, 0.6));
-}
-
-html[data-status-page-theme][dir="rtl"].dark .status-hero-banner {
-  background-image:
-    radial-gradient(
-      ellipse 58% 170% at 94% 50%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 24%, transparent) 0%,
-      transparent 68%
-    ),
-    radial-gradient(
-      ellipse 45% 130% at 4% 0%,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 10%, transparent) 0%,
-      transparent 65%
-    ),
-    linear-gradient(
-      180deg,
-      color-mix(in srgb, var(--ou-hero-accent, #10b981) 9%, transparent) 0%,
-      transparent 75%
-    );
-}
-
-html[data-status-page-theme] .status-hero-accent-rail {
-  background-image: linear-gradient(
-    90deg,
-    var(--ou-hero-accent, #10b981) 0%,
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 68%, transparent) 52%,
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 18%, transparent) 100%
-  );
-}
-
-html[data-status-page-theme][dir="rtl"] .status-hero-accent-rail {
-  background-image: linear-gradient(
-    270deg,
-    var(--ou-hero-accent, #10b981) 0%,
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 68%, transparent) 52%,
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 18%, transparent) 100%
-  );
-}
-
-html[data-status-page-theme]:not(.dark) .status-hero-mesh {
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 24%, #64748b) 1px,
-    transparent 1px
-  );
-  background-size: 18px 18px;
-  opacity: 0.16;
-  -webkit-mask-image: radial-gradient(
-    ellipse 62% 135% at 8% 50%,
-    rgba(0, 0, 0, 0.9) 0%,
-    transparent 74%
-  );
-  mask-image: radial-gradient(
-    ellipse 62% 135% at 8% 50%,
-    rgba(0, 0, 0, 0.9) 0%,
-    transparent 74%
-  );
-}
-
-html[data-status-page-theme][dir="rtl"]:not(.dark) .status-hero-mesh {
-  -webkit-mask-image: radial-gradient(
-    ellipse 62% 135% at 92% 50%,
-    rgba(0, 0, 0, 0.9) 0%,
-    transparent 74%
-  );
-  mask-image: radial-gradient(
-    ellipse 62% 135% at 92% 50%,
-    rgba(0, 0, 0, 0.9) 0%,
-    transparent 74%
-  );
-}
-
-html[data-status-page-theme].dark .status-hero-mesh {
-  background-image: radial-gradient(
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 45%, #94a3b8) 1px,
-    transparent 1px
-  );
-  background-size: 18px 18px;
-  opacity: 0.16;
-  -webkit-mask-image: radial-gradient(
-    ellipse 62% 135% at 8% 50%,
-    rgba(0, 0, 0, 0.95) 0%,
-    transparent 74%
-  );
-  mask-image: radial-gradient(
-    ellipse 62% 135% at 8% 50%,
-    rgba(0, 0, 0, 0.95) 0%,
-    transparent 74%
-  );
-}
-
-html[data-status-page-theme][dir="rtl"].dark .status-hero-mesh {
-  -webkit-mask-image: radial-gradient(
-    ellipse 62% 135% at 92% 50%,
-    rgba(0, 0, 0, 0.95) 0%,
-    transparent 74%
-  );
-  mask-image: radial-gradient(
-    ellipse 62% 135% at 92% 50%,
-    rgba(0, 0, 0, 0.95) 0%,
-    transparent 74%
-  );
+  border-color: rgba(148, 163, 184, 0.14) !important;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
 }
 
 html[data-status-page-theme] .status-hero-emblem {
@@ -707,95 +500,62 @@ html[data-status-page-theme] .status-hero-emblem {
     var(--ou-hero-accent, #10b981) 14%,
     transparent
   );
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 24%, transparent);
 }
 
 html[data-status-page-theme].dark .status-hero-emblem {
   background-color: color-mix(
     in srgb,
-    var(--ou-hero-accent, #10b981) 20%,
+    var(--ou-hero-accent, #10b981) 22%,
     transparent
   );
-  box-shadow: inset 0 0 0 1px
-    color-mix(in srgb, var(--ou-hero-accent, #10b981) 34%, transparent);
 }
 
-html[data-status-page-theme] .status-hero-core {
-  background-image: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.24) 0%,
-    rgba(255, 255, 255, 0) 56%,
-    rgba(0, 0, 0, 0.08) 100%
-  );
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.35),
-    0 4px 12px -2px color-mix(in srgb, var(--ou-hero-accent, #10b981) 52%, transparent);
+html[data-status-page-theme] .status-hero-title {
+  text-wrap: balance;
 }
 
-html[data-status-page-theme] .status-hero-pulse {
-  background-color: var(--ou-hero-accent, #10b981);
-  opacity: 0.2;
-  animation: status-hero-halo-pulse 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+/*
+ * The uptime figure: a quiet tile on a phone, where it sits under the
+ * headline, and bare figures beside the headline from the sm breakpoint up.
+ */
+html[data-status-page-theme] .status-hero-stat {
+  background-color: #f8fafc !important;
+  border-color: rgba(15, 23, 42, 0.06) !important;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  html[data-status-page-theme] .status-hero-pulse {
-    animation: none;
-    opacity: 0;
+html[data-status-page-theme].dark .status-hero-stat {
+  background-color: rgba(148, 163, 184, 0.06) !important;
+  border-color: rgba(148, 163, 184, 0.12) !important;
+}
+
+@media (min-width: 640px) {
+  html[data-status-page-theme] .status-hero-stat,
+  html[data-status-page-theme].dark .status-hero-stat {
+    background-color: transparent !important;
+    border-color: transparent !important;
   }
 }
 
-html[data-status-page-theme] .status-hero-stat,
 html[data-status-page-theme] .status-hero-badge {
-  background-color: rgba(255, 255, 255, 0.86) !important;
-  border-color: color-mix(
-    in srgb,
-    var(--ou-hero-accent, #10b981) 20%,
-    #e2e8f0
-  ) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 1px 3px rgba(15, 23, 42, 0.05);
-  backdrop-filter: blur(10px);
-}
-
-html[data-status-page-theme].dark .status-hero-stat,
-html[data-status-page-theme].dark .status-hero-badge {
-  background-color: rgba(15, 23, 42, 0.62) !important;
-  border-color: color-mix(
-    in srgb,
-    var(--ou-hero-accent, #10b981) 28%,
-    #334155
-  ) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 2px 8px rgba(0, 0, 0, 0.25);
-  backdrop-filter: blur(10px);
+  background-color: #ffffff !important;
+  border-color: rgba(15, 23, 42, 0.12) !important;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05);
 }
 
 html[data-status-page-theme]:not(.dark) a.status-hero-badge:hover {
-  background-color: #ffffff !important;
-  border-color: color-mix(
-    in srgb,
-    var(--ou-hero-accent, #10b981) 46%,
-    #cbd5e1
-  ) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 1),
-    0 4px 12px -4px color-mix(in srgb, var(--ou-hero-accent, #10b981) 30%, rgba(15, 23, 42, 0.14));
+  background-color: #f8fafc !important;
+  border-color: rgba(15, 23, 42, 0.22) !important;
+}
+
+html[data-status-page-theme].dark .status-hero-badge {
+  background-color: rgba(148, 163, 184, 0.06) !important;
+  border-color: rgba(148, 163, 184, 0.2) !important;
+  box-shadow: none;
 }
 
 html[data-status-page-theme].dark a.status-hero-badge:hover {
-  background-color: rgba(30, 41, 59, 0.88) !important;
-  border-color: color-mix(
-    in srgb,
-    var(--ou-hero-accent, #10b981) 50%,
-    #475569
-  ) !important;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.1),
-    0 6px 16px -6px rgba(0, 0, 0, 0.45);
+  background-color: rgba(148, 163, 184, 0.12) !important;
+  border-color: rgba(148, 163, 184, 0.34) !important;
 }
 
 html[data-status-page-theme] .status-hero-ink-light {
@@ -804,6 +564,42 @@ html[data-status-page-theme] .status-hero-ink-light {
 
 html[data-status-page-theme] .status-hero-ink-dark {
   color: #0f172a;
+}
+
+/* --- Section headings and event cards ----------------------------------- */
+
+html[data-status-page-theme].dark .status-page-event-card-footer {
+  border-color: rgba(148, 163, 184, 0.12) !important;
+}
+
+/* --- Uptime history ------------------------------------------------------ */
+
+/*
+ * A day nobody measured, a step lighter than the shared strip draws it, so
+ * the measured days carry the strip and a monitor's first weeks recede. The
+ * hatch stays: it is what tells such a day from a good one to a reader who
+ * cannot see the green (Common/UI/Components/Graphs/DayUptimeGraph.css).
+ */
+html[data-status-page-theme]:not(.dark) .status-page-uptime-bar.uptime-bar-no-data {
+  background-color: #e2e8f0 !important;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgba(255, 255, 255, 0.8) 0,
+    rgba(255, 255, 255, 0.8) 1.5px,
+    transparent 1.5px,
+    transparent 4px
+  );
+}
+
+html[data-status-page-theme].dark .status-page-uptime-bar.uptime-bar-no-data {
+  background-color: #334155 !important;
+  background-image: repeating-linear-gradient(
+    135deg,
+    rgb(15 23 42 / 55%) 0,
+    rgb(15 23 42 / 55%) 1.5px,
+    transparent 1.5px,
+    transparent 4px
+  );
 }
 
 /* Horizontal section tab strip: ready before Tailwind runtime styles settle */

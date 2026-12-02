@@ -2468,7 +2468,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
           {statusPage && statusPage.overviewPageDescription && (
             <div
               id="status-page-description"
-              className="my-5 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
+              className="mb-6 mt-2 max-w-3xl text-[15px] leading-relaxed text-gray-600"
             >
               <MarkdownViewer text={statusPage.overviewPageDescription} />
             </div>
