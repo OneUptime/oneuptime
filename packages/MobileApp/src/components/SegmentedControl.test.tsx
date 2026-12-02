@@ -419,11 +419,15 @@ describe("In dark mode", () => {
       </ThemeProvider>,
     );
 
+    /*
+     * In dark mode the track sits recessed (backgroundSecondary) and the
+     * selected pill rises above it (backgroundTertiary) instead of inverting.
+     */
     expect(tablist()).toHaveStyle({
-      backgroundColor: darkColors.backgroundTertiary,
+      backgroundColor: darkColors.backgroundSecondary,
     });
     expect(screen.getByRole("tab", { name: "Alerts" })).toHaveStyle({
-      backgroundColor: darkColors.backgroundElevated,
+      backgroundColor: darkColors.backgroundTertiary,
       boxShadow: elevation("card", true).boxShadow,
     });
     expect(screen.getByText("Alerts")).toHaveStyle({

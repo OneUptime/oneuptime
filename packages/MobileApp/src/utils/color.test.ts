@@ -1,4 +1,9 @@
-import { rgbToHex, withAlpha } from "./color";
+import {
+  getContrastRatio,
+  getReadableIndicatorColor,
+  rgbToHex,
+  withAlpha,
+} from "./color";
 import { describe, expect, test } from "@jest/globals";
 
 /*
@@ -318,5 +323,36 @@ describe("withAlpha", () => {
     expect(withAlpha({ r: 300, g: -1, b: 12.6 }, 0.5)).toBe(
       "rgba(255, 0, 13, 0.5)",
     );
+  });
+});
+
+describe("getReadableIndicatorColor", () => {
+  test("preserves vivid server colors that already meet contrast", () => {
+    expect(getReadableIndicatorColor("#ef4444", "#ffffff", false)).toBe(
+      "#ef4444",
+    );
+    expect(getReadableIndicatorColor("#4ade9a", "#1a1d27", true)).toBe(
+      "#4ade9a",
+    );
+  });
+
+  test("lifts near-black status dots on dark cards so they stay visible", () => {
+    const adjusted: string = getReadableIndicatorColor(
+      "#000000",
+      "#1a1d27",
+      true,
+    );
+    expect(adjusted).not.toBe("#000000");
+    expect(getContrastRatio(adjusted, "#1a1d27")).toBeGreaterThanOrEqual(2.5);
+  });
+
+  test("darkens near-white status dots on light cards so they stay visible", () => {
+    const adjusted: string = getReadableIndicatorColor(
+      "#ffffff",
+      "#ffffff",
+      false,
+    );
+    expect(adjusted).not.toBe("#ffffff");
+    expect(getContrastRatio(adjusted, "#ffffff")).toBeGreaterThanOrEqual(2.5);
   });
 });

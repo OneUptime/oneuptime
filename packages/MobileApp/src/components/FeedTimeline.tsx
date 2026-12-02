@@ -2,7 +2,7 @@ import React from "react";
 import { View, Text } from "react-native";
 import { useTheme } from "../theme";
 import { spacing, typography } from "../theme/tokens";
-import { rgbToHex, withAlpha } from "../utils/color";
+import { getReadableIndicatorColor, rgbToHex, withAlpha } from "../utils/color";
 import type { FeedItem } from "../api/types";
 import MarkdownContent from "./MarkdownContent";
 import { formatResponseTimestamp } from "./ResponseDetailLayout";
@@ -28,9 +28,13 @@ export default function FeedTimeline({
   return (
     <View testID="feed-timeline">
       {feed.map((entry: FeedItem, index: number) => {
-        const entryColor: string = entry.displayColor
-          ? rgbToHex(entry.displayColor)
-          : theme.colors.actionPrimary;
+        const entryColor: string = getReadableIndicatorColor(
+          entry.displayColor
+            ? rgbToHex(entry.displayColor)
+            : theme.colors.actionPrimary,
+          theme.colors.backgroundElevated,
+          theme.dark,
+        );
         const isLast: boolean = index === feed.length - 1;
         const timeString: string = formatResponseTimestamp(
           entry.postedAt || entry.createdAt,

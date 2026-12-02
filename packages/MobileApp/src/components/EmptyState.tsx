@@ -79,7 +79,7 @@ export default function EmptyState({
         accessibilityRole="header"
         variant="title3"
         align="center"
-        style={{ marginTop: spacing.lg, fontSize: 19, lineHeight: 25 }}
+        style={{ marginTop: spacing.lg }}
       >
         {title}
       </AppText>

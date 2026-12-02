@@ -89,10 +89,7 @@ export default function RosterScheduleCard({
       <View
         style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}
       >
-        <AppText
-          variant="headline"
-          style={{ flex: 1, fontSize: 17, lineHeight: 23 }}
-        >
+        <AppText variant="headline" style={{ flex: 1 }}>
           {schedule.name}
         </AppText>
         {onShareCalendar ? (

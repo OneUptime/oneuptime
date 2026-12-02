@@ -93,6 +93,13 @@ describe("What the logo is made of", () => {
     expect(xml).toContain("49.409485%");
   });
 
+  test("applies an explicit accentColor to the square mark too", async () => {
+    await render(<Logo color="#FFFFFF" accentColor="#4F46E5" />);
+    const xml: string = svg().props.xml as string;
+    expect(xml).toContain('fill="#4F46E5"');
+    expect(xml).not.toContain("49.409485%");
+  });
+
   test("co-mounted navigation screens have independent SVG glyph IDs and references", async () => {
     await render(
       <View>

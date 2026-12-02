@@ -34,9 +34,7 @@ export default function ShiftSummary({
         dotColor={getToneColors(theme, tone).text}
       />
       <View style={{ gap: spacing.xxs }}>
-        <AppText variant="headline" style={{ fontSize: 17, lineHeight: 23 }}>
-          {name}
-        </AppText>
+        <AppText variant="headline">{name}</AppText>
         {layer ? (
           <AppText variant="subhead" tone="secondary">
             {layer}
