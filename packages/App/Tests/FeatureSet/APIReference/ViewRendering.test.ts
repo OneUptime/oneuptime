@@ -270,8 +270,15 @@ describe("command palette", () => {
     html = await renderPage(PAGE_FIXTURES["introduction"]!);
   });
 
-  it("has an opener in the top bar and one for narrow screens", () => {
-    expect(countMatches(html, /<button[^>]*data-search-open/g)).toBe(2);
+  it("has an opener in the top bar and one for narrow screens (plus the introduction hero trigger)", () => {
+    const headerMatch: RegExpMatchArray | null = html.match(
+      /<header[\s\S]*?<\/header>/,
+    );
+    expect(headerMatch).not.toBeNull();
+    expect(
+      countMatches(headerMatch![0]!, /<button[^>]*data-search-open/g),
+    ).toBe(2);
+    expect(countMatches(html, /<button[^>]*data-search-open/g)).toBe(3);
   });
 
   it("serialises the whole navigation as its index", () => {
@@ -669,5 +676,25 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     expect(html).toContain('data-search-scope="docs"');
     expect(html).toContain("oneuptime-reference-recent-searches");
     expect(html).toContain("/docs/search/");
+  });
+
+  it("renders redesigned Introduction landing page with Base URL card, Quickstart, conventions, ecosystem, distinct resource icons, and category directory (#11971)", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["introduction"]!);
+
+    expect(html).toContain('class="intro-hero');
+    expect(html).toContain("https://oneuptime.com/api");
+    expect(html).toContain("ApiKey: YOUR_API_KEY");
+    expect(html).toContain('id="quickstart"');
+    expect(html).toContain("/api/monitor/get-list");
+    expect(html).toContain('id="conventions"');
+    expect(html).toContain('id="ecosystem"');
+    expect(html).toContain('id="directory"');
+    expect(html).toContain("/api/monitor");
+    expect(html).toContain("/api/incident");
+    expect(html).toContain("/api/status-page");
+    expect(html).toContain("/api/on-call-duty-policy");
+    expect(html).toContain("/docs/en/cli/index");
+    expect(html).toContain("/docs/en/terraform/quick-start");
+    expect(html).toContain("/docs/en/ai/mcp-server");
   });
 });
