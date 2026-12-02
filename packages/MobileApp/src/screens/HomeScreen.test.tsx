@@ -45,6 +45,10 @@ import {
 import { useAllProjectCounts } from "../hooks/useAllProjectCounts";
 import { useOnCallDuty } from "../hooks/useOnCallDuty";
 import type { SecurityCaseCounts } from "../hooks/useSecurityCases";
+import type {
+  HomeUrgentItem,
+  UseHomeUrgentItemsResult,
+} from "../hooks/useHomeUrgentItems";
 import { makeProject } from "../__tests__/testSupport";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
@@ -120,6 +124,14 @@ const mockSecurityCounts: { current: SecurityCaseCounts } = {
   current: securityCountsWith(),
 };
 
+const mockUrgentRefetch: jest.Mock = jest.fn(async () => {
+  return undefined;
+});
+
+const mockUrgentItems: { current: HomeUrgentItem[] } = {
+  current: [],
+};
+
 const mockProjects: { current: ProjectItem[] } = { current: [] };
 const mockNavigate: jest.Mock = jest.fn();
 
@@ -167,6 +179,18 @@ jest.mock("../hooks/useSecurityCases", () => {
   return {
     useSecurityCaseCounts: () => {
       return mockSecurityCounts.current;
+    },
+  };
+});
+
+jest.mock("../hooks/useHomeUrgentItems", () => {
+  return {
+    useHomeUrgentItems: (): UseHomeUrgentItemsResult => {
+      return {
+        items: mockUrgentItems.current,
+        isLoading: false,
+        refetch: mockUrgentRefetch as unknown as () => Promise<void>,
+      };
     },
   };
 });
@@ -1804,6 +1828,134 @@ describe("Home half open on a table", () => {
     expect(screen.getByTestId("home-scroll")).toBeTruthy();
     expect(screen.getByTestId("home-tile-incidents-count")).toHaveTextContent(
       "2",
+    );
+  });
+});
+
+describe("Command-center upgrades on Home", () => {
+  beforeEach(() => {
+    mockProjects.current = [makeProject()];
+    mockProjectLoadError.current = null;
+    mockCounts.current = countsWith({ incidentCount: 2, alertCount: 1 });
+    mockOnCall.current = onCallOnDuty();
+    mockSecurityCounts.current = securityCountsWith();
+    mockUrgentItems.current = [];
+    mockNavigate.mockClear();
+  });
+
+  afterEach(() => {
+    mockUrgentItems.current = [];
+    resetProductsOffOnServer();
+    resetWindowSize();
+  });
+
+  test("Declare button opens CreateIncident and hides when Incidents are off on server", async () => {
+    await render(<HomeScreen />);
+
+    await fireEvent.press(screen.getByTestId("home-declare-incident"));
+    expect(mockNavigate).toHaveBeenCalledWith("Inbox", {
+      screen: "CreateIncident",
+    });
+
+    jest
+      .spyOn(ServerProductsApi, "fetchProductsOffOnServer")
+      .mockResolvedValueOnce(new Set([AppProduct.Incidents]));
+    await loadProductsOffOnServer("project-1");
+
+    await render(<HomeScreen />);
+    expect(screen.queryByTestId("home-declare-incident")).toBeNull();
+  });
+
+  test("Needs response now shows urgent incidents and alerts and opens them directly", async () => {
+    mockUrgentItems.current = [
+      {
+        kind: "incident",
+        id: "inc-42",
+        projectId: "proj-1",
+        number: "INC-42",
+        title: "Checkout API 500s",
+        stateName: "Created",
+        stateColor: "#ef4444",
+        isAcknowledged: false,
+        severityName: "Critical",
+        severityColor: "#b42318",
+      },
+      {
+        kind: "alert",
+        id: "alt-7",
+        projectId: "proj-1",
+        number: "ALT-7",
+        title: "High CPU on worker-3",
+        stateName: "Triggered",
+        stateColor: "#f59e0b",
+        isAcknowledged: false,
+        severityName: "Major",
+      },
+    ];
+
+    await render(<HomeScreen />);
+
+    expect(screen.getByTestId("home-urgent-section")).toBeTruthy();
+    expect(screen.getByText("Checkout API 500s")).toBeTruthy();
+    expect(screen.getByText("High CPU on worker-3")).toBeTruthy();
+
+    await fireEvent.press(screen.getByTestId("home-urgent-incident-inc-42"));
+    expect(mockNavigate).toHaveBeenCalledWith("Inbox", {
+      screen: "IncidentDetail",
+      params: { incidentId: "inc-42", projectId: "proj-1" },
+    });
+
+    await fireEvent.press(screen.getByTestId("home-urgent-alert-alt-7"));
+    expect(mockNavigate).toHaveBeenCalledWith("Inbox", {
+      screen: "AlertDetail",
+      params: { alertId: "alt-7", projectId: "proj-1" },
+    });
+  });
+
+  test("security row accessibilityLabel announces approval subtitle when present", async () => {
+    mockSecurityCounts.current = securityCountsWith({
+      isAvailable: true,
+      openCount: 4,
+      awaitingApprovalCount: 2,
+    });
+
+    await render(<HomeScreen />);
+
+    expect(
+      screen.getByRole("button", {
+        name: "4 Open security cases. Approval needed on 2 cases. Tap to view.",
+      }),
+    ).toBeTruthy();
+  });
+
+  test("collapses empty health column in two-column mode when monitors and grouped events are off", async () => {
+    setWindowSize(TEST_WINDOWS.innerScreenOnItsSide);
+    jest
+      .spyOn(ServerProductsApi, "fetchProductsOffOnServer")
+      .mockResolvedValueOnce(
+        new Set([AppProduct.Monitors, AppProduct.Incidents, AppProduct.Alerts]),
+      );
+    await loadProductsOffOnServer("project-1");
+
+    await render(<HomeScreen />);
+
+    expect(screen.getByTestId("home-column-response")).toBeTruthy();
+    expect(screen.queryByTestId("home-column-health")).toBeNull();
+  });
+
+  test("shows skeleton cards while loading projects and a freshness caption once counts settle", async () => {
+    mockIsLoadingProjects.current = true;
+    try {
+      await render(<HomeScreen />);
+      expect(screen.getByTestId("home-loading-skeleton")).toBeTruthy();
+      expect(screen.getByLabelText("Loading your projects")).toBeTruthy();
+    } finally {
+      mockIsLoadingProjects.current = false;
+    }
+
+    await render(<HomeScreen />);
+    expect(screen.getByTestId("home-freshness")).toHaveTextContent(
+      "Updated just now",
     );
   });
 });
