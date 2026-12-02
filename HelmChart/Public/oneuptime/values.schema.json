@@ -1953,6 +1953,9 @@
                 "hook": {
                     "type": "boolean"
                 },
+                "gitopsSafeNaming": {
+                    "type": "boolean"
+                },
                 "runtimeWaitTimeoutSeconds": {
                     "type": [
                         "integer",
@@ -2036,6 +2039,18 @@
                     ]
                 },
                 "waitForPostgres": {
+                    "type": "object",
+                    "properties": {
+                        "resources": {
+                            "type": [
+                                "object",
+                                "null"
+                            ]
+                        }
+                    },
+                    "additionalProperties": false
+                },
+                "waitForClickhouse": {
                     "type": "object",
                     "properties": {
                         "resources": {
