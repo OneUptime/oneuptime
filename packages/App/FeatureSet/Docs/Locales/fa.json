@@ -87,7 +87,20 @@
     "footerTagline": "مشاهده‌پذیری، پایش و مدیریت حوادث متن‌باز.",
     "support": "پشتیبانی",
     "llmsTxt": "llms.txt",
-    "footerAria": "پاورقی سایت"
+    "footerAria": "پاورقی سایت",
+    "hubBadge": "مستندات OneUptime",
+    "hubSubtitle": "وب‌سایت‌ها را پایش کنید، میکروسرویس‌ها را ردیابی کنید، تیم کشیک را مطلع سازید و صفحات وضعیت منتشر کنید — متن‌باز و آماده در چند دقیقه.",
+    "hubCtaQuickstart": "شروع سریع ۵ دقیقه‌ای",
+    "hubSearchPrompt": "جستجو در راهنماها، OpenTelemetry، هشدارها، Terraform یا API...",
+    "hubPopularTopics": "محبوب:",
+    "hubQuickLaunchTitle": "راه‌اندازی سریع",
+    "hubQuickLaunchSubtitle": "با یک دستور OneUptime را اجرا کنید یا ابزارهای خود را متصل نمایید.",
+    "filterNavigation": "فیلتر فهرست...",
+    "filterNoMatches": "صفحه‌ای یافت نشد",
+    "toggleWrap": "تغییر شکست خطوط",
+    "linkCopied": "پیوند کپی شد",
+    "zoomImage": "برای بزرگ‌نمایی کلیک کنید",
+    "closePreview": "بستن پیش‌نمایش تصویر"
   },
   "navSections": {
     "Get Started": "شروع کار",

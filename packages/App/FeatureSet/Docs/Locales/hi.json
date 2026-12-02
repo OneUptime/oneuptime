@@ -87,7 +87,20 @@
     "footerTagline": "ओपन-सोर्स ऑब्ज़र्वेबिलिटी, मॉनिटरिंग और इंसिडेंट प्रबंधन।",
     "support": "सहायता",
     "llmsTxt": "llms.txt",
-    "footerAria": "साइट फ़ुटर"
+    "footerAria": "साइट फ़ुटर",
+    "hubBadge": "OneUptime डॉक्यूमेंटेशन",
+    "hubSubtitle": "वेबसाइट मॉनिटर करें, माइक्रोसर्विसेज़ ट्रेस करें, ऑन-कॉल टीम को अलर्ट करें और स्टेटस पेज प्रकाशित करें — ओपन सोर्स और मिनटों में तैयार।",
+    "hubCtaQuickstart": "5-मिनट क्विकस्टार्ट",
+    "hubSearchPrompt": "गाइड, OpenTelemetry, अलर्ट, Terraform या API खोजें...",
+    "hubPopularTopics": "लोकप्रिय:",
+    "hubQuickLaunchTitle": "त्वरित शुरुआत",
+    "hubQuickLaunchSubtitle": "एक कमांड में OneUptime चलाएँ या अपने टूलचेन से जोड़ें।",
+    "filterNavigation": "नेविगेशन फ़िल्टर करें...",
+    "filterNoMatches": "कोई मिलान पृष्ठ नहीं",
+    "toggleWrap": "लाइन रैप टॉगल करें",
+    "linkCopied": "लिंक कॉपी किया गया",
+    "zoomImage": "छवि बड़ी करने के लिए क्लिक करें",
+    "closePreview": "छवि पूर्वावलोकन बंद करें"
   },
   "navSections": {
     "Get Started": "शुरुआत करें",

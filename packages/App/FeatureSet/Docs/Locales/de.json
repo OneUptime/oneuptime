@@ -87,7 +87,20 @@
     "footerTagline": "Open-Source-Observability, Monitoring und Incident Management.",
     "support": "Support",
     "llmsTxt": "llms.txt",
-    "footerAria": "Fußzeile"
+    "footerAria": "Fußzeile",
+    "hubBadge": "OneUptime-Dokumentation",
+    "hubSubtitle": "Überwachen Sie Websites, verfolgen Sie Microservices, alarmieren Sie Bereitschaftsteams und veröffentlichen Sie Statusseiten — Open Source und in wenigen Minuten startklar.",
+    "hubCtaQuickstart": "5-Minuten-Schnellstart",
+    "hubSearchPrompt": "Anleitungen, OpenTelemetry, Alarme, Terraform oder API durchsuchen...",
+    "hubPopularTopics": "Beliebt:",
+    "hubQuickLaunchTitle": "Schnellstart",
+    "hubQuickLaunchSubtitle": "Starten Sie OneUptime oder verbinden Sie Ihre Toolchain mit einem Befehl.",
+    "filterNavigation": "Navigation filtern...",
+    "filterNoMatches": "Keine passenden Seiten",
+    "toggleWrap": "Zeilenumbruch umschalten",
+    "linkCopied": "Link kopiert",
+    "zoomImage": "Klicken zum Vergrößern",
+    "closePreview": "Bildvorschau schließen"
   },
   "navSections": {
     "Get Started": "Erste Schritte",

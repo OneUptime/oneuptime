@@ -87,7 +87,20 @@
     "footerTagline": "開源可觀測性、監控與事件管理平台。",
     "support": "支援",
     "llmsTxt": "llms.txt",
-    "footerAria": "網站頁尾"
+    "footerAria": "網站頁尾",
+    "hubBadge": "OneUptime 文件",
+    "hubSubtitle": "監控網站、追蹤微服務、通知值班人員並發布狀態頁——開源免費，幾分鐘即可就緒。",
+    "hubCtaQuickstart": "5 分鐘快速入門",
+    "hubSearchPrompt": "搜尋指南、OpenTelemetry、告警、Terraform 或 API...",
+    "hubPopularTopics": "熱門：",
+    "hubQuickLaunchTitle": "快速啟動",
+    "hubQuickLaunchSubtitle": "一行指令啟動 OneUptime 或連接您的開發工具鏈。",
+    "filterNavigation": "篩選導覽...",
+    "filterNoMatches": "沒有符合的頁面",
+    "toggleWrap": "切換自動換行",
+    "linkCopied": "連結已複製",
+    "zoomImage": "點擊放大圖片",
+    "closePreview": "關閉圖片預覽"
   },
   "navSections": {
     "Get Started": "快速入門",

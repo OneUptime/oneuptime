@@ -87,7 +87,20 @@
     "footerTagline": "Öppen källkod för observerbarhet, övervakning och incidenthantering.",
     "support": "Support",
     "llmsTxt": "llms.txt",
-    "footerAria": "Sidfot"
+    "footerAria": "Sidfot",
+    "hubBadge": "OneUptime-dokumentation",
+    "hubSubtitle": "Övervaka webbplatser, spåra mikrotjänster, larma jourhavande och publicera statussidor — öppen källkod och redo på några minuter.",
+    "hubCtaQuickstart": "5-minuters snabbstart",
+    "hubSearchPrompt": "Sök guider, OpenTelemetry, larm, Terraform eller API...",
+    "hubPopularTopics": "Populärt:",
+    "hubQuickLaunchTitle": "Snabbstart",
+    "hubQuickLaunchSubtitle": "Starta OneUptime eller anslut din verktygskedja med ett kommando.",
+    "filterNavigation": "Filtrera navigering...",
+    "filterNoMatches": "Inga matchande sidor",
+    "toggleWrap": "Växla radbrytning",
+    "linkCopied": "Länk kopierad",
+    "zoomImage": "Klicka för att förstora bilden",
+    "closePreview": "Stäng bildförhandsvisning"
   },
   "navSections": {
     "Get Started": "Kom igång",
