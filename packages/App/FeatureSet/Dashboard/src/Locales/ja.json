@@ -70942,5 +70942,22 @@
   "No matching products": "一致する製品がありません",
   "Try a different search term or clear your status filter.": "別の検索語を試すか、ステータスフィルターをクリアしてください。",
   "Product visibility restored.": "製品の表示設定を元に戻しました。",
-  "All products are now shown.": "すべての製品が表示されています。"
+  "All products are now shown.": "すべての製品が表示されています。",
+  "Apply “{{input}}”": "「{{input}}」を適用",
+  "Delete widget": "ウィジェットを削除",
+  "Duplicate widget": "ウィジェットを複製",
+  "Highlight a single stat": "単一の指標を強調表示",
+  "KPI Value": "KPI値",
+  "List ongoing incidents": "進行中のインシデントを一覧表示",
+  "Metric Chart": "メトリクスチャート",
+  "Monitor span latency": "スパンのレイテンシを監視",
+  "Next time window": "次の時間範囲",
+  "No matching presets": "一致するプリセットがありません",
+  "Or quick-add a starter widget": "またはスターターウィジェットを素早く追加",
+  "Plot metrics over time": "メトリクスの推移をグラフ化",
+  "Previous time window": "前の時間範囲",
+  "Quick time range or filter presets": "クイック時間範囲またはプリセットの絞り込み",
+  "Template applied into edit mode. Click Save Changes to publish.": "テンプレートを編集モードに適用しました。公開するには変更を保存をクリックしてください。",
+  "Track logs by severity": "重大度別にログを追跡",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "例: 15m、6h、3d と入力またはプリセットを検索…"
 }

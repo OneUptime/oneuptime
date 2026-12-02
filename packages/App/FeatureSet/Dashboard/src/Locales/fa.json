@@ -70942,5 +70942,22 @@
   "No matching products": "محصولی مطابقت ندارد",
   "Try a different search term or clear your status filter.": "عبارت جستجوی دیگری را امتحان کنید یا فیلتر وضعیت را پاک کنید.",
   "Product visibility restored.": "نمایش محصولات بازگردانی شد.",
-  "All products are now shown.": "همه محصولات اکنون نمایش داده می‌شوند."
+  "All products are now shown.": "همه محصولات اکنون نمایش داده می‌شوند.",
+  "Apply “{{input}}”": "اعمال «{{input}}»",
+  "Delete widget": "حذف ویجت",
+  "Duplicate widget": "تکرار ویجت",
+  "Highlight a single stat": "برجسته‌سازی یک شاخص عددی",
+  "KPI Value": "مقدار شاخص کلیدی",
+  "List ongoing incidents": "فهرست حوادث جاری",
+  "Metric Chart": "نمودار متریک",
+  "Monitor span latency": "پایش تأخیر اسپن‌ها",
+  "Next time window": "بازه زمانی بعدی",
+  "No matching presets": "هیچ پیش‌تنظیم منطبقی یافت نشد",
+  "Or quick-add a starter widget": "یا به‌سرعت یک ویجت آغازین بیفزایید",
+  "Plot metrics over time": "رسم متریک‌ها در طول زمان",
+  "Previous time window": "بازه زمانی قبلی",
+  "Quick time range or filter presets": "بازه زمانی سریع یا فیلتر پیش‌تنظیم‌ها",
+  "Template applied into edit mode. Click Save Changes to publish.": "قالب در حالت ویرایش اعمال شد. برای انتشار روی ذخیره تغییرات کلیک کنید.",
+  "Track logs by severity": "پیگیری لاگ‌ها بر اساس شدت",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "مثلاً 15m، 6h، 3d تایپ کنید یا پیش‌تنظیم‌ها را فیلتر کنید…"
 }

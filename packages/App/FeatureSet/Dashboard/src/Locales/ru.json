@@ -70942,5 +70942,22 @@
   "No matching products": "Подходящие продукты не найдены",
   "Try a different search term or clear your status filter.": "Попробуйте другой поисковый запрос или сбросьте фильтр статуса.",
   "Product visibility restored.": "Видимость продуктов восстановлена.",
-  "All products are now shown.": "Теперь показаны все продукты."
+  "All products are now shown.": "Теперь показаны все продукты.",
+  "Apply “{{input}}”": "Применить «{{input}}»",
+  "Delete widget": "Удалить виджет",
+  "Duplicate widget": "Дублировать виджет",
+  "Highlight a single stat": "Выделите один показатель",
+  "KPI Value": "Значение KPI",
+  "List ongoing incidents": "Показать текущие инциденты",
+  "Metric Chart": "График метрик",
+  "Monitor span latency": "Отслеживайте задержку спанов",
+  "Next time window": "Следующий временной интервал",
+  "No matching presets": "Подходящих пресетов нет",
+  "Or quick-add a starter widget": "Или быстро добавьте стартовый виджет",
+  "Plot metrics over time": "Отобразите метрики во времени",
+  "Previous time window": "Предыдущий временной интервал",
+  "Quick time range or filter presets": "Быстрый интервал или фильтр пресетов",
+  "Template applied into edit mode. Click Save Changes to publish.": "Шаблон применён в режиме редактирования. Нажмите «Сохранить изменения», чтобы опубликовать.",
+  "Track logs by severity": "Отслеживайте журналы по уровню важности",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "Введите, напр., 15m, 6h, 3d или отфильтруйте пресеты…"
 }

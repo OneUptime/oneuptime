@@ -249,6 +249,10 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
     });
   }, [pivotedData, seriesKeys, isDuration, valueFormatter]);
 
+  const syncProps: { syncId?: string } = props.chartSyncId
+    ? { syncId: props.chartSyncId }
+    : {};
+
   const renderChart: () => ReactElement = (): ReactElement => {
     const sharedAxes: ReactElement = (
       <>
@@ -276,6 +280,15 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           tickFormatter={valueFormatter}
         />
         <Tooltip
+          cursor={
+            isDuration
+              ? {
+                  stroke: "rgba(99,102,241,0.45)",
+                  strokeWidth: 1,
+                  strokeDasharray: "3 3",
+                }
+              : { fill: "rgba(99,102,241,0.06)" }
+          }
           formatter={(value: unknown): string => {
             return valueFormatter(Number(value));
           }}
@@ -324,6 +337,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
           <AreaChart
             data={pivotedData}
             margin={{ top: 6, right: 12, bottom: 2, left: 0 }}
+            {...syncProps}
             onMouseDown={selection.onMouseDown}
             {...selection.chartRootProps}
             onMouseMove={selection.onMouseMove}
@@ -349,6 +363,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
         <LineChart
           data={pivotedData}
           margin={{ top: 6, right: 12, bottom: 2, left: 0 }}
+          {...syncProps}
           onMouseDown={selection.onMouseDown}
           {...selection.chartRootProps}
           onMouseMove={selection.onMouseMove}
@@ -381,6 +396,7 @@ const DashboardTraceChartComponentElement: FunctionComponent<ComponentProps> = (
         margin={{ top: 6, right: 12, bottom: 2, left: 0 }}
         barCategoryGap="18%"
         barGap={0}
+        {...syncProps}
         onMouseDown={selection.onMouseDown}
         {...selection.chartRootProps}
         onMouseMove={selection.onMouseMove}
@@ -529,6 +545,7 @@ function arePropsEqual(prev: ComponentProps, next: ComponentProps): boolean {
     prev.refreshTick !== next.refreshTick ||
     prev.isEditMode !== next.isEditMode ||
     prev.isSelected !== next.isSelected ||
+    prev.chartSyncId !== next.chartSyncId ||
     !DashboardWidgetTimeRangeZoom.isSameZoom(prev, next) ||
     prev.dashboardComponentWidthInPx !== next.dashboardComponentWidthInPx ||
     prev.dashboardComponentHeightInPx !== next.dashboardComponentHeightInPx

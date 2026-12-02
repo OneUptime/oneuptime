@@ -31,7 +31,8 @@ import DashboardViewConfig, {
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
 import TimeRange from "Common/Types/Time/TimeRange";
-import { ObjectType } from "Common/Types/JSON";
+import { ObjectType, JSONValue } from "Common/Types/JSON";
+import { getTemplateConfig } from "Common/Types/Dashboard/DashboardTemplates";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import DashboardChartComponentUtil from "Common/Utils/Dashboard/Components/DashboardChartComponent";
 import DashboardValueComponentUtil from "Common/Utils/Dashboard/Components/DashboardValueComponent";
@@ -130,7 +131,15 @@ import PermissionGate, {
 } from "Common/UI/Utils/PermissionGate";
 import { useRecordGateOptions } from "Common/UI/Utils/PrivateRecordScope";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import IconProp from "Common/Types/Icon/IconProp";
+import DashboardTemplatePicker from "./DashboardTemplatePicker";
+import {
+  DASHBOARD_TEMPLATE_PICKER_RULES,
+  DashboardPickerTemplate,
+  DashboardTemplatePickerState,
+  INITIAL_DASHBOARD_TEMPLATE_PICKER_STATE,
+} from "../../Utils/Dashboard/DashboardTemplatePickerUtil";
 import { PAGE_DOCK_END_CLASS_NAME } from "Common/UI/Utils/PageDock";
 import useDashboardFullScreen, {
   DashboardFullScreen,
@@ -231,6 +240,131 @@ const getMetricTypeCatalogCacheKey: () => string = (): string => {
   return ProjectUtil.getCurrentProjectId()?.toString() || "__default__";
 };
 
+function createDefaultDashboardComponent(
+  componentType: DashboardComponentType,
+): DashboardBaseComponent {
+  switch (componentType) {
+    case DashboardComponentType.Chart:
+      return DashboardChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Value:
+      return DashboardValueComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Text:
+      return DashboardTextComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Clock:
+      return DashboardClockComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Table:
+      return DashboardTableComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Gauge:
+      return DashboardGaugeComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceChart:
+      return DashboardDataSourceChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceValue:
+      return DashboardDataSourceValueComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceGauge:
+      return DashboardDataSourceGaugeComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DataSourceTable:
+      return DashboardDataSourceTableComponentUtil.getDefaultComponent();
+    case DashboardComponentType.LogStream:
+      return DashboardLogStreamComponentUtil.getDefaultComponent();
+    case DashboardComponentType.LogChart:
+      return DashboardLogChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.SecurityEventsList:
+      return DashboardSecurityEventsListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.SecurityEventsFlow:
+      return DashboardSecurityEventsFlowComponentUtil.getDefaultComponent();
+    case DashboardComponentType.CloudCost:
+      return DashboardCloudCostComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProductAnalyticsFunnel:
+      return DashboardProductAnalyticsFunnelComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProductAnalyticsRetention:
+      return DashboardProductAnalyticsRetentionComponentUtil.getDefaultComponent();
+    case DashboardComponentType.TraceList:
+      return DashboardTraceListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.TraceChart:
+      return DashboardTraceChartComponentUtil.getDefaultComponent();
+    case DashboardComponentType.TraceTable:
+      return DashboardTraceTableComponentUtil.getDefaultComponent();
+    case DashboardComponentType.IncidentList:
+      return DashboardIncidentListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.AlertList:
+      return DashboardAlertListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.MonitorList:
+      return DashboardMonitorListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Slo:
+      return DashboardSloComponentUtil.getDefaultComponent();
+    case DashboardComponentType.SloList:
+      return DashboardSloListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesPodList:
+      return DashboardKubernetesPodListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesNodeList:
+      return DashboardKubernetesNodeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesNamespaceList:
+      return DashboardKubernetesNamespaceListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesDeploymentList:
+      return DashboardKubernetesDeploymentListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesStatefulSetList:
+      return DashboardKubernetesStatefulSetListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesDaemonSetList:
+      return DashboardKubernetesDaemonSetListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesJobList:
+      return DashboardKubernetesJobListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.KubernetesCronJobList:
+      return DashboardKubernetesCronJobListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerHostList:
+      return DashboardDockerHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerContainerList:
+      return DashboardDockerContainerListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerImageList:
+      return DashboardDockerImageListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerNetworkList:
+      return DashboardDockerNetworkListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerVolumeList:
+      return DashboardDockerVolumeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanHostList:
+      return DashboardPodmanHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanContainerList:
+      return DashboardPodmanContainerListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanImageList:
+      return DashboardPodmanImageListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanNetworkList:
+      return DashboardPodmanNetworkListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.PodmanVolumeList:
+      return DashboardPodmanVolumeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.HostList:
+      return DashboardHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProxmoxNodeList:
+      return DashboardProxmoxNodeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.ProxmoxGuestList:
+      return DashboardProxmoxGuestListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.VMwareHostList:
+      return DashboardVMwareHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.VMwareVirtualMachineList:
+      return DashboardVMwareVirtualMachineListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.XcpNgHostList:
+      return DashboardXcpNgHostListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.XcpNgVmList:
+      return DashboardXcpNgVmListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerSwarmNodeList:
+      return DashboardDockerSwarmNodeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.DockerSwarmServiceList:
+      return DashboardDockerSwarmServiceListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.CephOsdList:
+      return DashboardCephOsdListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.CephPoolList:
+      return DashboardCephPoolListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.StorageArrayVolumeList:
+      return DashboardStorageArrayVolumeListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.StorageArrayHardwareList:
+      return DashboardStorageArrayHardwareListComponentUtil.getDefaultComponent();
+    case DashboardComponentType.NetworkMap:
+      return DashboardNetworkMapComponentUtil.getDefaultComponent();
+    case DashboardComponentType.Html:
+      return DashboardHtmlComponentUtil.getDefaultComponent();
+    default:
+      throw new BadDataException(`Unknown component type: ${componentType}`);
+  }
+}
+
 const DashboardViewer: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -245,6 +379,12 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
    */
   const [isAddWidgetModalOpen, setIsAddWidgetModalOpen] =
     useState<boolean>(false);
+  const [isTemplatePickerOpen, setIsTemplatePickerOpen] =
+    useState<boolean>(false);
+  const [templatePickerState, setTemplatePickerState] =
+    useState<DashboardTemplatePickerState>(
+      INITIAL_DASHBOARD_TEMPLATE_PICKER_STATE,
+    );
 
   /*
    * The board's time range and auto-refresh as this viewer has them, shared
@@ -680,6 +820,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
   const [selectedComponentId, setSelectedComponentId] =
     useState<ObjectID | null>(null);
+  const [activeComponentId, setActiveComponentId] = useState<ObjectID | null>(
+    null,
+  );
 
   const [pendingScrollComponentId, setPendingScrollComponentId] =
     useState<ObjectID | null>(null);
@@ -957,6 +1100,9 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
     await saveDashboardViewConfig(configToSave);
 
+    setSelectedComponentId(null);
+    setActiveComponentId(null);
+
     // An editor who changed a default sees it at once: their own pick of that setting gives way to it.
     viewerSettings.applySavedDefaults(configToSave, {
       followChangedDefaults: true,
@@ -1030,13 +1176,26 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
   const handleComponentSelected: (componentId: ObjectID) => void = useCallback(
     (componentId: ObjectID) => {
       setSelectedComponentId(componentId);
+      setActiveComponentId(componentId);
     },
     [],
   );
 
   const handleComponentUnselected: () => void = useCallback(() => {
     setSelectedComponentId(null);
+    setActiveComponentId(null);
   }, []);
+
+  const handleSettingsClose: () => void = useCallback(() => {
+    setSelectedComponentId(null);
+  }, []);
+
+  const handleComponentActivated: (componentId: ObjectID) => void = useCallback(
+    (componentId: ObjectID) => {
+      setActiveComponentId(componentId);
+    },
+    [],
+  );
 
   /*
    * Edit mode, from the toolbar's Edit Dashboard or the empty board's Add
@@ -1150,9 +1309,27 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         setSelectedComponentId(null);
       }
 
+      if (
+        activeComponentId &&
+        !(undone.present.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return (
+              component.componentId.toString() === activeComponentId.toString()
+            );
+          },
+        )
+      ) {
+        setActiveComponentId(null);
+      }
+
       return undone;
     });
-  }, [isEditMode, selectedComponentId, syncVariablesFromConfig]);
+  }, [
+    isEditMode,
+    selectedComponentId,
+    activeComponentId,
+    syncVariablesFromConfig,
+  ]);
 
   const handleRedo: () => void = useCallback((): void => {
     if (!isEditMode) {
@@ -1173,7 +1350,78 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     });
   }, [isEditMode, syncVariablesFromConfig]);
 
-  // Keyboard shortcuts (Cmd/Ctrl+Z and Cmd/Ctrl+Shift+Z / Ctrl+Y) while editing.
+  const handleDuplicateComponent: (
+    componentToDuplicate: DashboardBaseComponent,
+  ) => void = useCallback(
+    (componentToDuplicate: DashboardBaseComponent): void => {
+      if (!isEditMode) {
+        return;
+      }
+
+      const cloned: DashboardBaseComponent = JSONFunctions.deserializeValue(
+        JSON.parse(
+          JSON.stringify(
+            JSONFunctions.serializeValue(
+              componentToDuplicate as unknown as JSONValue,
+            ),
+          ),
+        ) as JSONValue,
+      ) as unknown as DashboardBaseComponent;
+
+      const duplicatedComponent: DashboardBaseComponent = {
+        ...cloned,
+        componentId: ObjectID.generate(),
+      };
+
+      const updatedDashboardViewConfig: DashboardViewConfig =
+        JSONFunctions.deserializeValue(
+          DashboardViewConfigUtil.addComponentToDashboard({
+            component: duplicatedComponent,
+            dashboardViewConfig: dashboardViewConfig,
+          }),
+        ) as DashboardViewConfig;
+
+      setDashboardViewConfig(updatedDashboardViewConfig);
+      setActiveComponentId(duplicatedComponent.componentId);
+      setPendingScrollComponentId(duplicatedComponent.componentId);
+    },
+    [isEditMode, dashboardViewConfig],
+  );
+
+  const handleDeleteComponent: (componentIdToDelete: ObjectID) => void =
+    useCallback(
+      (componentIdToDelete: ObjectID): void => {
+        if (!isEditMode) {
+          return;
+        }
+
+        const updatedComponents: Array<DashboardBaseComponent> = (
+          dashboardViewConfig.components || []
+        ).filter((component: DashboardBaseComponent): boolean => {
+          return (
+            component.componentId.toString() !== componentIdToDelete.toString()
+          );
+        });
+
+        setDashboardViewConfig({
+          ...dashboardViewConfig,
+          components: [...updatedComponents],
+        });
+
+        if (
+          selectedComponentId?.toString() === componentIdToDelete.toString()
+        ) {
+          setSelectedComponentId(null);
+        }
+
+        if (activeComponentId?.toString() === componentIdToDelete.toString()) {
+          setActiveComponentId(null);
+        }
+      },
+      [isEditMode, dashboardViewConfig, selectedComponentId, activeComponentId],
+    );
+
+  // Keyboard shortcuts while editing: Undo, Redo, Save, Duplicate, and Delete.
   useEffect(() => {
     if (!isEditMode) {
       return undefined;
@@ -1191,6 +1439,57 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
       } else if (action === "redo") {
         event.preventDefault();
         handleRedo();
+      } else if (action === "save") {
+        if (hasUnsavedChanges && !isSaving) {
+          event.preventDefault();
+          saveChanges()
+            .then(() => {
+              Toast.success(
+                translator.translateText(CHANGES_SAVED) || CHANGES_SAVED,
+              );
+            })
+            .catch((err: Error) => {
+              if (!isDashboardSaveConflictError(err)) {
+                setSaveError(API.getFriendlyErrorMessage(err));
+              }
+            });
+        }
+      } else if (action === "duplicate") {
+        const targetId: ObjectID | null =
+          selectedComponentId || activeComponentId;
+
+        if (!targetId) {
+          return;
+        }
+
+        const targetWidget: DashboardBaseComponent | undefined = (
+          dashboardViewConfig.components || []
+        ).find((component: DashboardBaseComponent): boolean => {
+          return component.componentId.toString() === targetId.toString();
+        });
+
+        if (targetWidget) {
+          event.preventDefault();
+          handleDuplicateComponent(targetWidget);
+        }
+      } else if (action === "delete") {
+        const targetId: ObjectID | null =
+          selectedComponentId || activeComponentId;
+
+        if (!targetId) {
+          return;
+        }
+
+        const exists: boolean = (dashboardViewConfig.components || []).some(
+          (component: DashboardBaseComponent): boolean => {
+            return component.componentId.toString() === targetId.toString();
+          },
+        );
+
+        if (exists) {
+          event.preventDefault();
+          handleDeleteComponent(targetId);
+        }
       }
     };
 
@@ -1198,7 +1497,20 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [isEditMode, handleUndo, handleRedo]);
+  }, [
+    isEditMode,
+    hasUnsavedChanges,
+    isSaving,
+    selectedComponentId,
+    activeComponentId,
+    dashboardViewConfig,
+    handleUndo,
+    handleRedo,
+    handleDuplicateComponent,
+    handleDeleteComponent,
+    saveChanges,
+    translator,
+  ]);
 
   const handleRestoreSnapshot: (snapshot: DashboardVersionSnapshot) => void = (
     snapshot: DashboardVersionSnapshot,
@@ -1253,6 +1565,133 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
     startEditing();
     setIsAddWidgetModalOpen(true);
   };
+
+  /*
+   * One-click starter widget preset from BlankCanvas: enters edit mode if
+   * needed, drops the chosen widget onto the board, and opens its settings.
+   */
+  const startWithStarterWidget: (
+    componentType: DashboardComponentType,
+  ) => void = (componentType: DashboardComponentType): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const newComponent: DashboardBaseComponent =
+      createDefaultDashboardComponent(componentType);
+
+    if (!isEditMode) {
+      setSaveError(null);
+      setSaveConflict(null);
+      timeRangeZoom.resetZoom();
+
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      const nextConfig: DashboardViewConfig = JSONFunctions.deserializeValue(
+        DashboardViewConfigUtil.addComponentToDashboard({
+          component: newComponent,
+          dashboardViewConfig: editStartConfig,
+        }),
+      ) as DashboardViewConfig;
+
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          nextConfig,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(nextConfig);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      const nextConfig: DashboardViewConfig = JSONFunctions.deserializeValue(
+        DashboardViewConfigUtil.addComponentToDashboard({
+          component: newComponent,
+          dashboardViewConfig: dashboardViewConfig,
+        }),
+      ) as DashboardViewConfig;
+      setDashboardViewConfig(nextConfig);
+    }
+
+    setSelectedComponentId(newComponent.componentId);
+    setActiveComponentId(newComponent.componentId);
+    setPendingScrollComponentId(newComponent.componentId);
+  };
+
+  const openBlankTemplatePicker: () => void = (): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+    setTemplatePickerState(INITIAL_DASHBOARD_TEMPLATE_PICKER_STATE);
+    setIsTemplatePickerOpen(true);
+  };
+
+  const applyTemplateToBlankBoard: (
+    template: DashboardPickerTemplate,
+  ) => void = (template: DashboardPickerTemplate): void => {
+    if (!canEditDashboard) {
+      return;
+    }
+
+    const templateConfig: DashboardViewConfig | null = getTemplateConfig(
+      template.type,
+    );
+
+    if (!templateConfig) {
+      setIsTemplatePickerOpen(false);
+      return;
+    }
+
+    const populatedConfig: DashboardViewConfig =
+      DashboardViewConfigUtil.normalizeLayout({
+        ...(JSONFunctions.deserializeValue(
+          templateConfig,
+        ) as DashboardViewConfig),
+        ...(dashboardViewConfig.versionHistory
+          ? { versionHistory: dashboardViewConfig.versionHistory }
+          : {}),
+      });
+
+    if (!isEditMode) {
+      setSaveError(null);
+      setSaveConflict(null);
+      timeRangeZoom.resetZoom();
+
+      const editStartConfig: DashboardViewConfig =
+        DashboardViewConfigUtil.normalizeLayout(dashboardViewConfig);
+      editStartConfigRef.current = editStartConfig;
+      setEditStartSignature(getDashboardViewConfigSignature(editStartConfig));
+      setEditHistory(
+        pushDashboardEditHistory(
+          createDashboardEditHistory(editStartConfig),
+          populatedConfig,
+        ),
+      );
+      skipHistoryRecordRef.current = true;
+      setDashboardViewConfig(populatedConfig);
+      setDashboardMode(DashboardMode.Edit);
+    } else {
+      setDashboardViewConfig(populatedConfig);
+    }
+
+    syncVariablesFromConfig(populatedConfig);
+    setSelectedComponentId(null);
+    setActiveComponentId(null);
+    setIsTemplatePickerOpen(false);
+    Toast.info(
+      translator.translateText(
+        "Template applied into edit mode. Click Save Changes to publish.",
+      ) || "Template applied into edit mode. Click Save Changes to publish.",
+    );
+  };
+
+  const pickedBlankTemplate: DashboardPickerTemplate | null = useMemo(() => {
+    return DASHBOARD_TEMPLATE_PICKER_RULES.getActiveTemplate(
+      templatePickerState,
+    );
+  }, [templatePickerState]);
 
   /*
    * A widget that cannot be drawn offers Edit widget (DashboardWidgetFallback):
@@ -1339,6 +1778,11 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardViewConfigChange={handleConfigChange}
         onComponentSelected={handleComponentSelected}
         onComponentUnselected={handleComponentUnselected}
+        onSettingsClose={handleSettingsClose}
+        activeComponentId={activeComponentId}
+        onComponentActivated={handleComponentActivated}
+        onComponentDuplicate={handleDuplicateComponent}
+        onComponentDelete={handleDeleteComponent}
         dashboardStartAndEndDate={startAndEndDate}
         selectedComponentId={selectedComponentId}
         isEditMode={isEditMode}
@@ -1352,6 +1796,10 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardTimeRangeReset={timeRangeZoom.resetZoom}
         isDashboardTimeRangeZoomed={timeRangeZoom.isZoomed}
         onAddWidgetClick={canEditDashboard ? startWithFirstWidget : undefined}
+        onQuickAddWidget={canEditDashboard ? startWithStarterWidget : undefined}
+        onStartFromTemplateClick={
+          canEditDashboard ? openBlankTemplatePicker : undefined
+        }
         onEditWidgetClick={canEditDashboard ? editWidget : undefined}
         isPlayback={isPlayback}
         landingWidgetId={linkedWidgetId || undefined}
@@ -1472,6 +1920,8 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           // load the dashboard view config again
           setSaveError(null);
           setSaveConflict(null);
+          setSelectedComponentId(null);
+          setActiveComponentId(null);
           setDashboardMode(DashboardMode.View);
           await fetchDashboardViewConfig();
         }}
@@ -1513,6 +1963,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           });
         }}
         isRefreshing={isRefreshing}
+        onRefreshClick={triggerRefresh}
         variables={dashboardVariables}
         telemetryAttributeOptions={telemetryAttributes}
         onVariableValueChange={(
@@ -1612,306 +2063,8 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
           loadTelemetryAttributesInBackground();
         }}
         onAddComponentClick={(componentType: DashboardComponentType) => {
-          let newComponent: DashboardBaseComponent | null = null;
-
-          if (componentType === DashboardComponentType.Chart) {
-            newComponent = DashboardChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Value) {
-            newComponent = DashboardValueComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Text) {
-            newComponent = DashboardTextComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Clock) {
-            newComponent = DashboardClockComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Table) {
-            newComponent = DashboardTableComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Gauge) {
-            newComponent = DashboardGaugeComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceChart) {
-            newComponent =
-              DashboardDataSourceChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceValue) {
-            newComponent =
-              DashboardDataSourceValueComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceGauge) {
-            newComponent =
-              DashboardDataSourceGaugeComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DataSourceTable) {
-            newComponent =
-              DashboardDataSourceTableComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.LogStream) {
-            newComponent =
-              DashboardLogStreamComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.LogChart) {
-            newComponent = DashboardLogChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.SecurityEventsList) {
-            newComponent =
-              DashboardSecurityEventsListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.SecurityEventsFlow) {
-            newComponent =
-              DashboardSecurityEventsFlowComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.CloudCost) {
-            newComponent =
-              DashboardCloudCostComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.ProductAnalyticsFunnel) {
-            newComponent =
-              DashboardProductAnalyticsFunnelComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.ProductAnalyticsRetention
-          ) {
-            newComponent =
-              DashboardProductAnalyticsRetentionComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.TraceList) {
-            newComponent =
-              DashboardTraceListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.TraceChart) {
-            newComponent =
-              DashboardTraceChartComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.TraceTable) {
-            newComponent =
-              DashboardTraceTableComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.IncidentList) {
-            newComponent =
-              DashboardIncidentListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.AlertList) {
-            newComponent =
-              DashboardAlertListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.MonitorList) {
-            newComponent =
-              DashboardMonitorListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Slo) {
-            newComponent = DashboardSloComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.SloList) {
-            newComponent = DashboardSloListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesPodList) {
-            newComponent =
-              DashboardKubernetesPodListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesNodeList) {
-            newComponent =
-              DashboardKubernetesNodeListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesNamespaceList
-          ) {
-            newComponent =
-              DashboardKubernetesNamespaceListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesDeploymentList
-          ) {
-            newComponent =
-              DashboardKubernetesDeploymentListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesStatefulSetList
-          ) {
-            newComponent =
-              DashboardKubernetesStatefulSetListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.KubernetesDaemonSetList
-          ) {
-            newComponent =
-              DashboardKubernetesDaemonSetListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesJobList) {
-            newComponent =
-              DashboardKubernetesJobListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.KubernetesCronJobList) {
-            newComponent =
-              DashboardKubernetesCronJobListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerHostList) {
-            newComponent =
-              DashboardDockerHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerContainerList) {
-            newComponent =
-              DashboardDockerContainerListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerImageList) {
-            newComponent =
-              DashboardDockerImageListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerNetworkList) {
-            newComponent =
-              DashboardDockerNetworkListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerVolumeList) {
-            newComponent =
-              DashboardDockerVolumeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanHostList) {
-            newComponent =
-              DashboardPodmanHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanContainerList) {
-            newComponent =
-              DashboardPodmanContainerListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanImageList) {
-            newComponent =
-              DashboardPodmanImageListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanNetworkList) {
-            newComponent =
-              DashboardPodmanNetworkListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.PodmanVolumeList) {
-            newComponent =
-              DashboardPodmanVolumeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.HostList) {
-            newComponent = DashboardHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.ProxmoxNodeList) {
-            newComponent =
-              DashboardProxmoxNodeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.ProxmoxGuestList) {
-            newComponent =
-              DashboardProxmoxGuestListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.VMwareHostList) {
-            newComponent =
-              DashboardVMwareHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.VMwareVirtualMachineList
-          ) {
-            newComponent =
-              DashboardVMwareVirtualMachineListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.XcpNgHostList) {
-            newComponent =
-              DashboardXcpNgHostListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.XcpNgVmList) {
-            newComponent =
-              DashboardXcpNgVmListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerSwarmNodeList) {
-            newComponent =
-              DashboardDockerSwarmNodeListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.DockerSwarmServiceList) {
-            newComponent =
-              DashboardDockerSwarmServiceListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.CephOsdList) {
-            newComponent =
-              DashboardCephOsdListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.CephPoolList) {
-            newComponent =
-              DashboardCephPoolListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.StorageArrayVolumeList) {
-            newComponent =
-              DashboardStorageArrayVolumeListComponentUtil.getDefaultComponent();
-          }
-
-          if (
-            componentType === DashboardComponentType.StorageArrayHardwareList
-          ) {
-            newComponent =
-              DashboardStorageArrayHardwareListComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.NetworkMap) {
-            newComponent =
-              DashboardNetworkMapComponentUtil.getDefaultComponent();
-          }
-
-          if (componentType === DashboardComponentType.Html) {
-            newComponent = DashboardHtmlComponentUtil.getDefaultComponent();
-          }
-
-          if (!newComponent) {
-            throw new BadDataException(
-              `Unknown component type: ${componentType}`,
-            );
-          }
+          const newComponent: DashboardBaseComponent =
+            createDefaultDashboardComponent(componentType);
 
           const newDashboardConfig: DashboardViewConfig =
             JSONFunctions.deserializeValue(
@@ -1923,6 +2076,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
           setDashboardViewConfig(newDashboardConfig);
           setSelectedComponentId(newComponent.componentId);
+          setActiveComponentId(newComponent.componentId);
           setPendingScrollComponentId(newComponent.componentId);
         }}
       />
@@ -2006,6 +2160,43 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
             setIsVersionHistoryOpen(false);
           }}
         />
+      ) : (
+        <></>
+      )}
+
+      {isTemplatePickerOpen && canEditDashboard ? (
+        <Modal
+          title="Start from a template"
+          modalWidth={ModalWidth.Medium}
+          onClose={() => {
+            setIsTemplatePickerOpen(false);
+          }}
+          closeButtonText="Cancel"
+          submitButtonText={
+            pickedBlankTemplate ? "Use this template" : undefined
+          }
+          onSubmit={
+            pickedBlankTemplate
+              ? () => {
+                  applyTemplateToBlankBoard(pickedBlankTemplate);
+                }
+              : undefined
+          }
+          dataTestId="dashboard-apply-template-modal"
+        >
+          <DashboardTemplatePicker
+            state={templatePickerState}
+            onStateChange={setTemplatePickerState}
+            onUseTemplate={(template: DashboardPickerTemplate) => {
+              applyTemplateToBlankBoard(template);
+            }}
+            onStartFromScratch={() => {
+              setIsTemplatePickerOpen(false);
+              startWithFirstWidget();
+            }}
+            isStartFromScratchChosen={false}
+          />
+        </Modal>
       ) : (
         <></>
       )}

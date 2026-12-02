@@ -70942,5 +70942,22 @@
   "No matching products": "Geen overeenkomende producten",
   "Try a different search term or clear your status filter.": "Probeer een andere zoekterm of wis het statusfilter.",
   "Product visibility restored.": "Zichtbaarheid van producten hersteld.",
-  "All products are now shown.": "Alle producten worden nu weergegeven."
+  "All products are now shown.": "Alle producten worden nu weergegeven.",
+  "Apply “{{input}}”": "“{{input}}” toepassen",
+  "Delete widget": "Widget verwijderen",
+  "Duplicate widget": "Widget dupliceren",
+  "Highlight a single stat": "Markeer één statistiek",
+  "KPI Value": "KPI-waarde",
+  "List ongoing incidents": "Toon lopende incidenten",
+  "Metric Chart": "Metrikgrafiek",
+  "Monitor span latency": "Monitor span-latentie",
+  "Next time window": "Volgende tijdvenster",
+  "No matching presets": "Geen overeenkomende voorinstellingen",
+  "Or quick-add a starter widget": "Of voeg snel een startwidget toe",
+  "Plot metrics over time": "Plot metrieken in de tijd",
+  "Previous time window": "Vorige tijdvenster",
+  "Quick time range or filter presets": "Snel tijdvenster of filter voorinstellingen",
+  "Template applied into edit mode. Click Save Changes to publish.": "Sjabloon toegepast in bewerkingsmodus. Klik op Wijzigingen opslaan om te publiceren.",
+  "Track logs by severity": "Volg logs op ernst",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "Typ bijv. 15m, 6h, 3d of filter voorinstellingen…"
 }

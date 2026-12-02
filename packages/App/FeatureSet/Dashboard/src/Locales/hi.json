@@ -70942,5 +70942,22 @@
   "No matching products": "कोई मिलान उत्पाद नहीं",
   "Try a different search term or clear your status filter.": "कोई अन्य खोज शब्द आज़माएं या अपना स्थिति फ़िल्टर साफ़ करें।",
   "Product visibility restored.": "उत्पाद दृश्यता पुनर्स्थापित की गई।",
-  "All products are now shown.": "अब सभी उत्पाद दिखाए जा रहे हैं।"
+  "All products are now shown.": "अब सभी उत्पाद दिखाए जा रहे हैं।",
+  "Apply “{{input}}”": "“{{input}}” लागू करें",
+  "Delete widget": "विजेट हटाएं",
+  "Duplicate widget": "विजेट डुप्लिकेट करें",
+  "Highlight a single stat": "एकल आँकड़ा हाइलाइट करें",
+  "KPI Value": "KPI मान",
+  "List ongoing incidents": "चल रही घटनाओं की सूची बनाएं",
+  "Metric Chart": "मेट्रिक चार्ट",
+  "Monitor span latency": "स्पैन विलंबता की निगरानी करें",
+  "Next time window": "अगली समय अवधि",
+  "No matching presets": "कोई मिलान प्रीसेट नहीं",
+  "Or quick-add a starter widget": "या तुरंत एक स्टार्टर विजेट जोड़ें",
+  "Plot metrics over time": "समय के साथ मेट्रिक्स प्लॉट करें",
+  "Previous time window": "पिछली समय अवधि",
+  "Quick time range or filter presets": "त्वरित समय सीमा या प्रीसेट फ़िल्टर करें",
+  "Template applied into edit mode. Click Save Changes to publish.": "टेम्पलेट संपादन मोड में लागू किया गया। प्रकाशित करने के लिए परिवर्तन सहेजें पर क्लिक करें।",
+  "Track logs by severity": "गंभीरता के अनुसार लॉग ट्रैक करें",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "जैसे 15m, 6h, 3d लिखें या प्रीसेट फ़िल्टर करें…"
 }
