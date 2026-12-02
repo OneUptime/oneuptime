@@ -135,7 +135,8 @@ import { getRecordDisplayName } from "../../Utils/ModelDisplayName";
 import Icon from "../Icon/Icon";
 import Filter from "../ModelFilter/Filter";
 import { DropdownOption, DropdownOptionLabel } from "../Dropdown/Dropdown";
-import Pill from "../Pill/Pill";
+import Pill, { PillSize } from "../Pill/Pill";
+import { PillTone } from "../Pill/PillTone";
 import LayeredPopover, {
   LAYERED_POPOVER_AS_WIDE_AS_ANCHOR_CLASS_NAME,
 } from "../Tooltip/LayeredPopover";
@@ -797,6 +798,13 @@ export interface BaseTableProps<
    * Unset: the open project's (LiveRows.getLiveRowTenantIds).
    */
   liveProjectIds?: Array<ObjectID> | undefined;
+  /*
+   * Visibility-aware periodic background refresh for active war-room queues
+   * (e.g. Active Incidents / Active Alerts): pauses while the tab is hidden or
+   * the reader is interacting with rows/modals, refreshes silently when visible,
+   * and shows a quiet pulsing "Live" pill beside the card title.
+   */
+  livePollIntervalInMs?: number | undefined;
   fetchRequestOptions?: RequestOptions | undefined;
   deleteRequestOptions?: RequestOptions | undefined;
   onItemDeleted?: ((item: TBaseModel) => void) | undefined;
@@ -4615,6 +4623,83 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     },
   });
 
+  const livePollTickRef: React.MutableRefObject<() => void> = React.useRef<
+    () => void
+  >(() => {});
+  livePollTickRef.current = (): void => {
+    const isHeld: boolean = isLiveRowsHeld({
+      isLoading: isLoading,
+      hasSelection: bulkSelectedItems.length > 0,
+      isReordering: isReordering,
+      isDialogOrMenuOpen: isDialogOrMenuOpen(),
+      hasTextSelection: hasTextSelection(),
+    });
+
+    if (isHeld) {
+      return;
+    }
+
+    fetchItems({ isBackground: true }).catch(() => {
+      // Background poll failures leave currently rendered rows intact.
+    });
+  };
+
+  useEffect(() => {
+    const intervalInMs: number | undefined = props.livePollIntervalInMs;
+
+    if (!intervalInMs || intervalInMs <= 0 || props.isLive === false) {
+      return undefined;
+    }
+
+    let wasHiddenWhileLive: boolean =
+      typeof document !== "undefined" && document.visibilityState !== "visible";
+
+    const pollIfVisible: () => void = (): void => {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState !== "visible"
+      ) {
+        wasHiddenWhileLive = true;
+        return;
+      }
+
+      livePollTickRef.current();
+    };
+
+    const timer: ReturnType<typeof setInterval> = setInterval(
+      pollIfVisible,
+      intervalInMs,
+    );
+
+    const onVisibilityChange: () => void = (): void => {
+      if (typeof document === "undefined") {
+        return;
+      }
+
+      if (document.visibilityState !== "visible") {
+        wasHiddenWhileLive = true;
+        return;
+      }
+
+      if (wasHiddenWhileLive) {
+        wasHiddenWhileLive = false;
+        livePollTickRef.current();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(timer);
+
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [props.livePollIntervalInMs, props.isLive]);
+
   type ShouldDisableSortFunction = (
     column: ModelTableColumn<TBaseModel>,
     columnName: keyof TBaseModel | null,
@@ -6563,12 +6648,30 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
     const glossaryTerm: GlossaryTerm | undefined =
       props.cardProps?.titleGlossaryTerm;
 
+    const showLivePollPill: boolean = Boolean(
+      props.livePollIntervalInMs &&
+        props.livePollIntervalInMs > 0 &&
+        props.isLive !== false,
+    );
+
     return (
-      <span>
-        {glossaryTerm && typeof renderedTitle === "string" ? (
-          <DefinedTerm term={glossaryTerm}>{renderedTitle}</DefinedTerm>
-        ) : (
-          renderedTitle
+      <span className="inline-flex flex-wrap items-center gap-2">
+        <span>
+          {glossaryTerm && typeof renderedTitle === "string" ? (
+            <DefinedTerm term={glossaryTerm}>{renderedTitle}</DefinedTerm>
+          ) : (
+            renderedTitle
+          )}
+        </span>
+        {showLivePollPill && (
+          <Pill
+            text="Live"
+            tone={PillTone.Success}
+            size={PillSize.Small}
+            isPulsing={true}
+            tooltip="Automatically refreshes while this tab is active."
+            dataTestId="table-live-pill"
+          />
         )}
         {showPlan && (
           <span
