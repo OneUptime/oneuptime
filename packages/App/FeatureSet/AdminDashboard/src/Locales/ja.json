@@ -4923,7 +4923,7 @@
   "Probe synthetic browser": "プローブ シンセティックブラウザ",
   "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}": "プローブ {{probe}} はシンセティックブラウザチェックを安定して実行できません: {{reason}}",
   "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.": "PLAYWRIGHT_BROWSERS_PATH に Chromium がインストールされているか確認し、/dev/shm が少なくとも 512 MiB あることを確認してください。",
-  "Probe replica health": "プローブ レプリカ状態",
+  "Probe replica health": "プローブレプリカのヘルス",
   "Probe {{probe}} has degraded replicas experiencing batcher drops, saturated check queues or event-loop stalls.": "プローブ {{probe}} にはバッチャーのドロップ、チェックキュー飽和、またはイベントループ遅延が発生している劣化レプリカがあります。",
   "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.": "OneUptime のヘルスのプローブページで、プローブの CPU、メモリ、同時実行数の設定を確認してください。",
   "Shared visitor address": "共有ビジターアドレス",

@@ -719,6 +719,11 @@
   "Dismiss": "숨기기",
   "Show password": "비밀번호 표시",
   "Hide password": "비밀번호 숨기기",
+  "Video": "동영상",
+  "Unable to play video.": "동영상을 재생할 수 없습니다.",
+  "Open video": "동영상 열기",
+  "[video: {{alt}}]": "[동영상: {{alt}}]",
+  "[video]": "[동영상]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "이 양식을 사용할 수 없습니다. 양식이 꺼졌거나 링크가 오래되었을 수 있습니다.",
   "This form can only be opened from an allowed network.": "이 양식은 허용된 네트워크에서만 열 수 있습니다.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "사용 중인 네트워크에서 제출이 너무 많습니다. 몇 분 후에 다시 시도해 주세요.",
@@ -809,10 +814,5 @@
     "note": "참고",
     "tip": "팁",
     "warning": "경고"
-  },
-  "Video": "동영상",
-  "Unable to play video.": "동영상을 재생할 수 없습니다.",
-  "Open video": "동영상 열기",
-  "[video: {{alt}}]": "[동영상: {{alt}}]",
-  "[video]": "[동영상]"
+  }
 }

@@ -719,6 +719,11 @@
   "Dismiss": "Skjul",
   "Show password": "Vis passord",
   "Hide password": "Skjul passord",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Dette skjemaet er ikke tilgjengelig. Det kan være slått av, eller lenken kan være utdatert.",
   "This form can only be opened from an allowed network.": "Dette skjemaet kan bare åpnes fra et tillatt nettverk.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "For mange innsendinger fra nettverket ditt. Vent noen minutter, og prøv igjen.",
@@ -809,10 +814,5 @@
     "note": "Merk",
     "tip": "Tips",
     "warning": "Advarsel"
-  },
-  "Video": "Video",
-  "Unable to play video.": "Kan ikke spille av videoen.",
-  "Open video": "Åpne video",
-  "[video: {{alt}}]": "[video: {{alt}}]",
-  "[video]": "[video]"
+  }
 }

@@ -4923,7 +4923,7 @@
   "Probe synthetic browser": "探测器合成浏览器",
   "Probe {{probe}} cannot reliably run synthetic browser checks: {{reason}}": "探测器 {{probe}} 无法可靠运行合成浏览器检查：{{reason}}",
   "Verify Chromium is installed under PLAYWRIGHT_BROWSERS_PATH and ensure /dev/shm is at least 512 MiB.": "确认 PLAYWRIGHT_BROWSERS_PATH 下已安装 Chromium，并确保 /dev/shm 至少为 512 MiB。",
-  "Probe replica health": "探测器副本状态",
+  "Probe replica health": "探测器副本健康状况",
   "Probe {{probe}} has degraded replicas experiencing batcher drops, saturated check queues or event-loop stalls.": "探测器 {{probe}} 存在降级副本，出现批次丢弃、检查队列饱和或事件循环卡顿。",
   "Inspect the probe's CPU, memory and concurrency settings on the Probes page of OneUptime Health.": "在“OneUptime 健康状况”的探测器页面检查该探测器的 CPU、内存和并发配置。",
   "Shared visitor address": "共享访问者地址",

@@ -719,6 +719,11 @@
   "Dismiss": "Masquer",
   "Show password": "Afficher le mot de passe",
   "Hide password": "Masquer le mot de passe",
+  "Video": "Vidéo",
+  "Unable to play video.": "Impossible de lire la vidéo.",
+  "Open video": "Ouvrir la vidéo",
+  "[video: {{alt}}]": "[vidéo : {{alt}}]",
+  "[video]": "[vidéo]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Ce formulaire n'est pas disponible. Il a peut-être été désactivé, ou le lien n'est plus à jour.",
   "This form can only be opened from an allowed network.": "Ce formulaire ne peut être ouvert que depuis un réseau autorisé.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Trop de signalements envoyés depuis votre réseau. Veuillez patienter quelques minutes, puis réessayer.",
@@ -809,10 +814,5 @@
     "note": "Remarque",
     "tip": "Astuce",
     "warning": "Avertissement"
-  },
-  "Video": "Vidéo",
-  "Unable to play video.": "Impossible de lire la vidéo.",
-  "Open video": "Ouvrir la vidéo",
-  "[video: {{alt}}]": "[vidéo : {{alt}}]",
-  "[video]": "[vidéo]"
+  }
 }

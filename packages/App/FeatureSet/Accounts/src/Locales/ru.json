@@ -719,6 +719,11 @@
   "Dismiss": "Скрыть",
   "Show password": "Показать пароль",
   "Hide password": "Скрыть пароль",
+  "Video": "Видео",
+  "Unable to play video.": "Не удалось воспроизвести видео.",
+  "Open video": "Открыть видео",
+  "[video: {{alt}}]": "[видео: {{alt}}]",
+  "[video]": "[видео]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Эта форма недоступна. Возможно, она отключена или ссылка устарела.",
   "This form can only be opened from an allowed network.": "Эту форму можно открыть только из разрешённой сети.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Слишком много отправок из вашей сети. Подождите несколько минут и повторите попытку.",
@@ -809,10 +814,5 @@
     "note": "Примечание",
     "tip": "Совет",
     "warning": "Предупреждение"
-  },
-  "Video": "Видео",
-  "Unable to play video.": "Не удалось воспроизвести видео.",
-  "Open video": "Открыть видео",
-  "[video: {{alt}}]": "[видео: {{alt}}]",
-  "[video]": "[видео]"
+  }
 }

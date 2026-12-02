@@ -70852,7 +70852,7 @@
   "All tools": "所有工具",
   "Toolsets": "工具集",
   "Choose which tool groups are listed for your client. Core stays within IDE tool limits.": "选择向您的客户端列出的工具组。Core 保持在 IDE 工具数量限制内。",
-  "Check health": "检查运行状况",
+  "Check health": "检查健康状况",
   "Create MCP API Key": "创建 MCP API 密钥",
   "Need a scoped key now? Create one here and fill it straight into the snippets below.": "现在需要作用域密钥吗？在此创建并直接填充到下方的代码片段中。",
   "API key name": "API 密钥名称",
