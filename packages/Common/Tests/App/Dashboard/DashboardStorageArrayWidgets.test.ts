@@ -360,7 +360,13 @@ describe("Storage Array dashboard widgets", () => {
         new RegExp(`\\[DashboardComponentType\\.${spec.componentType}\\]:`),
       );
       expect(dashboardView).toContain(
-        `componentType === DashboardComponentType.${spec.componentType}`,
+        `case DashboardComponentType.${spec.componentType}:`,
+      );
+      expect(dashboardView).toContain(
+        `Dashboard${spec.componentType}ComponentUtil.getDefaultComponent()`,
+      );
+      expect(dashboardView).toContain(
+        "createDefaultDashboardComponent(componentType)",
       );
     });
   });

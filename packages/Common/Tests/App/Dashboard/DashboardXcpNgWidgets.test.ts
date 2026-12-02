@@ -392,11 +392,12 @@ describe("XCP-ng dashboard widgets", () => {
         }]: Dashboard${spec.componentType}Component,`,
       );
       expect(view).toContain(
-        `componentType === DashboardComponentType.${spec.componentType}`,
+        `case DashboardComponentType.${spec.componentType}:`,
       );
       expect(view).toContain(
         `Dashboard${spec.componentType}ComponentUtil.getDefaultComponent()`,
       );
+      expect(view).toContain("createDefaultDashboardComponent(componentType)");
     });
 
     test("carries no other product's concepts", () => {

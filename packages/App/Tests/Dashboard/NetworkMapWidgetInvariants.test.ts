@@ -101,12 +101,11 @@ describe("Network Map widget wiring", () => {
       "DashboardView.tsx",
     );
 
-    expect(source).toContain(
-      "if (componentType === DashboardComponentType.NetworkMap)",
-    );
+    expect(source).toContain("case DashboardComponentType.NetworkMap:");
     expect(source).toContain(
       "DashboardNetworkMapComponentUtil.getDefaultComponent()",
     );
+    expect(source).toContain("createDefaultDashboardComponent(componentType)");
   });
 
   test("the canvas actually renders one", () => {
