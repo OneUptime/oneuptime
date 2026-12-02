@@ -72,7 +72,7 @@ Open any execution to see its checklist UI. The top of the page shows the run's 
 - **Approved by** on a step that waited for approval, once it has run.
 - While the run is paused, **Skip** on later automated steps that don't require approval.
 
-While the run is in progress, the page refreshes itself every 30 seconds. Click **Refresh** to see the latest state at once.
+While the run is in progress, the page refreshes itself every 2 seconds while steps are running, and every 15 seconds while waiting on a manual step or approval. Click **Refresh** to see the latest state at once.
 
 ## Completing, approving and skipping steps
 
