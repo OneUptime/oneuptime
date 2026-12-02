@@ -256,6 +256,7 @@ function resolvedIncident(): ProjectIncidentItem {
     makeIncident({
       _id: "incident-2",
       title: "Search latency spike",
+      description: "Search queries are slow across the EU cluster.",
       incidentNumber: 8,
       incidentNumberWithPrefix: "#8",
       currentIncidentState: makeNamedEntityWithColor({
@@ -1433,20 +1434,21 @@ describe("The incidents/episodes switch", () => {
     ).toBe("Show related incidents grouped into episodes");
   });
 
-  test("the line under the switch describes the list that is showing", async () => {
+  test("the switch toggles between individual incidents and episodes without redundant filler copy", async () => {
     await renderIncidentsScreen();
 
-    expect(screen.getByText("Each incident, listed on its own.")).toBeTruthy();
-    expect(
-      screen.queryByText("Related incidents, grouped into episodes."),
-    ).toBeNull();
+    expect(screen.queryByText("Each incident, listed on its own.")).toBeNull();
+    expect(screen.getByLabelText(ACTIVE_INCIDENT_LABEL)).toBeTruthy();
 
     await fireEvent.press(screen.getByRole("button", { name: "Episodes" }));
 
     expect(
-      screen.getByText("Related incidents, grouped into episodes."),
-    ).toBeTruthy();
-    expect(screen.queryByText("Each incident, listed on its own.")).toBeNull();
+      screen.queryByText("Related incidents, grouped into episodes."),
+    ).toBeNull();
+    expect(screen.queryByLabelText(ACTIVE_INCIDENT_LABEL)).toBeNull();
+    expect(isSelected(screen.getByRole("button", { name: "Episodes" }))).toBe(
+      true,
+    );
   });
 
   test("choosing the view that is already showing changes nothing", async () => {
@@ -2178,5 +2180,129 @@ describe("On a wide window", () => {
         paddingRight: gutter,
       }),
     );
+  });
+});
+
+describe("Inbox quick resolve, sort, search & pagination (#11954)", () => {
+  test("shows Quick Resolve on an acknowledged incident and transitions it to resolved", async () => {
+    const acked: ProjectIncidentItem = wrapIncident(
+      makeIncident({
+        _id: "inc-ack",
+        title: "Checkout latency",
+        currentIncidentState: makeNamedEntityWithColor({
+          _id: ACKNOWLEDGED_STATE_ID,
+          name: "Acknowledged",
+        }),
+      }),
+    );
+    mockIncidents.current = incidentsWith({ items: [acked] });
+    mockChangeIncidentState.mockResolvedValue(undefined);
+
+    await renderIncidentsScreen();
+
+    const resolveBtn: ReturnType<typeof screen.getByTestId> =
+      screen.getByTestId("quick-resolve-incident-inc-ack");
+    await fireEvent.press(resolveBtn);
+
+    await waitFor(() => {
+      expect(mockChangeIncidentState).toHaveBeenCalledWith(
+        PROJECT_ID,
+        "inc-ack",
+        RESOLVED_STATE_ID,
+      );
+    });
+  });
+
+  test("searches descriptions, affected monitors, and severity names", async () => {
+    mockIncidents.current = incidentsWith({
+      items: [activeIncident(), resolvedIncident()],
+    });
+    await renderIncidentsScreen();
+
+    await fireEvent.changeText(
+      screen.getByLabelText("Search incidents and episodes"),
+      "EU cluster",
+    );
+    expect(screen.getByText("Search latency spike")).toBeTruthy();
+    expect(screen.queryByLabelText(ACTIVE_INCIDENT_LABEL)).toBeNull();
+
+    await fireEvent.changeText(
+      screen.getByLabelText("Search incidents and episodes"),
+      "api.example.com",
+    );
+    expect(screen.getByLabelText(ACTIVE_INCIDENT_LABEL)).toBeTruthy();
+  });
+
+  test("cycles sort order between Newest, Oldest, and Severity", async () => {
+    const olderCritical: ProjectIncidentItem = wrapIncident(
+      makeIncident({
+        _id: "inc-old",
+        title: "Older critical",
+        createdAt: "2026-08-29T09:00:00.000Z",
+        declaredAt: "2026-08-29T09:00:00.000Z",
+        incidentSeverity: makeNamedEntityWithColor({
+          _id: "sev-1",
+          name: "Critical",
+        }),
+      }),
+    );
+    const newerMinor: ProjectIncidentItem = wrapIncident(
+      makeIncident({
+        _id: "inc-new",
+        title: "Newer minor",
+        createdAt: "2026-08-30T11:00:00.000Z",
+        declaredAt: "2026-08-30T11:00:00.000Z",
+        incidentSeverity: makeNamedEntityWithColor({
+          _id: "sev-3",
+          name: "Minor",
+        }),
+      }),
+    );
+    mockIncidents.current = incidentsWith({
+      items: [newerMinor, olderCritical],
+    });
+    await renderIncidentsScreen();
+
+    const sortBtn: ReturnType<typeof screen.getByTestId> =
+      screen.getByTestId("list-sort-button");
+    expect(sortBtn.props.accessibilityLabel).toBe("Sort: Newest");
+
+    await fireEvent.press(sortBtn);
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Oldest");
+
+    await fireEvent.press(screen.getByTestId("list-sort-button"));
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Severity");
+  });
+
+  test("shows an inline refresh error banner while keeping cached incidents visible", async () => {
+    mockIncidents.current = incidentsWith({
+      items: [activeIncident()],
+      isError: true,
+    });
+    await renderIncidentsScreen();
+
+    expect(screen.getByLabelText(ACTIVE_INCIDENT_LABEL)).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Could not refresh incidents. Showing last loaded results.",
+      ),
+    ).toBeTruthy();
+  });
+
+  test("shows a Load more button when more incidents exist on the server", async () => {
+    mockIncidents.current = {
+      ...incidentsWith({ items: [activeIncident()] }),
+      totalCount: 140,
+      hasMore: true,
+      isFetching: false,
+    };
+    await renderIncidentsScreen();
+
+    expect(screen.getByTestId("list-load-more")).toBeTruthy();
+    expect(screen.getByText("Showing 1 of 140 incidents")).toBeTruthy();
   });
 });

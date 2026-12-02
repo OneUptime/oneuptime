@@ -16,6 +16,10 @@ interface ListFiltersProps<T extends string> {
   selected: T;
   onSelect: (key: T) => void;
   resultCount?: number;
+  /** Optional custom count label (e.g. "Showing 100 of 240"). */
+  resultCountLabel?: string;
+  /** Optional trailing control beside the result count (e.g. a Sort toggle). */
+  trailing?: React.ReactNode;
   onReset?: () => void;
   // Drawn between the chips and the result count: the filters that are on.
   children?: React.ReactNode;
@@ -27,19 +31,26 @@ export default function ListFilters<T extends string>({
   selected,
   onSelect,
   resultCount,
+  resultCountLabel,
+  trailing,
   onReset,
   children,
 }: ListFiltersProps<T>): React.JSX.Element {
   const { theme } = useTheme();
   return (
-    <View style={{ marginTop: spacing.md, gap: spacing.xs }}>
+    <View style={{ marginTop: spacing.sm + 2, gap: spacing.xs }}>
       {/*
        * Chips wrap rather than scroll sideways: a filter hidden past the edge
-       * of a small phone is a filter nobody finds.
+       * of a small phone is a filter nobody finds. Compact horizontal padding
+       * keeps up to 4 chips on one tidy row on standard 375-390pt phones.
        */}
       <View
         testID="list-filter-chips"
-        style={{ flexDirection: "row", flexWrap: "wrap", gap: spacing.sm }}
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.xs + 2,
+        }}
       >
         {options.map((option: FilterOption<T>) => {
           const active: boolean = option.key === selected;
@@ -55,7 +66,7 @@ export default function ListFilters<T extends string>({
               style={({ pressed }: { pressed: boolean }) => {
                 return {
                   minHeight: touchTarget,
-                  paddingHorizontal: spacing.lg,
+                  paddingHorizontal: spacing.md + 1,
                   borderRadius: radius.pill,
                   borderWidth: 1,
                   borderColor: active
@@ -69,7 +80,7 @@ export default function ListFilters<T extends string>({
                   flexDirection: "row",
                   alignItems: "center",
                   justifyContent: "center",
-                  gap: spacing.xs + 2,
+                  gap: spacing.xs + 1,
                 };
               }}
             >
@@ -96,14 +107,14 @@ export default function ListFilters<T extends string>({
         })}
       </View>
       {children}
-      {resultCount !== undefined || onReset ? (
+      {resultCount !== undefined || resultCountLabel || onReset || trailing ? (
         <View
           style={{
-            minHeight: onReset ? touchTarget : 32,
+            minHeight: onReset || trailing ? touchTarget : 28,
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "space-between",
-            gap: spacing.md,
+            gap: spacing.sm,
           }}
         >
           <Text
@@ -114,10 +125,13 @@ export default function ListFilters<T extends string>({
               color: theme.colors.textSecondary,
             }}
           >
-            {resultCount !== undefined
-              ? `${resultCount} ${resultCount === 1 ? "result" : "results"}`
-              : ""}
+            {resultCountLabel
+              ? resultCountLabel
+              : resultCount !== undefined
+                ? `${resultCount} ${resultCount === 1 ? "result" : "results"}`
+                : ""}
           </Text>
+          {trailing}
           {onReset ? (
             <Pressable
               accessibilityRole="button"

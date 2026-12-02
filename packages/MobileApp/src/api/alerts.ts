@@ -1,7 +1,11 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
 import { postFilteredList, type ListFilter } from "./recordFilters";
-import { getUnresolvedStateIds, toStateIdsQuery } from "../utils/resolvedState";
+import {
+  getResolvedStateIds,
+  getUnresolvedStateIds,
+  toStateIdsQuery,
+} from "../utils/resolvedState";
 import type {
   ListResponse,
   AlertItem,
@@ -16,14 +20,21 @@ export async function fetchAlerts(
     skip?: number;
     limit?: number;
     unresolvedOnly?: boolean;
+    resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<AlertItem>> {
-  const { skip = 0, limit = 20, unresolvedOnly = false, filter } = options;
+  const {
+    skip = 0,
+    limit = 20,
+    unresolvedOnly = false,
+    resolvedOnly = false,
+    filter,
+  } = options;
 
   const query: Record<string, unknown> = {};
-  if (unresolvedOnly) {
+  if (unresolvedOnly && !resolvedOnly) {
     /*
      * Open alerts: in a state that is not resolved by the project's
      * rule (utils/resolvedState). A state placed after Resolved is not
@@ -31,6 +42,10 @@ export async function fetchAlerts(
      */
     query.currentAlertStateId = toStateIdsQuery(
       getUnresolvedStateIds(await fetchAlertStates(projectId)),
+    );
+  } else if (resolvedOnly && !unresolvedOnly) {
+    query.currentAlertStateId = toStateIdsQuery(
+      getResolvedStateIds(await fetchAlertStates(projectId)),
     );
   }
 

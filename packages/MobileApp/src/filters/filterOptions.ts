@@ -61,10 +61,11 @@ export function getVisibleOptions(
   selectedIds: Array<string>,
   search: string,
   limit: number = 16,
+  forceSearch: boolean = false,
 ): VisibleOptions {
   const selected: Set<string> = new Set(selectedIds);
   const searchable: boolean = options.length > limit;
-  const term: string = searchable ? search.trim() : "";
+  const term: string = searchable || forceSearch ? search.trim() : "";
 
   const picked: Array<FilterOption> = options.filter(
     (option: FilterOption): boolean => {

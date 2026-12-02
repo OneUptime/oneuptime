@@ -1,6 +1,10 @@
 import apiClient from "./client";
 import { postFilteredList, type ListFilter } from "./recordFilters";
-import { getUnresolvedStateIds, toStateIdsQuery } from "../utils/resolvedState";
+import {
+  getResolvedStateIds,
+  getUnresolvedStateIds,
+  toStateIdsQuery,
+} from "../utils/resolvedState";
 import type { AxiosResponse } from "axios";
 import type {
   ListResponse,
@@ -17,14 +21,21 @@ export async function fetchIncidentEpisodes(
     skip?: number;
     limit?: number;
     unresolvedOnly?: boolean;
+    resolvedOnly?: boolean;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<IncidentEpisodeItem>> {
-  const { skip = 0, limit = 20, unresolvedOnly = false, filter } = options;
+  const {
+    skip = 0,
+    limit = 20,
+    unresolvedOnly = false,
+    resolvedOnly = false,
+    filter,
+  } = options;
 
   const query: Record<string, unknown> = {};
-  if (unresolvedOnly) {
+  if (unresolvedOnly && !resolvedOnly) {
     /*
      * Open episodes: in a state that is not resolved by the project's
      * rule (utils/resolvedState). A state placed after Resolved is not
@@ -32,6 +43,10 @@ export async function fetchIncidentEpisodes(
      */
     query.currentIncidentStateId = toStateIdsQuery(
       getUnresolvedStateIds(await fetchIncidentEpisodeStates(projectId)),
+    );
+  } else if (resolvedOnly && !unresolvedOnly) {
+    query.currentIncidentStateId = toStateIdsQuery(
+      getResolvedStateIds(await fetchIncidentEpisodeStates(projectId)),
     );
   }
 

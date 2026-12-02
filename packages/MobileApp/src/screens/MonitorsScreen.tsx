@@ -7,11 +7,13 @@ import React, {
 } from "react";
 import {
   View,
+  Pressable,
   SectionList,
   RefreshControl,
   SectionListRenderItemInfo,
   DefaultSectionT,
   useWindowDimensions,
+  type ViewStyle,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
@@ -22,13 +24,21 @@ import {
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing } from "../theme/tokens";
+import { withAlpha } from "../utils/color";
 import AppText from "../components/AppText";
 import IconBadge from "../components/IconBadge";
 import ListFilters from "../components/ListFilters";
+import ListSortButton, { type SortOption } from "../components/ListSortButton";
+import ListLoadMoreFooter from "../components/ListLoadMoreFooter";
+import QueryErrorNotice from "../components/QueryErrorNotice";
 import { getToneColors, type StatusTone } from "../components/StatusPill";
 import { useScreenPadding } from "../hooks/useScreenPadding";
-import { useContentGutters } from "../layout/WindowLayoutProvider";
-import type { ContentGutters } from "../layout/windowLayout";
+import {
+  useContentGutters,
+  usePane,
+  type ResolvedPaneLayout,
+} from "../layout/WindowLayoutProvider";
+import { getHeightClass, type ContentGutters } from "../layout/windowLayout";
 import {
   useListPane,
   usePaneScrollRestoration,
@@ -48,6 +58,7 @@ import type { FilterFacet, RecordFilters } from "../filters/recordFilters";
 import ListStatusScroll from "../components/ListStatusScroll";
 import { matchesSearch } from "../utils/search";
 import { getMonitorHealth, type MonitorHealth } from "../utils/monitorHealth";
+import { DEFAULT_LIST_FETCH_LIMIT } from "../hooks/useAllProjectIncidents";
 import { useAllProjectMonitors } from "../hooks/useAllProjectMonitors";
 import { useHaptics } from "../hooks/useHaptics";
 import { useNow } from "../hooks/useNow";
@@ -59,6 +70,12 @@ import type { ProjectMonitorItem } from "../api/types";
 
 const PAGE_SIZE: number = 20;
 type MonitorFilter = "all" | "issues" | "operational" | "disabled";
+type MonitorSort = "issues" | "name";
+
+const MONITOR_SORT_OPTIONS: Array<SortOption<MonitorSort>> = [
+  { key: "issues", label: "Issues first" },
+  { key: "name", label: "Name A–Z" },
+];
 
 type NavProp = NativeStackNavigationProp<
   MonitorsStackParamList,
@@ -87,13 +104,15 @@ interface HealthTileProps {
   color: string;
   /** Draw a non-zero count in `color`, for the tile that needs attention. */
   emphasize?: boolean;
+  selected?: boolean;
   stacked: boolean;
+  onPress: () => void;
 }
 
 /*
- * One figure of the fleet summary. The whole tile is a single accessibility
- * element so a screen reader hears "Has issues: 3" rather than a bare "3"
- * followed, a swipe later, by the word it belongs to.
+ * One figure of the fleet summary. Each tile doubles as a direct filter toggle
+ * while remaining a single accessibility element ("Has issues: 3") so screen
+ * readers hear the count and label together.
  */
 function HealthTile({
   label,
@@ -101,7 +120,9 @@ function HealthTile({
   iconName,
   color,
   emphasize = false,
+  selected = false,
   stacked,
+  onPress,
 }: HealthTileProps): React.JSX.Element {
   const { theme } = useTheme();
   const countColor: string =
@@ -128,21 +149,35 @@ function HealthTile({
   );
 
   return (
-    <View
+    <Pressable
       testID={`monitor-summary-${label}`}
-      accessible
+      accessibilityRole="button"
       accessibilityLabel={`${label}: ${count}`}
-      style={{
-        flex: stacked ? undefined : 1,
-        flexDirection: stacked ? "row" : "column",
-        alignItems: stacked ? "center" : "flex-start",
-        gap: stacked ? spacing.md : spacing.xs,
-        padding: spacing.md,
-        borderRadius: radius.lg,
-        borderWidth: 1,
-        borderColor: theme.colors.borderSubtle,
-        backgroundColor: theme.colors.backgroundElevated,
-        ...elevation("card", theme.dark),
+      accessibilityHint={
+        selected
+          ? `Showing ${label.toLowerCase()} monitors. Tap to show all monitors.`
+          : `Filter list to ${label.toLowerCase()} monitors`
+      }
+      accessibilityState={{ selected }}
+      aria-pressed={selected}
+      onPress={onPress}
+      style={({ pressed }: { pressed: boolean }): ViewStyle => {
+        return {
+          flex: stacked ? undefined : 1,
+          flexDirection: stacked ? "row" : "column",
+          alignItems: stacked ? "center" : "flex-start",
+          gap: stacked ? spacing.md : spacing.xs,
+          padding: spacing.md,
+          borderRadius: radius.lg,
+          borderWidth: selected ? 2 : 1,
+          borderColor: selected ? color : theme.colors.borderSubtle,
+          backgroundColor: selected
+            ? withAlpha(color, theme.dark ? 0.16 : 0.08)
+            : pressed
+              ? theme.colors.backgroundTertiary
+              : theme.colors.backgroundElevated,
+          ...elevation("card", theme.dark),
+        };
       }}
     >
       <View style={stacked ? undefined : { marginBottom: spacing.xs }}>
@@ -150,25 +185,34 @@ function HealthTile({
       </View>
       {stacked ? labelText : countText}
       {stacked ? countText : labelText}
-    </View>
+    </Pressable>
   );
 }
 
 function MonitorSummary({
   counts,
+  selectedFilter,
+  onToggleFilter,
 }: {
   counts: MonitorCounts;
+  selectedFilter: MonitorFilter;
+  onToggleFilter: (next: MonitorFilter) => void;
 }): React.JSX.Element {
   const { theme } = useTheme();
   const { fontScale } = useWindowDimensions();
   const stacked: boolean = fontScale > 1.3;
+  const toggle: (target: Exclude<MonitorFilter, "all">) => void = (
+    target: Exclude<MonitorFilter, "all">,
+  ): void => {
+    onToggleFilter(selectedFilter === target ? "all" : target);
+  };
   return (
     <View
       testID="monitor-summary"
       style={{
         flexDirection: stacked ? "column" : "row",
         gap: spacing.sm,
-        marginBottom: spacing.lg,
+        marginBottom: spacing.md,
       }}
     >
       <HealthTile
@@ -176,7 +220,11 @@ function MonitorSummary({
         count={counts.operational}
         iconName="checkmark-circle"
         color={theme.colors.statusSuccess}
+        selected={selectedFilter === "operational"}
         stacked={stacked}
+        onPress={() => {
+          toggle("operational");
+        }}
       />
       <HealthTile
         label="Has issues"
@@ -184,14 +232,22 @@ function MonitorSummary({
         iconName="alert-circle"
         color={theme.colors.statusError}
         emphasize
+        selected={selectedFilter === "issues"}
         stacked={stacked}
+        onPress={() => {
+          toggle("issues");
+        }}
       />
       <HealthTile
         label="Disabled"
         count={counts.disabled}
         iconName="pause-circle"
         color={theme.colors.textSecondary}
+        selected={selectedFilter === "disabled"}
         stacked={stacked}
+        onPress={() => {
+          toggle("disabled");
+        }}
       />
     </View>
   );
@@ -324,12 +380,21 @@ export default function MonitorsScreen(): React.JSX.Element {
   const { theme } = useTheme();
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
+  const pane: ResolvedPaneLayout = usePane();
+  const showTitle: boolean = getHeightClass(pane.height) !== "compact";
   const listPane: ListPaneState = useListPane();
   // Kept in the navigator so a fold or an unfold brings the list back as it was.
   const [search, setSearch] = usePaneState<string>("monitors.search", "");
   const [filter, setFilter] = usePaneState<MonitorFilter>(
     "monitors.filter",
     "all",
+  );
+  const [sortOrder, setSortOrder] = usePaneState<MonitorSort>(
+    "monitors.sort",
+    "issues",
+  );
+  const [serverLimit, setServerLimit] = useState<number>(
+    DEFAULT_LIST_FETCH_LIMIT,
   );
   const [refreshing, setRefreshing] = useState(false);
   const navigation: NavProp = useNavigation<NavProp>();
@@ -385,13 +450,21 @@ export default function MonitorsScreen(): React.JSX.Element {
 
   const {
     items: allMonitors,
+    totalCount: serverMonitorTotal,
+    hasMore: hasMoreOnServer = false,
+    isFetching = false,
     isLoading,
     isError,
     refetch,
-  } = useAllProjectMonitors(recordFilters.filters);
+  } = useAllProjectMonitors(recordFilters.filters, {
+    healthFilter: filter,
+    limit: serverLimit,
+  });
   const { lightImpact } = useHaptics();
   // When a first result turns overdue, its row says so without a reload.
   const now: number = useNow();
+  const lastAllCountsRef: React.MutableRefObject<MonitorCounts | null> =
+    useRef<MonitorCounts | null>(null);
 
   const { monitorSections, counts } = useMemo(() => {
     const issues: ProjectMonitorItem[] = [];
@@ -438,6 +511,8 @@ export default function MonitorsScreen(): React.JSX.Element {
           wrapped.item.name,
           wrapped.item._id,
           wrapped.item.monitorType,
+          wrapped.item.description,
+          wrapped.item.currentMonitorStatus?.name,
           wrapped.projectName,
         ])
       ) {
@@ -464,13 +539,26 @@ export default function MonitorsScreen(): React.JSX.Element {
       }
     }
 
+    const sortItems: (list: ProjectMonitorItem[]) => ProjectMonitorItem[] = (
+      list: ProjectMonitorItem[],
+    ): ProjectMonitorItem[] => {
+      if (sortOrder !== "name") {
+        return list;
+      }
+      return [...list].sort(
+        (a: ProjectMonitorItem, b: ProjectMonitorItem): number => {
+          return a.item.name.localeCompare(b.item.name);
+        },
+      );
+    };
+
     const sections: MonitorSection[] = [];
     if (issues.length > 0) {
       sections.push({
         title: "Issues",
         kind: "issues",
         count: issues.length,
-        data: issues.slice(0, visibleCount),
+        data: sortItems(issues).slice(0, visibleCount),
       });
     }
     if (unknown.length > 0) {
@@ -478,7 +566,7 @@ export default function MonitorsScreen(): React.JSX.Element {
         title: "Status unknown",
         kind: "unknown",
         count: unknown.length,
-        data: unknown.slice(0, visibleCount),
+        data: sortItems(unknown).slice(0, visibleCount),
       });
     }
     if (notChecked.length > 0) {
@@ -486,7 +574,7 @@ export default function MonitorsScreen(): React.JSX.Element {
         title: "Not checked",
         kind: "notChecked",
         count: notChecked.length,
-        data: notChecked.slice(0, visibleCount),
+        data: sortItems(notChecked).slice(0, visibleCount),
       });
     }
     if (disabled.length > 0) {
@@ -494,7 +582,7 @@ export default function MonitorsScreen(): React.JSX.Element {
         title: "Disabled monitors",
         kind: "disabled",
         count: disabled.length,
-        data: disabled.slice(0, visibleCount),
+        data: sortItems(disabled).slice(0, visibleCount),
       });
     }
     if (operational.length > 0) {
@@ -502,7 +590,7 @@ export default function MonitorsScreen(): React.JSX.Element {
         title: "Healthy",
         kind: "operational",
         count: operational.length,
-        data: operational.slice(0, visibleCount),
+        data: sortItems(operational).slice(0, visibleCount),
       });
     }
     return {
@@ -515,7 +603,25 @@ export default function MonitorsScreen(): React.JSX.Element {
         notChecked: notCheckedCount,
       },
     };
-  }, [allMonitors, visibleCount, search, filter]);
+  }, [allMonitors, visibleCount, search, filter, sortOrder]);
+
+  useEffect((): void => {
+    if (filter === "all" && !isLoading && !isError && allMonitors.length > 0) {
+      lastAllCountsRef.current = counts;
+    }
+  }, [filter, isLoading, isError, allMonitors.length, counts]);
+
+  const summaryCounts: MonitorCounts = useMemo((): MonitorCounts => {
+    if (filter === "all" || !lastAllCountsRef.current) {
+      return counts;
+    }
+    return {
+      ...lastAllCountsRef.current,
+      ...(filter === "issues" ? { inoperational: counts.inoperational } : {}),
+      ...(filter === "operational" ? { operational: counts.operational } : {}),
+      ...(filter === "disabled" ? { disabled: counts.disabled } : {}),
+    };
+  }, [filter, counts]);
 
   const totalCount: number = allMonitors.length;
 
@@ -555,7 +661,24 @@ export default function MonitorsScreen(): React.JSX.Element {
     setFilter("all");
     recordFilters.clear();
     setVisibleCount(PAGE_SIZE);
+    setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
   };
+
+  const showError: boolean = isError && allMonitors.length === 0;
+  const showRefreshErrorNotice: boolean = isError && allMonitors.length > 0;
+  const effectiveServerTotal: number = serverMonitorTotal ?? allMonitors.length;
+  const visibleResultCount: number = monitorSections.reduce(
+    (total: number, section: MonitorSection) => {
+      return total + section.count;
+    },
+    0,
+  );
+  const resultCountLabel: string | undefined =
+    isLoading || showError
+      ? undefined
+      : search.trim().length === 0 && hasMoreOnServer
+        ? `Showing ${visibleResultCount} of ${effectiveServerTotal}`
+        : undefined;
 
   const refreshControl: React.JSX.Element = (
     <RefreshControl
@@ -569,13 +692,26 @@ export default function MonitorsScreen(): React.JSX.Element {
 
   const listHeader: React.JSX.Element = (
     <View style={{ marginBottom: spacing.sm }}>
-      <ScreenIntro
-        compact
-        title="Monitors"
-        description="Service health at a glance."
-      />
-      {totalCount > 0 && !isLoading && !isError ? (
-        <MonitorSummary counts={counts} />
+      {showTitle ? (
+        <ScreenIntro
+          compact
+          title="Monitors"
+          style={{ marginBottom: spacing.md }}
+        />
+      ) : null}
+      {(totalCount > 0 || Boolean(lastAllCountsRef.current)) &&
+      !isLoading &&
+      !isError ? (
+        <MonitorSummary
+          counts={summaryCounts}
+          selectedFilter={filter}
+          onToggleFilter={(next: MonitorFilter) => {
+            lightImpact();
+            setFilter(next);
+            setVisibleCount(PAGE_SIZE);
+            setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
+          }}
+        />
       ) : null}
       <SearchFilterRow
         search={search}
@@ -591,12 +727,25 @@ export default function MonitorsScreen(): React.JSX.Element {
           recordFilters.open();
         }}
       />
-      {allMonitors.length >= 100 ? (
+      {hasMoreOnServer || allMonitors.length >= 100 ? (
         <HelperNote testID="monitor-search-cap">
-          {recordFilters.hasActive
-            ? "Showing the 100 newest monitors that match your filters."
-            : "Search covers the 100 most recent monitors."}
+          {hasMoreOnServer
+            ? recordFilters.hasActive
+              ? `Showing ${allMonitors.length} of ${effectiveServerTotal} monitors that match your filters.`
+              : `Showing ${allMonitors.length} of ${effectiveServerTotal} monitors.`
+            : recordFilters.hasActive
+              ? "Showing the 100 newest monitors that match your filters."
+              : "Search covers the 100 most recent monitors."}
         </HelperNote>
+      ) : null}
+      {showRefreshErrorNotice ? (
+        <View style={{ marginTop: spacing.md }}>
+          <QueryErrorNotice
+            message="Could not refresh monitors. Showing last loaded results."
+            retryLabel="Retry"
+            onRetry={onRefresh}
+          />
+        </View>
       ) : null}
       <ListFilters
         options={[
@@ -617,16 +766,18 @@ export default function MonitorsScreen(): React.JSX.Element {
         onSelect={(value: MonitorFilter) => {
           setFilter(value);
           setVisibleCount(PAGE_SIZE);
+          setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
         }}
-        resultCount={
-          isLoading || isError
-            ? undefined
-            : monitorSections.reduce(
-                (total: number, section: MonitorSection) => {
-                  return total + section.count;
-                },
-                0,
-              )
+        resultCount={isLoading || isError ? undefined : visibleResultCount}
+        resultCountLabel={isLoading || isError ? undefined : resultCountLabel}
+        trailing={
+          !isLoading && !showError ? (
+            <ListSortButton<MonitorSort>
+              options={MONITOR_SORT_OPTIONS}
+              selected={sortOrder}
+              onSelect={setSortOrder}
+            />
+          ) : undefined
         }
         onReset={hasFilters ? resetFilters : undefined}
       >
@@ -644,7 +795,7 @@ export default function MonitorsScreen(): React.JSX.Element {
        * Where a disabled monitor went, said only when there is one: its
        * last status may have been Offline, and it is no issue now.
        */}
-      {filter === "issues" && counts.disabled > 0 ? (
+      {filter === "issues" && summaryCounts.disabled > 0 ? (
         <HelperNote testID="monitor-issues-note">
           Monitors with monitoring turned off are listed under Disabled.
         </HelperNote>
@@ -653,7 +804,7 @@ export default function MonitorsScreen(): React.JSX.Element {
        * Where a monitor nothing has checked yet went, said only when there
        * is one: its status reads Operational, and no check stands behind it.
        */}
-      {filter === "operational" && counts.notChecked > 0 ? (
+      {filter === "operational" && summaryCounts.notChecked > 0 ? (
         <HelperNote testID="monitor-healthy-note">
           Monitors that are not checked are listed under All.
         </HelperNote>
@@ -668,7 +819,7 @@ export default function MonitorsScreen(): React.JSX.Element {
       noun="monitors"
       value={recordFilters.filters}
       options={recordFilters.options}
-      canFilterByMe
+      canFilterByMe={recordFilters.canFilterByMe}
       focusFacet={recordFilters.focusFacet}
       onApply={(next: RecordFilters): void => {
         /*
@@ -707,6 +858,7 @@ export default function MonitorsScreen(): React.JSX.Element {
           header={listHeader}
           testID="monitor-list-loading"
           contentContainerStyle={scrollContentStyle}
+          refreshControl={refreshControl}
         >
           <View style={{ marginTop: spacing.sm }}>
             <SkeletonCard />
@@ -719,7 +871,7 @@ export default function MonitorsScreen(): React.JSX.Element {
     );
   }
 
-  if (isError) {
+  if (showError) {
     return (
       <View
         style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}
@@ -816,6 +968,24 @@ export default function MonitorsScreen(): React.JSX.Element {
             onAction={hasFilters ? resetFilters : undefined}
             icon="monitors"
           />
+        }
+        ListFooterComponent={
+          hasMoreOnServer ? (
+            <ListLoadMoreFooter
+              loadedCount={allMonitors.length}
+              totalCount={effectiveServerTotal}
+              isLoadingMore={isFetching}
+              noun="monitors"
+              onLoadMore={() => {
+                setServerLimit((prev: number) => {
+                  return prev + DEFAULT_LIST_FETCH_LIMIT;
+                });
+                setVisibleCount((prev: number) => {
+                  return prev + DEFAULT_LIST_FETCH_LIMIT;
+                });
+              }}
+            />
+          ) : null
         }
         stickySectionHeadersEnabled={false}
         refreshControl={refreshControl}

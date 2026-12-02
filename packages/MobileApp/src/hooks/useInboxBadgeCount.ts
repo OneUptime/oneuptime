@@ -2,6 +2,7 @@ import { useContext, useEffect, useState } from "react";
 import {
   QueryClientContext,
   QueryObserver,
+  type Query,
   type QueryClient,
 } from "@tanstack/react-query";
 import { fetchIncidents } from "../api/incidents";
@@ -14,26 +15,55 @@ import {
 } from "./useProductsOffOnServer";
 import { AppProduct } from "../api/serverProducts";
 
+export interface InboxCategoryCounts {
+  incidents: number;
+  alerts: number;
+  security: number;
+}
+
+const BADGE_POLL_INTERVAL_MS: number = 30_000;
+
+function readOpenSecurityCountFromCache(
+  queryClient: QueryClient,
+  projectId: string,
+): number {
+  const matches: Array<Query> = queryClient.getQueryCache().findAll({
+    queryKey: ["security-cases-open-count", projectId],
+  });
+  for (const query of matches) {
+    const data: unknown = query.state.data;
+    if (typeof data === "number" && Number.isFinite(data) && data > 0) {
+      return data;
+    }
+  }
+  return 0;
+}
+
 /**
- * Live unresolved incident + alert count for the Inbox tab bar badge.
+ * Live unresolved counts per Inbox category (incidents, alerts, and open
+ * security cases when Security Events is active).
  *
  * Uses `QueryObserver` against the same `["incidents", "unresolved-count", projectId]`
  * and `["alerts", "unresolved-count", projectId]` keys as Home's `useAllProjectCounts`
  * so requests are deduplicated and updates reflect immediately after an acknowledge,
- * resolve, or new incident declaration.
+ * resolve, or new incident declaration. Security case counts are read passively from
+ * React Query's cache so non-security users never trigger unauthorized requests.
  *
- * Returns `0` safely when rendered outside a `QueryClientProvider` or `ProjectProvider`
- * (for example, in isolated navigator unit tests).
+ * Returns zeroes safely when rendered outside a `QueryClientProvider` or `ProjectProvider`.
  */
-export function useInboxBadgeCount(): number {
+export function useInboxCategoryCounts(): InboxCategoryCounts {
   const queryClient: QueryClient | undefined = useContext(QueryClientContext);
   const projectId: string | null = useSelectedProjectId();
   const productsOff: ProductsOffOnServer = useProductsOffOnServer();
   const includeIncidents: boolean = !productsOff.isOff(AppProduct.Incidents);
   const includeAlerts: boolean = !productsOff.isOff(AppProduct.Alerts);
+  const includeSecurity: boolean = !productsOff.isOff(
+    AppProduct.SecurityEvents,
+  );
 
   const [incidentCount, setIncidentCount] = useState<number>(0);
   const [alertCount, setAlertCount] = useState<number>(0);
+  const [securityCount, setSecurityCount] = useState<number>(0);
 
   useEffect((): (() => void) | void => {
     if (!queryClient || !projectId || !includeIncidents) {
@@ -53,7 +83,8 @@ export function useInboxBadgeCount(): number {
           unresolvedOnly: true,
         });
       },
-      staleTime: 30_000,
+      staleTime: BADGE_POLL_INTERVAL_MS,
+      refetchInterval: BADGE_POLL_INTERVAL_MS,
     });
 
     setIncidentCount(observer.getCurrentResult().data?.count ?? 0);
@@ -66,6 +97,7 @@ export function useInboxBadgeCount(): number {
 
     return (): void => {
       unsubscribe();
+      observer.destroy();
     };
   }, [queryClient, projectId, includeIncidents]);
 
@@ -87,7 +119,8 @@ export function useInboxBadgeCount(): number {
           unresolvedOnly: true,
         });
       },
-      staleTime: 30_000,
+      staleTime: BADGE_POLL_INTERVAL_MS,
+      refetchInterval: BADGE_POLL_INTERVAL_MS,
     });
 
     setAlertCount(observer.getCurrentResult().data?.count ?? 0);
@@ -100,10 +133,47 @@ export function useInboxBadgeCount(): number {
 
     return (): void => {
       unsubscribe();
+      observer.destroy();
     };
   }, [queryClient, projectId, includeAlerts]);
 
-  return incidentCount + alertCount;
+  useEffect((): (() => void) | void => {
+    if (!queryClient || !projectId || !includeSecurity) {
+      setSecurityCount(0);
+      return;
+    }
+
+    const syncFromCache: () => void = (): void => {
+      setSecurityCount(readOpenSecurityCountFromCache(queryClient, projectId));
+    };
+
+    syncFromCache();
+
+    const unsubscribe: () => void = queryClient
+      .getQueryCache()
+      .subscribe((): void => {
+        syncFromCache();
+      });
+
+    return (): void => {
+      unsubscribe();
+    };
+  }, [queryClient, projectId, includeSecurity]);
+
+  return {
+    incidents: incidentCount,
+    alerts: alertCount,
+    security: securityCount,
+  };
+}
+
+/**
+ * Live unresolved incident + alert + open security case count for the Inbox
+ * tab bar badge.
+ */
+export function useInboxBadgeCount(): number {
+  const counts: InboxCategoryCounts = useInboxCategoryCounts();
+  return counts.incidents + counts.alerts + counts.security;
 }
 
 export function formatInboxBadge(count: number): string | number | undefined {
