@@ -42926,6 +42926,7 @@
   "SNMP OID Rate (per second)": "SNMP OID のレート（1 秒あたり）",
   "SNMP OID Value": "SNMP OID の値",
   "SNMP Port": "SNMP ポート",
+  "SNMP Response Time": "SNMP レスポンスタイム",
   "SNMP Response Time (in ms)": "SNMP レスポンスタイム（ms）",
   "SNMP Scan": "SNMP スキャン",
   "SNMP Table": "SNMP Table",

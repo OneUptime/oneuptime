@@ -42926,6 +42926,7 @@
   "SNMP OID Rate (per second)": "معدل SNMP OID (في الثانية)",
   "SNMP OID Value": "قيمة SNMP OID",
   "SNMP Port": "منفذ SNMP",
+  "SNMP Response Time": "زمن استجابة SNMP",
   "SNMP Response Time (in ms)": "زمن استجابة SNMP (بالمللي ثانية)",
   "SNMP Scan": "فحص SNMP",
   "SNMP Table": "جدول SNMP",

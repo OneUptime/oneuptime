@@ -79,6 +79,7 @@ import DnssecMonitorCriteria from "./Criteria/DnssecMonitorCriteria";
 import NtpMonitorCriteria from "./Criteria/NtpMonitorCriteria";
 import NtpMonitorResponse from "../../../Types/Monitor/NtpMonitor/NtpMonitorResponse";
 import NtpMonitorUtil from "../../../Types/Monitor/NtpMonitor/NtpMonitorUtil";
+import PingMonitorResponse from "../../../Types/Monitor/PingMonitor/PingMonitorResponse";
 import SqlMonitorCriteria from "./Criteria/SqlMonitorCriteria";
 import DatabaseMonitorCriteria from "./Criteria/DatabaseMonitorCriteria";
 import ExternalStatusPageMonitorCriteria from "./Criteria/ExternalStatusPageMonitorCriteria";
@@ -3603,7 +3604,30 @@ ${incomingRequestGrouping.rootCauseNote}
       );
 
     if (responseTime) {
-      responseDetails.push(mdText`- Response Time: ${responseTime}`);
+      /*
+       * A Network Device poll carries both ICMP ping RTT (on pingResponse)
+       * and the SNMP walk duration (on responseTimeInMs / snmpResponse).
+       * Labeling the walk duration "SNMP Response Time" keeps an ICMP-only
+       * incident from looking like a multi-second ping (#11880).
+       */
+      const responseTimeLabel: string =
+        input.monitor.monitorType === MonitorType.NetworkDevice &&
+        probeResponse?.snmpResponse
+          ? "SNMP Response Time"
+          : "Response Time";
+      responseDetails.push(mdText`- ${responseTimeLabel}: ${responseTime}`);
+    }
+
+    if (
+      input.monitor.monitorType === MonitorType.NetworkDevice &&
+      probeResponse?.pingResponse
+    ) {
+      responseDetails.push(
+        ...MonitorCriteriaEvaluator.getNetworkDevicePingResponseDetails(
+          probeResponse.pingResponse,
+          probeResponse.failureCause,
+        ),
+      );
     }
 
     if (probeResponse?.isTimeout !== undefined) {
@@ -9183,6 +9207,56 @@ ${incomingRequestGrouping.rootCauseNote}
 
     if (ntpResponse.serverAddress) {
       lines.push(mdText`- Server Address: ${ntpResponse.serverAddress}`);
+    }
+
+    return lines;
+  }
+
+  /*
+   * The ICMP ping lines a Network Device poll adds to a root cause's response
+   * snapshot (#11880): reachability, average RTT, packet loss, and a ping-only
+   * failure cause when it differs from the poll's top-level cause.
+   */
+  public static getNetworkDevicePingResponseDetails(
+    pingResponse: PingMonitorResponse,
+    topLevelFailureCause?: string,
+  ): Array<MarkdownText> {
+    const isIcmpReachable: boolean =
+      typeof pingResponse.isReachable === "boolean"
+        ? pingResponse.isReachable
+        : typeof pingResponse.packetLossPercent === "number" &&
+          pingResponse.packetLossPercent < 100;
+
+    const lines: Array<MarkdownText> = [
+      mdText`- ICMP Reachability: ${isIcmpReachable ? "Reachable" : "Unreachable"}`,
+    ];
+
+    const avgRtt: string | null = MonitorCriteriaEvaluator.formatMilliseconds(
+      pingResponse.avgRoundTripTimeInMs,
+    );
+
+    if (avgRtt) {
+      lines.push(mdText`- ICMP Response Time: ${avgRtt}`);
+    }
+
+    if (
+      typeof pingResponse.packetLossPercent === "number" &&
+      Number.isFinite(pingResponse.packetLossPercent)
+    ) {
+      const formattedLoss: string = Number.isInteger(
+        pingResponse.packetLossPercent,
+      )
+        ? String(pingResponse.packetLossPercent)
+        : Number(pingResponse.packetLossPercent.toFixed(2)).toString();
+
+      lines.push(mdText`- Packet Loss: ${formattedLoss}%`);
+    }
+
+    const pingFailureCause: string = (pingResponse.failureCause || "").trim();
+    const topFailureCause: string = (topLevelFailureCause || "").trim();
+
+    if (pingFailureCause && pingFailureCause !== topFailureCause) {
+      lines.push(mdText`- Ping Error: ${pingFailureCause}`);
     }
 
     return lines;
