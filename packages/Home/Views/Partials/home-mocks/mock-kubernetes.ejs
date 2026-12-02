@@ -1,0 +1,320 @@
+<%#
+  A Kubernetes cluster's overview page in the Dashboard: prod-us-east-1 with
+  Needs attention surfacing a CrashLoopBackOff pod and a node under
+  MemoryPressure, five golden metric tiles, pod health with cluster resource
+  usage, and top resource consumers. Drawn after the real Kubernetes overview.
+-%>
+<%
+  const specChips = [
+    '12 nodes',
+    '147 pods',
+    '6 namespaces',
+    '23 deployments',
+    '218 containers',
+  ];
+
+  const attentionItems = [
+    {
+      severity: 'critical',
+      kind: 'Pod',
+      name: 'checkout-worker-7c9d4f',
+      scope: 'production',
+      reason: 'CrashLoopBackOff · OOMKilled (exit 137) · 6 restarts',
+      badge: 'Critical',
+      iconTone: 'text-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      severity: 'warning',
+      kind: 'Node',
+      name: 'ip-10-0-42-18',
+      scope: '',
+      reason: 'MemoryPressure · 89% allocatable memory used',
+      badge: 'Needs a look',
+      iconTone: 'text-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+  ];
+
+  const goldenTiles = [
+    {
+      title: 'Availability',
+      value: '99.94%',
+      sublabel: 'cluster uptime',
+      percent: 99.9,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-emerald-50 text-emerald-600 ring-emerald-200',
+      icon: 'M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
+    },
+    {
+      title: 'CPU',
+      value: '62%',
+      sublabel: 'across 12 nodes',
+      percent: 62,
+      bar: 'bg-blue-500',
+      iconBg: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z',
+    },
+    {
+      title: 'Memory',
+      value: '76%',
+      sublabel: '146 of 192 GiB',
+      percent: 76,
+      bar: 'bg-violet-500',
+      iconBg: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375m16.5 0v3.75m-16.5-3.75v3.75m16.5 0v3.75C20.25 16.153 16.556 18 12 18s-8.25-1.847-8.25-4.125v-3.75',
+    },
+    {
+      title: 'Filesystem',
+      value: '58%',
+      sublabel: 'avg across mounts',
+      percent: 58,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-emerald-50 text-emerald-600 ring-emerald-200',
+      icon: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3m-19.5 0a4.5 4.5 0 01.9-2.7L5.737 5.1a3.375 3.375 0 012.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 01.9 2.7m0 0a3 3 0 01-3 3',
+    },
+    {
+      title: 'Network',
+      value: '184 MB/s',
+      sublabel: '112 in · 72 out',
+      percent: null,
+      bar: '',
+      iconBg: 'bg-sky-50 text-sky-600 ring-sky-200',
+      icon: 'M7.5 21L3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5',
+    },
+  ];
+
+  const topPods = [
+    { name: 'checkout-api-6b8f', ns: 'production', cpu: '74%', cpuPct: 74, cpuBar: 'bg-blue-500', mem: '68%', memPct: 68, memBar: 'bg-violet-500', dot: 'bg-emerald-500' },
+    { name: 'orders-indexer-2a1c', ns: 'production', cpu: '61%', cpuPct: 61, cpuBar: 'bg-blue-500', mem: '79%', memPct: 79, memBar: 'bg-amber-500', dot: 'bg-emerald-500' },
+    { name: 'checkout-worker-7c9d', ns: 'production', cpu: '48%', cpuPct: 48, cpuBar: 'bg-blue-500', mem: '96%', memPct: 96, memBar: 'bg-red-500', dot: 'bg-red-500' },
+    { name: 'otel-collector-9e4b', ns: 'monitoring', cpu: '29%', cpuPct: 29, cpuBar: 'bg-blue-500', mem: '42%', memPct: 42, memBar: 'bg-violet-500', dot: 'bg-emerald-500' },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime Kubernetes cluster overview for prod-us-east-1 (eks-us-east-1-prod): Connected and Degraded, 12 nodes, 147 pods (143 running, 1 CrashLoopBackOff, 3 pending), 6 namespaces, 23 deployments, 218 containers. Needs attention shows pod checkout-worker-7c9d4f in CrashLoopBackOff with OOMKilled exit 137 and 6 restarts, and node ip-10-0-42-18 under MemoryPressure at 89% allocatable memory. Golden metrics show 99.94% availability, 62% CPU, 76% memory, 58% filesystem and 184 MB/s network, alongside Pod Health, cluster resource usage over time, and top pods by CPU and memory.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>Kubernetes</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">prod-us-east-1</span>
+      </div>
+
+      <!-- Resource Hero -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="bg-gradient-to-br from-violet-50 via-white to-white px-4 py-3.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-violet-50 text-violet-600 ring-1 ring-inset ring-violet-200">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9" /></svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[15px] font-semibold text-gray-950">prod-us-east-1</span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+                  </span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded
+                    <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+                  </span>
+                </div>
+                <p class="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-gray-500">
+                  <span class="font-mono text-gray-600">eks-us-east-1-prod</span>
+                  <span class="text-gray-300">·</span>
+                  <span>Last seen 8 seconds ago</span>
+                </p>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+                Auto-refresh: 30s
+              </span>
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+                Past 1 hour
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <% specChips.forEach(function (chip) { -%>
+            <span class="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-medium text-gray-700 ring-1 ring-inset ring-gray-200"><%= chip %></span>
+            <% }); -%>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>143 Running</span>
+            <span class="inline-flex items-center gap-0.5 rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">1 CrashLoopBackOff <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg></span>
+            <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">3 Pending <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="text-[10.5px] text-gray-500">What is broken or needs a look, the most urgent first.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">1 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100 border-t border-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center justify-between gap-3 px-4 py-2">
+            <div class="flex min-w-0 items-center gap-2">
+              <svg class="h-3.5 w-3.5 flex-none <%= item.iconTone %>" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+              <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600"><%= item.kind %></span>
+              <span class="truncate font-mono text-[11px] font-semibold text-gray-900"><%= item.name %></span>
+              <% if (item.scope) { -%>
+              <span class="flex-none text-[10.5px] text-gray-400">(<%= item.scope %>)</span>
+              <% } -%>
+              <span class="truncate text-[11px] text-gray-600">— <%= item.reason %></span>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= item.badgeTone %>"><%= item.badge %></span>
+              <svg class="h-3 w-3 text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 5 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-5 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-1">
+            <span class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.title %></span>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconBg %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-2 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.sublabel %></p>
+          <% if (tile.percent !== null) { -%>
+          <div class="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>" style="width: <%= tile.percent %>%;"></div>
+          </div>
+          <% } else { -%>
+          <div class="mt-2.5 flex items-center gap-1.5 text-[9.5px] text-gray-400">
+            <span class="inline-block h-1.5 w-1.5 rounded-full bg-sky-500"></span>Live throughput
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-column row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Pod Health + Cluster resource usage -->
+        <div class="col-span-7 flex flex-col gap-3">
+          <!-- Pod Health -->
+          <div class="rounded-xl border border-gray-200 bg-white px-4 py-3">
+            <div class="flex items-center justify-between">
+              <p class="text-[12px] font-semibold text-gray-950">Pod Health</p>
+              <span class="text-[10.5px] tabular-nums text-gray-500">147 pods across 6 namespaces</span>
+            </div>
+            <div class="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-gray-100">
+              <span class="h-full bg-emerald-500" style="width: 97.3%;"></span>
+              <span class="h-full bg-rose-500" style="width: 0.7%;"></span>
+              <span class="h-full bg-amber-400" style="width: 2.0%;"></span>
+            </div>
+            <div class="mt-2 flex flex-wrap items-center gap-4 text-[10.5px] text-gray-600">
+              <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-emerald-500"></span>Running <span class="font-semibold tabular-nums text-gray-900">(143)</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-rose-500"></span>Can't run <span class="font-semibold tabular-nums text-gray-900">(1)</span></span>
+              <span class="inline-flex items-center gap-1.5"><span class="h-2 w-2 rounded-full bg-amber-400"></span>Pending <span class="font-semibold tabular-nums text-gray-900">(3)</span></span>
+            </div>
+          </div>
+
+          <!-- Cluster resource usage -->
+          <div class="rounded-xl border border-gray-200 bg-white px-4 py-3">
+            <div class="flex items-center justify-between">
+              <div>
+                <p class="text-[12px] font-semibold text-gray-950">Cluster resource usage</p>
+                <p class="text-[10px] text-gray-400">CPU and Memory utilization · Past 1 hour</p>
+              </div>
+              <div class="flex items-center gap-3 text-[10px] text-gray-600">
+                <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-blue-500"></span>CPU <span class="font-semibold tabular-nums text-gray-900">62%</span></span>
+                <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-full bg-violet-500"></span>Memory <span class="font-semibold tabular-nums text-gray-900">76%</span></span>
+              </div>
+            </div>
+            <svg class="mt-2 h-[82px] w-full" viewBox="0 0 420 90" preserveAspectRatio="none">
+              <defs>
+                <linearGradient id="k8sMockCpuGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.18" />
+                  <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+                </linearGradient>
+                <linearGradient id="k8sMockMemGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.14" />
+                  <stop offset="100%" stop-color="#8b5cf6" stop-opacity="0" />
+                </linearGradient>
+              </defs>
+              <line x1="0" y1="22" x2="420" y2="22" stroke="#f3f4f6" stroke-width="1" />
+              <line x1="0" y1="45" x2="420" y2="45" stroke="#f3f4f6" stroke-width="1" />
+              <line x1="0" y1="68" x2="420" y2="68" stroke="#f3f4f6" stroke-width="1" />
+              <path d="M0,31 L35,30 L70,29 L105,28 L140,27 L175,26 L210,27 L245,25 L280,24 L315,25 L350,23 L385,22 L420,21 L420,90 L0,90 Z" fill="url(#k8sMockMemGrad)" />
+              <polyline fill="none" stroke="#8b5cf6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,31 35,30 70,29 105,28 140,27 175,26 210,27 245,25 280,24 315,25 350,23 385,22 420,21" />
+              <path d="M0,52 L35,48 L70,50 L105,44 L140,46 L175,40 L210,43 L245,38 L280,41 L315,36 L350,39 L385,35 L420,34 L420,90 L0,90 Z" fill="url(#k8sMockCpuGrad)" />
+              <polyline fill="none" stroke="#3b82f6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,52 35,48 70,50 105,44 140,46 175,40 210,43 245,38 280,41 315,36 350,39 385,35 420,34" />
+            </svg>
+            <div class="mt-1 flex justify-between font-mono text-[9.5px] text-gray-400">
+              <span>60m ago</span>
+              <span>30m ago</span>
+              <span>Now</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right: Top Resource Consumers -->
+        <div class="col-span-5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="border-b border-gray-100 px-4 py-3">
+            <p class="text-[12px] font-semibold text-gray-950">Top Resource Consumers</p>
+            <p class="text-[10px] text-gray-400">Top pods by CPU &amp; memory</p>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% topPods.forEach(function (pod) { -%>
+            <div class="px-4 py-2.5">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex min-w-0 items-center gap-1.5">
+                  <span class="h-1.5 w-1.5 flex-none rounded-full <%= pod.dot %>"></span>
+                  <span class="truncate font-mono text-[11px] font-medium text-gray-900"><%= pod.name %></span>
+                </div>
+                <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600"><%= pod.ns %></span>
+              </div>
+              <div class="mt-1.5 grid grid-cols-2 gap-2.5">
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[9.5px] text-gray-400">CPU</span>
+                  <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                    <div class="h-full rounded-full <%= pod.cpuBar %>" style="width: <%= pod.cpuPct %>%;"></div>
+                  </div>
+                  <span class="w-6 text-right font-mono text-[9.5px] tabular-nums text-gray-600"><%= pod.cpu %></span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <span class="text-[9.5px] text-gray-400">MEM</span>
+                  <div class="h-1.5 flex-1 overflow-hidden rounded-full bg-gray-100">
+                    <div class="h-full rounded-full <%= pod.memBar %>" style="width: <%= pod.memPct %>%;"></div>
+                  </div>
+                  <span class="w-6 text-right font-mono text-[9.5px] tabular-nums text-gray-600"><%= pod.mem %></span>
+                </div>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

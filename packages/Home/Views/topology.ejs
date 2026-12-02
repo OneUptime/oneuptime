@@ -55,104 +55,12 @@
             </div>
           </div>
 
-          <!-- Hero visual - Service map mockup -->
+          <!-- The product, on a stage -->
           <div class="mt-16 sm:mt-20">
-            <div class="relative mx-auto max-w-5xl">
-              <div class="rounded-xl bg-gray-900/5 p-1.5 ring-1 ring-gray-900/10">
-                <!-- Topology Mockup -->
-                <div class="rounded-lg bg-white shadow-lg overflow-hidden">
-                  <!-- Header bar -->
-                  <div class="bg-gray-50 px-6 py-3 flex items-center justify-between border-b border-gray-200">
-                    <div class="flex items-center gap-3">
-                      <div class="flex gap-1.5">
-                        <div class="w-3 h-3 rounded-full bg-red-400"></div>
-                        <div class="w-3 h-3 rounded-full bg-yellow-400"></div>
-                        <div class="w-3 h-3 rounded-full bg-green-400"></div>
-                      </div>
-                      <div class="flex items-center gap-2">
-                        <%- include('./Partials/icons/topology', {iconClass: 'h-4 w-4'}) %>
-                        <span class="text-sm text-gray-700 font-semibold">Topology</span>
-                      </div>
-                    </div>
-                    <div class="flex items-center gap-3">
-                      <div class="flex items-center gap-1.5 px-2.5 py-1 bg-white rounded-md border border-gray-200 text-xs text-gray-500">
-                        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
-                          <path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                        Past 1 day
-                      </div>
-                      <span class="max-sm:hidden sm:flex items-center gap-1.5 px-2.5 py-1 bg-teal-50 rounded-md text-xs font-medium text-teal-700 border border-teal-200">
-                        <span class="w-1.5 h-1.5 rounded-full bg-teal-500"></span>
-                        auto-discovered
-                      </span>
-                    </div>
-                  </div>
-
-                  <!-- Tabs -->
-                  <div class="px-6 pt-4">
-                    <div class="flex items-center gap-2 text-xs">
-                      <span class="px-3 py-1.5 rounded-md bg-teal-50 text-teal-700 font-semibold border border-teal-200">Service Map</span>
-                      <span class="px-3 py-1.5 rounded-md text-gray-400 border border-transparent hover:text-gray-600">Infrastructure</span>
-                      <span class="px-3 py-1.5 rounded-md text-gray-400 border border-transparent hover:text-gray-600">Network</span>
-                    </div>
-                  </div>
-
-                  <!-- Map canvas -->
-                  <div class="p-5">
-                    <div class="bg-white rounded-lg border border-gray-200 shadow-sm p-4 bg-[radial-gradient(#eef2f5_1px,transparent_1px)] bg-[size:18px_18px]">
-                      <svg viewBox="0 0 760 320" class="w-full">
-                        <!-- Edges -->
-                        <line x1="380" y1="66" x2="180" y2="150" stroke="#99f6e4" stroke-width="3"/>
-                        <line x1="380" y1="66" x2="580" y2="150" stroke="#99f6e4" stroke-width="3"/>
-                        <line x1="180" y1="178" x2="180" y2="252" stroke="#99f6e4" stroke-width="2"/>
-                        <line x1="580" y1="178" x2="580" y2="252" stroke="#fca5a5" stroke-width="3"/>
-                        <line x1="380" y1="66" x2="380" y2="252" stroke="#99f6e4" stroke-width="2"/>
-                        <!-- Edge labels -->
-                        <text x="230" y="112" fill="#6b7280" font-size="11" font-family="monospace">1.4k/min &middot; 32ms</text>
-                        <text x="452" y="112" fill="#dc2626" font-size="11" font-family="monospace">860/min &middot; 5.1% err</text>
-                        <text x="592" y="220" fill="#dc2626" font-size="11" font-family="monospace">4.9% err</text>
-
-                        <!-- api-gateway (top) -->
-                        <rect x="312" y="42" width="136" height="34" rx="17" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
-                        <circle cx="332" cy="59" r="4" fill="#10b981"/>
-                        <text x="344" y="63" fill="#374151" font-size="12" font-family="monospace">api-gateway</text>
-
-                        <!-- catalog-service (left) -->
-                        <rect x="112" y="150" width="136" height="34" rx="17" fill="#f0fdfa" stroke="#5eead4" stroke-width="1.5"/>
-                        <circle cx="132" cy="167" r="4" fill="#10b981"/>
-                        <text x="144" y="171" fill="#374151" font-size="12" font-family="monospace">catalog-svc</text>
-
-                        <!-- payments-service (right, incident) -->
-                        <rect x="512" y="150" width="136" height="34" rx="17" fill="#fef2f2" stroke="#fca5a5" stroke-width="1.5"/>
-                        <circle cx="532" cy="167" r="4" fill="#ef4444"/>
-                        <text x="544" y="171" fill="#374151" font-size="12" font-family="monospace">payments-svc</text>
-                        <circle cx="646" cy="150" r="10" fill="#ef4444"/>
-                        <text x="646" y="154" fill="#ffffff" font-size="11" text-anchor="middle" font-weight="bold">1</text>
-
-                        <!-- postgres (bottom-left) -->
-                        <rect x="112" y="252" width="136" height="34" rx="17" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-                        <circle cx="132" cy="269" r="4" fill="#10b981"/>
-                        <text x="144" y="273" fill="#374151" font-size="12" font-family="monospace">postgres</text>
-
-                        <!-- redis (bottom-center) -->
-                        <rect x="312" y="252" width="136" height="34" rx="17" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-                        <circle cx="332" cy="269" r="4" fill="#10b981"/>
-                        <text x="344" y="273" fill="#374151" font-size="12" font-family="monospace">redis-cache</text>
-
-                        <!-- stripe-gateway (bottom-right) -->
-                        <rect x="512" y="252" width="136" height="34" rx="17" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
-                        <circle cx="532" cy="269" r="4" fill="#f59e0b"/>
-                        <text x="544" y="273" fill="#374151" font-size="12" font-family="monospace">stripe-api</text>
-                      </svg>
-                      <div class="mt-2 flex items-center justify-center gap-5 text-[11px] text-gray-400">
-                        <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-emerald-500"></span>Healthy</span>
-                        <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-amber-500"></span>Degraded</span>
-                        <span class="flex items-center gap-1.5"><span class="w-2 h-2 rounded-full bg-red-500"></span>Active incident</span>
-                        <span class="max-sm:hidden sm:flex items-center gap-1.5"><span class="inline-block w-4 h-0.5 bg-teal-300"></span>edge width = traffic</span>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+            <div class="relative mx-auto max-w-5xl rounded-[1.75rem] bg-gradient-to-b from-slate-100 via-slate-50 to-emerald-50/70 p-2 ring-1 ring-inset ring-gray-200/70 sm:p-6 lg:p-10">
+              <%# Drawn at its desktop width, and scaled down on smaller screens the way a screenshot would be. -%>
+              <div class="mx-auto w-[45rem] [zoom:0.4] sm:[zoom:0.75] md:[zoom:0.9] lg:w-auto lg:[zoom:1]">
+                <%- include('./Partials/home-mocks/mock-topology') -%>
               </div>
             </div>
           </div>

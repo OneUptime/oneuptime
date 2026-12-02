@@ -1,0 +1,221 @@
+<%#
+  The Cloud Overview page in the Dashboard: 4-tile CloudStatStrip (Accounts,
+  Resources, Needs attention, Spend this month), Needs attention list for
+  degraded/unhealthy resources, and FinOps Spend + Ways to spend less cards.
+-%>
+<%
+  const statTiles = [
+    {
+      title: 'Accounts',
+      value: '6',
+      valueTone: 'text-gray-950',
+      sub: 'All reading',
+      iconTile: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M2.25 15a4.5 4.5 0 004.5 4.5H18a3.75 3.75 0 001.332-7.257 3 3 0 00-3.758-3.848 5.25 5.25 0 00-10.233 2.33A4.502 4.502 0 002.25 15z',
+    },
+    {
+      title: 'Resources',
+      value: '1,284',
+      valueTone: 'text-gray-950',
+      sub: 'AWS · Azure · Google Cloud',
+      iconTile: 'bg-sky-50 text-sky-600 ring-sky-200',
+      icon: 'M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9',
+    },
+    {
+      title: 'Needs attention',
+      value: '3',
+      valueTone: 'text-red-700',
+      sub: '1 unhealthy · 2 degraded',
+      iconTile: 'bg-rose-50 text-rose-600 ring-rose-200',
+      icon: 'M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z',
+    },
+    {
+      title: 'Spend this month',
+      value: '$42,810',
+      valueTone: 'text-gray-950',
+      sub: '↑ 6% vs last month',
+      iconTile: 'bg-emerald-50 text-emerald-600 ring-emerald-200',
+      icon: 'M12 6v12m-3-2.818l.879.659c1.171.879 3.07.879 4.242 0 1.172-.879 1.172-2.303 0-3.182C13.536 12.219 12.768 12 12 12c-.725 0-1.45-.22-2.003-.659-1.106-.879-1.106-2.303 0-3.182s2.9-.879 4.006 0l.415.33M21 12a9 9 0 11-18 0 9 9 0 0118 0z',
+    },
+  ];
+
+  const attentionResources = [
+    {
+      kind: 'RDS Instance',
+      kindTone: 'bg-red-50 text-red-700 ring-red-200',
+      name: 'orders-pg-primary',
+      context: 'aws-prod-east · us-east-1',
+      detail: 'CPU 94% · Connections at 96/100',
+      bar: 'bg-red-500',
+      pill: 'Unhealthy',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+    },
+    {
+      kind: 'ALB',
+      kindTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      name: 'checkout-public-alb',
+      context: 'aws-prod-east · us-east-1',
+      detail: 'HTTP 5xx rate 3.4%',
+      bar: 'bg-amber-500',
+      pill: 'Degraded',
+      pillTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+    {
+      kind: 'NAT Gateway',
+      kindTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      name: 'nat-eu-west-01',
+      context: 'aws-prod-eu',
+      detail: 'Port allocation errors detected',
+      bar: 'bg-amber-500',
+      pill: 'Degraded',
+      pillTone: 'bg-amber-50 text-amber-800 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+  ];
+
+  const topServices = [
+    { name: 'Amazon EC2', spend: '$18,420', width: 'w-full', bar: 'bg-indigo-500' },
+    { name: 'Amazon RDS', spend: '$10,180', width: 'w-[55%]', bar: 'bg-sky-500' },
+    { name: 'Azure AKS', spend: '$6,940', width: 'w-[38%]', bar: 'bg-blue-500' },
+    { name: 'Cloud Storage', spend: '$4,210', width: 'w-[23%]', bar: 'bg-teal-500' },
+  ];
+
+  const savingsRecs = [
+    { title: 'Rightsize 4 over-provisioned EC2 instances', account: 'aws-prod-east', saving: '+$2,140/mo' },
+    { title: 'Delete 6 unattached gp3 EBS volumes', account: 'aws-staging', saving: '+$980/mo' },
+    { title: 'Purchase 1-yr Compute Savings Plan', account: 'aws-prod-east', saving: '+$1,740/mo' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Cloud Overview dashboard for Acme Commerce: 6 accounts all reading, 1,284 resources across AWS, Azure and Google Cloud, 3 resources needing attention (1 unhealthy, 2 degraded), and $42,810 spend this month (up 6% vs last month). Needs attention highlights RDS instance orders-pg-primary at 94% CPU and 96 of 100 connections, ALB checkout-public-alb at 3.4% HTTP 5xx rate, and NAT Gateway nat-eu-west-01 with port allocation errors. Below are amortized spend figures ($42,810 so far, $58,400 projected, $55,120 last month) with top services led by Amazon EC2, beside Ways to spend less showing up to $4,860 a month in savings across 11 recommendations.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Cloud <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">Overview</span></div>
+
+      <div class="mt-1.5 flex items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <p class="text-[17px] font-semibold text-gray-950">Cloud</p>
+          <div class="inline-flex items-center rounded-lg border border-gray-200 bg-gray-100/80 p-0.5 text-[11px]">
+            <span class="rounded-md bg-white px-2 py-0.5 font-medium text-gray-900 shadow-sm">Overview</span>
+            <span class="px-2 py-0.5 text-gray-500">All Resources</span>
+            <span class="px-2 py-0.5 text-gray-500">Accounts</span>
+            <span class="px-2 py-0.5 text-gray-500">Spend</span>
+          </div>
+        </div>
+        <span class="inline-flex flex-none items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-[11px] font-semibold text-white shadow-sm">+ Connect account</span>
+      </div>
+
+      <!-- 4-Tile CloudStatStrip -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% statTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3 shadow-sm">
+          <div class="flex items-center justify-between gap-2">
+            <p class="truncate text-[11px] font-medium text-gray-600"><%= tile.title %></p>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconTile %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-1.5 text-[21px] font-semibold leading-tight tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10.5px] text-gray-500"><%= tile.sub %></p>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div class="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="mt-0.5 text-[11px] text-gray-500">Resources whose key metrics show something wrong, the most urgent first.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">2 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% attentionResources.forEach(function (res) { -%>
+          <div class="flex items-center gap-3 px-4 py-2">
+            <span class="h-7 w-1 flex-none rounded-full <%= res.bar %>"></span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset <%= res.kindTone %>"><%= res.kind %></span>
+                <span class="truncate font-mono text-[12px] font-semibold text-gray-950"><%= res.name %></span>
+                <span class="truncate text-[10.5px] text-gray-400">(<%= res.context %>)</span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-gray-600"><%= res.detail %></p>
+            </div>
+            <span class="inline-flex flex-none items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= res.pillTone %>"><span class="h-1.5 w-1.5 rounded-full <%= res.dot %>"></span><%= res.pill %></span>
+            <svg class="h-3.5 w-3.5 flex-none text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Bottom 2-col FinOps Row -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <!-- Left: Spend -->
+        <div class="col-span-6 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+          <div class="flex items-center justify-between gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Spend</p>
+            <span class="rounded-full bg-gray-100 px-2 py-0.5 text-[10px] font-medium text-gray-600 ring-1 ring-inset ring-gray-200">Amortized</span>
+          </div>
+          <div class="mt-2.5 grid grid-cols-3 gap-2">
+            <div class="rounded-lg bg-gray-50 px-2.5 py-2 ring-1 ring-inset ring-gray-100">
+              <p class="truncate text-[9.5px] text-gray-500">So far this month</p>
+              <p class="mt-0.5 text-[14px] font-semibold tabular-nums text-gray-950">$42,810</p>
+            </div>
+            <div class="rounded-lg bg-gray-50 px-2.5 py-2 ring-1 ring-inset ring-gray-100">
+              <p class="truncate text-[9.5px] text-gray-500">Projected month</p>
+              <p class="mt-0.5 text-[14px] font-semibold tabular-nums text-gray-950">$58,400</p>
+            </div>
+            <div class="rounded-lg bg-gray-50 px-2.5 py-2 ring-1 ring-inset ring-gray-100">
+              <p class="truncate text-[9.5px] text-gray-500">Last month</p>
+              <p class="mt-0.5 text-[14px] font-semibold tabular-nums text-gray-700">$55,120</p>
+            </div>
+          </div>
+          <p class="mt-3 text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">Top services this month</p>
+          <div class="mt-2 space-y-2">
+            <% topServices.forEach(function (svc) { -%>
+            <div>
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="font-medium text-gray-800"><%= svc.name %></span>
+                <span class="font-mono font-semibold tabular-nums text-gray-900"><%= svc.spend %></span>
+              </div>
+              <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                <div class="h-full rounded-full <%= svc.width %> <%= svc.bar %>"></div>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Right: Ways to spend less -->
+        <div class="col-span-6 flex flex-col rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+          <div class="flex items-start justify-between gap-2">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Ways to spend less</p>
+              <p class="mt-0.5 text-[10.5px] text-gray-500">11 recommendations · largest saving first</p>
+            </div>
+            <span class="flex-none rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">Up to $4,860 a month</span>
+          </div>
+          <div class="mt-3 flex-1 divide-y divide-gray-100 rounded-lg border border-gray-100">
+            <% savingsRecs.forEach(function (rec) { -%>
+            <div class="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div class="min-w-0">
+                <p class="truncate text-[11.5px] font-medium text-gray-900"><%= rec.title %></p>
+                <p class="mt-0.5 font-mono text-[10px] text-gray-500"><%= rec.account %></p>
+              </div>
+              <span class="flex-none rounded-md bg-emerald-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200"><%= rec.saving %></span>
+            </div>
+            <% }); -%>
+          </div>
+          <p class="mt-2.5 text-[10px] text-gray-400">Read from AWS Cost Optimization Hub, Azure Advisor &amp; GCP Recommender.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
