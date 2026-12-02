@@ -83,8 +83,9 @@
         </div>
         <div class="docs-quicklaunch__panels">
             <div role="tabpanel" id="ql-panel-docker" aria-labelledby="ql-tab-docker" class="docs-quicklaunch__panel is-active" data-ql-panel="docker">
-                <pre><code>git clone https://github.com/OneUptime/oneuptime.git &amp;&amp; cd oneuptime
-cp config.example.env config.env &amp;&amp; docker compose up -d</code></pre>
+                <pre><code>git clone https://github.com/OneUptime/oneuptime.git
+cd oneuptime &amp;&amp; cp config.example.env config.env
+docker compose up -d</code></pre>
                 <button type="button" class="docs-quicklaunch__copy" data-copy-quicklaunch aria-label="<%= t('ui.copyCode') %>"><%- t('ui.copy') %></button>
             </div>
             <div role="tabpanel" id="ql-panel-helm" aria-labelledby="ql-tab-helm" class="docs-quicklaunch__panel" data-ql-panel="helm" hidden>
