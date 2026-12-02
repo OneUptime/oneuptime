@@ -796,9 +796,7 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
                 <button
                   type="button"
                   data-testid="products-settings-search-clear"
-                  aria-label={
-                    translator.translateText("Clear search") || "Clear search"
-                  }
+                  aria-label={translator.translateText("Clear search")}
                   onClick={() => {
                     setSearchQuery("");
                   }}
