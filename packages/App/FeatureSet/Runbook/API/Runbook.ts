@@ -1,5 +1,6 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
 import NotFoundException from "Common/Types/Exception/NotFoundException";
+import PayloadTooLargeException from "Common/Types/Exception/PayloadTooLargeException";
 import ObjectID from "Common/Types/ObjectID";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import PartialEntity from "Common/Types/Database/PartialEntity";
@@ -32,6 +33,13 @@ import Alert from "Common/Models/DatabaseModels/Alert";
 import RunbookExecution from "Common/Models/DatabaseModels/RunbookExecution";
 import RunbookExecutionStatus from "Common/Types/Runbook/RunbookExecutionStatus";
 import RunbookTriggerType from "Common/Types/Runbook/RunbookTriggerType";
+import {
+  RunbookInputsReadResult,
+  RunbookInputsRefusal,
+  hasRunbookInputs,
+  readRunbookInputs,
+} from "Common/Types/Runbook/RunbookInputs";
+import { RunbookWebhookMessages } from "Common/Types/Runbook/RunbookWebhook";
 import RunbookStepExecutionStatus from "Common/Types/Runbook/RunbookStepExecutionStatus";
 import { RunbookStep } from "Common/Types/Runbook/RunbookStep";
 import { RunbookStepExecutionState } from "Common/Types/Runbook/RunbookStepExecution";
@@ -177,6 +185,34 @@ export default class RunbookAPI {
       const incidentIdRaw: unknown = linkageBody["incidentId"];
       const alertIdRaw: unknown = linkageBody["alertId"];
       const smIdRaw: unknown = linkageBody["scheduledMaintenanceId"];
+      const inputsRaw: unknown = linkageBody["inputs"];
+
+      if (inputsRaw !== undefined && inputsRaw !== null) {
+        const readInputs: RunbookInputsReadResult =
+          readRunbookInputs(inputsRaw);
+
+        if (readInputs.isRefused) {
+          if (readInputs.refusal === RunbookInputsRefusal.TooLarge) {
+            throw new PayloadTooLargeException(
+              RunbookWebhookMessages.bodyTooLarge,
+            );
+          }
+
+          if (readInputs.refusal === RunbookInputsRefusal.TooDeep) {
+            throw new BadDataException(RunbookWebhookMessages.bodyTooDeep);
+          }
+
+          if (readInputs.refusal === RunbookInputsRefusal.NulCharacter) {
+            throw new BadDataException(RunbookWebhookMessages.nulCharacter);
+          }
+
+          throw new BadDataException(RunbookWebhookMessages.bodyNotAnObject);
+        }
+
+        if (hasRunbookInputs(readInputs.inputs)) {
+          execution.inputs = readInputs.inputs;
+        }
+      }
 
       /*
        * The linked event must live in the caller's project. Without this an

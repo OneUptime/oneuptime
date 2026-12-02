@@ -1,9 +1,25 @@
+import FormsCopy from "../FormsCopy";
 import PageMap from "../../../Utils/PageMap";
 import FormSubmission from "Common/Models/DatabaseModels/FormSubmission";
+import {
+  CustomFieldFile,
+  readCustomFieldFiles,
+} from "Common/Types/CustomField/CustomFieldFile";
+import OneUptimeDate from "Common/Types/Date";
+import {
+  FormSubmissionAnswer,
+  readFormSubmissionAnswers,
+} from "Common/Types/Form/FormSubmissionAnswer";
 import FormTargetType, {
   FORM_TARGET_TYPE_TEXT,
 } from "Common/Types/Form/FormTargetType";
 import ObjectID from "Common/Types/ObjectID";
+import { LABEL_WITH_COLON } from "Common/UI/Utils/LabelWithColon";
+import TableColumnsToCsv from "Common/UI/Utils/TableColumnsToCsv";
+import {
+  translatableTerm,
+  Translator,
+} from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * How a submission is shown in the submissions tables: who sent it, and a
@@ -183,3 +199,216 @@ export const getFormSubmissionCreatedLink: GetFormSubmissionCreatedLinkFunction 
       kindTitle: FORM_TARGET_TYPE_TEXT[FormTargetType.Incident].title,
     };
   };
+
+function getAnswerPlainText(answer: FormSubmissionAnswer): string {
+  const files: Array<CustomFieldFile> = readCustomFieldFiles(answer.value);
+  if (files.length > 0) {
+    return files
+      .map((file: CustomFieldFile): string => {
+        return file.name;
+      })
+      .filter(Boolean)
+      .join(", ");
+  }
+
+  return answer.displayValue || "";
+}
+
+function getCreatedRecordExportText(
+  submission: FormSubmission,
+  translator: Translator,
+): string {
+  if (isFormSubmissionIncidentHidden(submission)) {
+    return (
+      translator.translateText(FormsCopy.createdPrivate) ||
+      FormsCopy.createdPrivate
+    );
+  }
+
+  if (isFormSubmissionAlertHidden(submission)) {
+    return (
+      translator.translateText(FormsCopy.createdPrivateAlert) ||
+      FormsCopy.createdPrivateAlert
+    );
+  }
+
+  const created: FormSubmissionCreatedLink | null =
+    getFormSubmissionCreatedLink(submission);
+
+  if (!created) {
+    return "";
+  }
+
+  const kind: string =
+    translator.translateText(created.kindTitle) || created.kindTitle;
+
+  return [kind, created.reference].filter(Boolean).join(" ");
+}
+
+/*
+ * Formats a submission's metadata and answers into clean plain text for the
+ * "Copy answers" button in the Answers modal.
+ */
+export function formatFormSubmissionAnswersForCopy(data: {
+  submission: FormSubmission;
+  translator: Translator;
+}): string {
+  const { submission, translator } = data;
+  const lines: Array<string> = [];
+
+  const submitter: { name: string; email: string } =
+    getFormSubmissionSubmitter(submission);
+  const submitterText: string =
+    submitter.name && submitter.email
+      ? `${submitter.name} <${submitter.email}>`
+      : submitter.name ||
+        submitter.email ||
+        translator.translateText(FormsCopy.anonymous) ||
+        FormsCopy.anonymous;
+
+  const submittedByLabel: string = translator.translateTemplate(
+    LABEL_WITH_COLON,
+    { label: translatableTerm(FormsCopy.submittedBy) },
+  );
+  lines.push(`${submittedByLabel} ${submitterText}`);
+
+  if (submission.createdAt) {
+    const submittedAtLabel: string = translator.translateTemplate(
+      LABEL_WITH_COLON,
+      { label: translatableTerm(FormsCopy.submittedAt) },
+    );
+    lines.push(
+      `${submittedAtLabel} ${OneUptimeDate.getDateAsLocalFormattedString(submission.createdAt)}`,
+    );
+  }
+
+  const createdText: string = getCreatedRecordExportText(
+    submission,
+    translator,
+  );
+  if (createdText) {
+    const createdLabel: string = translator.translateTemplate(
+      LABEL_WITH_COLON,
+      { label: translatableTerm(FormsCopy.created) },
+    );
+    lines.push(`${createdLabel} ${createdText}`);
+  }
+
+  const answers: Array<FormSubmissionAnswer> = readFormSubmissionAnswers(
+    submission.answers,
+  );
+
+  if (answers.length > 0) {
+    lines.push("");
+    for (const answer of answers) {
+      const valueText: string = getAnswerPlainText(answer) || "—";
+      lines.push(`${answer.label}: ${valueText}`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/*
+ * Flattens a list of form submissions and their dynamic question answers into
+ * an RFC 4180 CSV string with spreadsheet-injection protection.
+ */
+export function buildFormSubmissionsAnswersCsv(data: {
+  submissions: Array<FormSubmission>;
+  translator: Translator;
+}): string {
+  const { submissions, translator } = data;
+
+  interface QuestionColumn {
+    fieldId: string;
+    header: string;
+  }
+
+  const questionColumns: Array<QuestionColumn> = [];
+  const columnByFieldId: Map<string, QuestionColumn> = new Map();
+  const headerCounts: Map<string, number> = new Map();
+
+  for (const submission of submissions) {
+    const answers: Array<FormSubmissionAnswer> = readFormSubmissionAnswers(
+      submission.answers,
+    );
+
+    for (const answer of answers) {
+      if (columnByFieldId.has(answer.fieldId)) {
+        continue;
+      }
+
+      const baseLabel: string = answer.label.trim() || answer.fieldId;
+      const seenCount: number = (headerCounts.get(baseLabel) || 0) + 1;
+      headerCounts.set(baseLabel, seenCount);
+
+      const header: string =
+        seenCount === 1 ? baseLabel : `${baseLabel} (${seenCount})`;
+      const col: QuestionColumn = { fieldId: answer.fieldId, header };
+      columnByFieldId.set(answer.fieldId, col);
+      questionColumns.push(col);
+    }
+  }
+
+  const encodeCell: (value: string) => string = (value: string): string => {
+    return TableColumnsToCsv.escapeCsvValue(
+      TableColumnsToCsv.sanitizeForCsvInjection(
+        TableColumnsToCsv.withPlainSpaces(value),
+      ),
+    );
+  };
+
+  const fixedHeaders: Array<string> = [
+    translator.translateText(FormsCopy.submittedAt) || FormsCopy.submittedAt,
+    translator.translateText(FormsCopy.submitterName) ||
+      FormsCopy.submitterName,
+    translator.translateText(FormsCopy.submitterEmail) ||
+      FormsCopy.submitterEmail,
+    translator.translateText(FormsCopy.created) || FormsCopy.created,
+  ];
+
+  const headerRow: string = [
+    ...fixedHeaders,
+    ...questionColumns.map((col: QuestionColumn): string => {
+      return col.header;
+    }),
+  ]
+    .map(encodeCell)
+    .join(",");
+
+  const dataRows: Array<string> = submissions.map(
+    (submission: FormSubmission): string => {
+      const submitter: { name: string; email: string } =
+        getFormSubmissionSubmitter(submission);
+      const submittedAtText: string = submission.createdAt
+        ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+            submission.createdAt,
+            false,
+          )
+        : "";
+      const createdText: string = getCreatedRecordExportText(
+        submission,
+        translator,
+      );
+
+      const answerMap: Map<string, string> = new Map();
+      for (const answer of readFormSubmissionAnswers(submission.answers)) {
+        answerMap.set(answer.fieldId, getAnswerPlainText(answer));
+      }
+
+      const rowValues: Array<string> = [
+        submittedAtText,
+        submitter.name,
+        submitter.email,
+        createdText,
+        ...questionColumns.map((col: QuestionColumn): string => {
+          return answerMap.get(col.fieldId) || "";
+        }),
+      ];
+
+      return rowValues.map(encodeCell).join(",");
+    },
+  );
+
+  return [headerRow, ...dataRows].join("\r\n");
+}

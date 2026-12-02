@@ -1119,7 +1119,7 @@ describe("Runbook execution routes require an authorized member of the runbook's
       expect(JSON.stringify(createdSteps)).not.toContain('"requireApproval"');
     });
 
-    test("a person's run is recorded as Manual, whatever the body claims, and carries no inputs", async () => {
+    test("a person's run is recorded as Manual, whatever the body claims, and stores only validated inputs", async () => {
       memberProps([Permission.ProjectMember]);
       mockRunbookInProject(callerProjectId);
 
@@ -1141,7 +1141,8 @@ describe("Runbook execution routes require an authorized member of the runbook's
 
       expect(createdData.triggerType).toBe(RunbookTriggerType.Manual);
       expect(createdData.triggerDetails).toBeUndefined();
-      expect(createdData.inputs).toBeUndefined();
+      // Validated manual test inputs are stored verbatim as data (never evaluated).
+      expect(createdData.inputs).toEqual({ host: "$(rm -rf /)" });
     });
 
     test("completing a manual step records the completer from the session", async () => {
