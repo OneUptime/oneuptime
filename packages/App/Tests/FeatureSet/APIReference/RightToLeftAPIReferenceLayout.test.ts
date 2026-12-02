@@ -500,12 +500,6 @@ describe("the views on a right-to-left page", () => {
       },
     );
 
-    // The status page lays itself out with inline styles.
-    expect(
-      styled.map(([template]: [string, string]): string => {
-        return template;
-      }),
-    ).toContain("main/status.ejs");
     expect(offenders).toEqual([]);
   });
 

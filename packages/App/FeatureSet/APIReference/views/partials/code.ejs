@@ -2,14 +2,14 @@
    A single, non-tabbed code block - responses, and the one-line cURL example on
    the authentication page.
 
-   Locals: title, code, requestType, requestUrl.
+   Locals: title, code, requestType, requestUrl, language (optional, defaults to 'json').
 
    Carries no scripting of its own: copying is handled once, by delegation,
    in scripts.ejs. `data-copy-scope` marks what the copy button should read.
 -%>
 <div class="code-block-wrapper not-prose my-6 overflow-hidden rounded-xl code-surface shadow-lg" data-copy-scope>
    <div class="flex min-h-[2.75rem] flex-wrap items-center gap-x-4 border-b code-divider code-surface-raised px-3 sm:px-4">
-      <h4 class="me-auto py-2 text-xs font-semibold tracking-wide code-text"><%= title -%></h4>
+      <div class="me-auto py-2 text-xs font-semibold tracking-wide code-text"><%= title -%></div>
       <button type="button" class="copy-btn my-1.5" data-copy-button aria-label="<%= t('ui.copyCode') %>">
          <svg class="copy-icon h-3.5 w-3.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true">
             <path stroke-linecap="round" stroke-linejoin="round"
@@ -30,6 +30,7 @@
    <% } %>
 
    <% if(code){ %>
-   <pre class="overflow-x-auto p-4"><code class="language-json"><%= code -%></code></pre>
+   <% var codeLang = (typeof language !== 'undefined' && language) ? language : 'json'; %>
+   <pre class="overflow-x-auto p-4"><code class="language-<%= codeLang -%>"><%= code -%></code></pre>
    <% } %>
 </div>

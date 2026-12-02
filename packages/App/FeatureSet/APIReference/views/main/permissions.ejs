@@ -1,4 +1,4 @@
-<main class="py-12">
+<div class="py-12">
    <article class="prose">
       <!-- Hero Section -->
       <div class="mb-10">
@@ -49,8 +49,11 @@
                <% for(var i=0; i<pageData.permissionGroups[g].permissions.length; i++) { %>
                   <li class="m-0 px-5 py-4 hover:bg-surface-soft/60 transition-colors">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code"><%= pageData.permissionGroups[g].permissions[i].permission -%></code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= pageData.permissionGroups[g].permissions[i].title -%></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted mt-1"><bdi><%= pageData.permissionGroups[g].permissions[i].description -%></bdi></dd>
                      </dl>
                   </li>
@@ -59,4 +62,4 @@
          </div>
       <% } %>
    </article>
-</main>
+</div>

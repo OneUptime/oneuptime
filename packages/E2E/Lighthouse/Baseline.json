@@ -159,24 +159,12 @@
       ]
     },
     "/reference/en/introduction": {
-      "mobile": [
-        "color-contrast"
-      ],
-      "desktop": [
-        "color-contrast"
-      ]
+      "mobile": [],
+      "desktop": []
     },
     "/reference/en/monitor": {
-      "mobile": [
-        "color-contrast",
-        "definition-list",
-        "heading-order"
-      ],
-      "desktop": [
-        "color-contrast",
-        "definition-list",
-        "heading-order"
-      ]
+      "mobile": [],
+      "desktop": []
     }
   }
 }

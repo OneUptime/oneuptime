@@ -91,12 +91,15 @@ const DATA_TYPES_PAGE: PageFixture = {
       "sortThroughRelation",
       "equalTo",
       "notEqualTo",
+      "equalToOrNull",
       "isNull",
       "notNull",
       "greaterThan",
       "greaterThanOrEqual",
+      "greaterThanOrNull",
       "lessThan",
       "lessThanOrEqual",
+      "lessThanOrNull",
       "includes",
     ].map((sample: string): [string, string] => {
       return [`${sample}Code`, '{ "query": {} }'];

@@ -515,19 +515,64 @@
    /* --------------------------------------------------------- code tabs -- */
 
    var STORAGE_LANGUAGE_KEY = 'preferred-code-lang';
+   var GRAMMAR_FILES = {
+      bash: 'bash', sh: 'bash', shell: 'bash',
+      json: 'json', http: 'http',
+      javascript: 'javascript', js: 'javascript',
+      typescript: 'typescript', ts: 'typescript',
+      python: 'python', py: 'python',
+      go: 'go', java: 'java', csharp: 'csharp',
+      php: 'php', ruby: 'ruby', rust: 'rust', powershell: 'powershell'
+   };
+   var grammarRequests = {};
+
+   function loadGrammar(language) {
+      var file = GRAMMAR_FILES[language];
+      if (!file || (window.hljs && window.hljs.getLanguage && window.hljs.getLanguage(file))) {
+         return Promise.resolve();
+      }
+      if (grammarRequests[file]) {
+         return grammarRequests[file];
+      }
+      grammarRequests[file] = new Promise(function (resolve) {
+         var script = document.createElement('script');
+         script.src = '/oneuptime-assets/highlight/languages/' + file + '.min.js';
+         script.async = true;
+         script.onload = script.onerror = function () {
+            resolve();
+         };
+         document.head.appendChild(script);
+      });
+      return grammarRequests[file];
+   }
+
+   function highlightBlock(block) {
+      if (!window.hljs || block.dataset.highlighted === 'true') {
+         return;
+      }
+      var match = (block.className || '').match(/\blanguage-([\w-]+)\b/);
+      var language = match ? match[1] : '';
+      if (!language || !GRAMMAR_FILES[language]) {
+         return;
+      }
+      loadGrammar(language).then(function () {
+         if (!window.hljs || block.dataset.highlighted === 'true') {
+            return;
+         }
+         if (window.hljs.getLanguage && !window.hljs.getLanguage(GRAMMAR_FILES[language])) {
+            return;
+         }
+         window.hljs.highlightElement(block);
+         block.dataset.highlighted = 'true';
+      });
+   }
 
    function highlightWithin(element) {
       if (!window.hljs) {
          return;
       }
 
-      Array.prototype.forEach.call(element.querySelectorAll('pre code'), function (block) {
-         if (block.dataset.highlighted === 'true') {
-            return;
-         }
-         window.hljs.highlightElement(block);
-         block.dataset.highlighted = 'true';
-      });
+      Array.prototype.forEach.call(element.querySelectorAll('pre code'), highlightBlock);
    }
 
    function selectCodeTab(tabId, options) {

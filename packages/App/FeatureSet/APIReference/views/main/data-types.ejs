@@ -1,4 +1,4 @@
-<main class="py-12">
+<div class="py-12">
     <article class="prose">
         <!-- Hero Section -->
         <div class="mb-10">
@@ -36,20 +36,14 @@
                                 </dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
-
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
                 <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleSelectTitle'), requestUrl: "" , requestType: ""
                     , code: pageData.selectCode }) -%>
-
             </div>
         </div>
-
-
-
 
         <h2 id="sort" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12 pt-8 border-t border-line">
             <%= t('pages.dataTypesGuide.sort') %>
@@ -73,22 +67,18 @@
                                 </dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
-
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
                 <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleSortTitle'), requestUrl: "" , requestType: "" ,
                     code: pageData.sortCode }) -%>
-
             </div>
         </div>
 
         <h3 id="sort-by-a-related-record" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.sortThroughRelation') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
                 <p><%- t('pages.dataTypesGuide.sortThroughRelationBody') %></p>
@@ -96,352 +86,324 @@
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
                 <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleSortThroughRelationTitle'), requestUrl: "" , requestType: "" ,
                     code: pageData.sortThroughRelationCode }) -%>
-
             </div>
         </div>
-
 
         <h2 id="queries" class="scroll-mt-24 text-xl font-semibold text-ink mb-4 mt-12 pt-8 border-t border-line">
             <%= t('pages.dataTypesGuide.queries') %>
         </h2>
 
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="equal-to" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.equalTo') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.equalToBody') %>
-                </p>
-
+                <p><%= t('pages.dataTypesGuide.equalToBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/equal-to" class="text-accent hover:text-accent-strong hover:underline">EqualTo</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.equalToDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.equalToDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.equalToCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleEqualToTitle'), requestUrl: "" , requestType: "" , code: pageData.equalToCode }) -%>
             </div>
         </div>
 
-
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="not-equal-to" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.notEqualTo') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.notEqualToBody') %>
-                </p>
-
+                <p><%= t('pages.dataTypesGuide.notEqualToBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/not-equal" class="text-accent hover:text-accent-strong hover:underline">NotEqual</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.notEqualToDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.notEqualToDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.notEqualToCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" , code: pageData.notEqualToCode }) -%>
             </div>
         </div>
 
+        <h3 id="equal-to-or-null" class="scroll-mt-24">
+            <%= t('pages.dataTypesGuide.equalToOrNull') %>
+        </h3>
+        <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
+            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                <p><%- t('pages.dataTypesGuide.equalToOrNullBody') %></p>
+                <div class="my-6">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
+                        <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
+                            <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                                <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
+                                <dd><code class="inline-code">query</code></dd>
+                                <dt class="sr-only"><%= t('ui.srType') %></dt>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/equal-to-or-null" class="text-accent hover:text-accent-strong hover:underline">EqualToOrNull</a></dd>
+                                <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.equalToOrNullDescription') %></p></dd>
+                            </dl>
+                        </li>
+                    </ul>
+                </div>
+            </div>
+            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleEqualToOrNullTitle'), requestUrl: "" , requestType: "" , code: pageData.equalToOrNullCode }) -%>
+            </div>
+        </div>
 
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="is-null" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.isNull') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.isNullBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.isNullBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/is-null" class="text-accent hover:text-accent-strong hover:underline">IsNull</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.isNullDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.isNullDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.isNullCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleIsNullTitle'), requestUrl: "" , requestType: "" , code: pageData.isNullCode }) -%>
             </div>
         </div>
 
-
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="is-not-null" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.isNotNull') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.isNotNullBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.isNotNullBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/not-null" class="text-accent hover:text-accent-strong hover:underline">NotNull</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.isNotNullDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.isNotNullDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.notNullCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleIsNotNullTitle'), requestUrl: "" , requestType: "" , code: pageData.notNullCode }) -%>
             </div>
         </div>
 
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="greater-than" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.greaterThan') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.greaterThanBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.greaterThanBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/greater-than" class="text-accent hover:text-accent-strong hover:underline">GreaterThan</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.greaterThanDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.greaterThanDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.greaterThanCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleGreaterThanTitle'), requestUrl: "" , requestType: "" , code: pageData.greaterThanCode }) -%>
             </div>
         </div>
 
-
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="greater-than-or-equal" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.greaterThanOrEqual') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.greaterThanOrEqualBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.greaterThanOrEqualBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/greater-than-or-equal" class="text-accent hover:text-accent-strong hover:underline">GreaterThanOrEqual</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.greaterThanOrEqualDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.greaterThanOrEqualDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.greaterThanOrEqualCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleGreaterThanOrEqualTitle'), requestUrl: "" , requestType: "" , code: pageData.greaterThanOrEqualCode }) -%>
             </div>
         </div>
 
+        <h3 id="greater-than-or-null" class="scroll-mt-24">
+            <%= t('pages.dataTypesGuide.greaterThanOrNull') %>
+        </h3>
+        <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
+            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                <p><%- t('pages.dataTypesGuide.greaterThanOrNullBody') %></p>
+                <div class="my-6">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
+                        <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
+                            <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                                <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
+                                <dd><code class="inline-code">query</code></dd>
+                                <dt class="sr-only"><%= t('ui.srType') %></dt>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/greater-than-or-null" class="text-accent hover:text-accent-strong hover:underline">GreaterThanOrNull</a></dd>
+                                <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.greaterThanOrNullDescription') %></p></dd>
+                            </dl>
+                        </li>
+                    </ul>
+                </div>
+            </div>
+            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleGreaterThanOrNullTitle'), requestUrl: "" , requestType: "" , code: pageData.greaterThanOrNullCode }) -%>
+            </div>
+        </div>
 
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="less-than" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.lessThan') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.lessThanBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.lessThanBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/less-than" class="text-accent hover:text-accent-strong hover:underline">LessThan</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.lessThanDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.lessThanDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.lessThanCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleLessThanTitle'), requestUrl: "" , requestType: "" , code: pageData.lessThanCode }) -%>
             </div>
         </div>
 
-
-
-        <h3 id="example-using-cursors" class="scroll-mt-24">
+        <h3 id="less-than-or-equal" class="scroll-mt-24">
             <%= t('pages.dataTypesGuide.lessThanOrEqual') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.lessThanOrEqualBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.lessThanOrEqualBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/less-than-or-equal" class="text-accent hover:text-accent-strong hover:underline">LessThanOrEqual</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.lessThanOrEqualDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.lessThanOrEqualDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.lessThanOrEqualCode }) -%>
-
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleLessThanOrEqualTitle'), requestUrl: "" , requestType: "" , code: pageData.lessThanOrEqualCode }) -%>
             </div>
         </div>
 
-        <h3 id="example-using-cursors" class="scroll-mt-24">
-            <%= t('pages.dataTypesGuide.includes') %>
+        <h3 id="less-than-or-null" class="scroll-mt-24">
+            <%= t('pages.dataTypesGuide.lessThanOrNull') %>
         </h3>
-
         <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <p>
-                    <%= t('pages.dataTypesGuide.includesBody') %>
-                </p>
-
+                <p><%- t('pages.dataTypesGuide.lessThanOrNullBody') %></p>
                 <div class="my-6">
-                    <ul role="list"
-                        class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0 ">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
                         <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
                                 <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
                                 <dd><code class="inline-code">query</code></dd>
                                 <dt class="sr-only"><%= t('ui.srType') %></dt>
-                                <dd class="font-mono text-xs text-ink-subtle ">Query</dd>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/less-than-or-null" class="text-accent hover:text-accent-strong hover:underline">LessThanOrNull</a></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
-                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                                    <p><%= t('pages.dataTypesGuide.includesDescription') %></p>
-                                </dd>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.lessThanOrNullDescription') %></p></dd>
                             </dl>
                         </li>
-
                     </ul>
                 </div>
             </div>
             <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
-                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleNotEqualToTitle'), requestUrl: "" , requestType: "" ,
-                    code: pageData.includesCode }) -%>
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleLessThanOrNullTitle'), requestUrl: "" , requestType: "" , code: pageData.lessThanOrNullCode }) -%>
+            </div>
+        </div>
 
+        <h3 id="includes" class="scroll-mt-24">
+            <%= t('pages.dataTypesGuide.includes') %>
+        </h3>
+        <div class="grid grid-cols-1 items-start gap-x-16 gap-y-10 2xl:max-w-none 2xl:grid-cols-2">
+            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                <p><%- t('pages.dataTypesGuide.includesBody') %></p>
+                <div class="my-6">
+                    <ul role="list" class="m-0 max-w-[calc(theme(maxWidth.lg)-theme(spacing.8))] list-none divide-y divide-line-soft p-0">
+                        <li class="m-0 px-0 py-4 first:pt-0 last:pb-0">
+                            <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                                <dt class="sr-only"><%= t('pages.dataTypesGuide.queryLabel') %></dt>
+                                <dd><code class="inline-code">query</code></dd>
+                                <dt class="sr-only"><%= t('ui.srType') %></dt>
+                                <dd class="font-mono text-xs text-ink-subtle"><a href="/reference/<%= lang %>/includes" class="text-accent hover:text-accent-strong hover:underline">Includes</a></dd>
+                                <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                                <dd class="w-full flex-none [&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0"><p><%= t('pages.dataTypesGuide.includesDescription') %></p></dd>
+                            </dl>
+                        </li>
+                    </ul>
+                </div>
+            </div>
+            <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0">
+                <%- include('../partials/code', {title: t('pages.dataTypesGuide.exampleIncludesTitle'), requestUrl: "" , requestType: "" , code: pageData.includesCode }) -%>
             </div>
         </div>
 
     </article>
-</main>
+</div>
