@@ -71252,7 +71252,7 @@
   "Auto-refresh (30s)": "自动刷新（30秒）",
   "Choose how OneUptime looks on this browser. System follows your device's light or dark setting.": "选择 OneUptime 在此浏览器中的外观。“系统”将跟随设备的浅色或深色设置。",
   "Clear actor filter": "清除操作者筛选",
-  "Confirm the probe reconnects and reports the new version on this Fleet Console or under Monitors → Settings → Probes.": "确认探测器已重新连接，并在此车队控制台或“监控器 → 设置 → 探测器”中报告新版本。",
+  "Confirm the probe reconnects and reports the new version on this Fleet Console or under Monitors → Settings → Probes.": "确认探测器已重新连接，并在此车队控制台或“监视器 → 设置 → 探测器”中报告新版本。",
   "Deletes": "删除记录",
   "Devices and browsers currently signed in to your account. Revoke any session you do not recognize.": "当前登录到您账号的设备和浏览器。如发现不认识的会话，请立即撤销。",
   "Done anyway": "仍然完成",
