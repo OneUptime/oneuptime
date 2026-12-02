@@ -135,6 +135,19 @@ const SAFE_IMAGE_MIME_TYPES: Set<string> = new Set<string>([
 ]);
 
 /*
+ * Browser-playable video types. Like raster images, binary video containers
+ * cannot execute script on our origin, and we still send nosniff, a sandbox
+ * CSP and X-Frame-Options: DENY on every response.
+ */
+const SAFE_VIDEO_MIME_TYPES: Set<string> = new Set<string>([
+  MimeType.mp4,
+  MimeType.webm,
+  MimeType.mov,
+  MimeType.ogv,
+  "video/x-m4v",
+]);
+
+/*
  * `fileType` is a plain varchar filled in from the upload request body, so by
  * the time a file is served back it holds whatever string the uploader chose -
  * the MimeType enum is a compile-time type and is erased at runtime. Echoing
@@ -149,7 +162,94 @@ const SAFE_IMAGE_MIME_TYPES: Set<string> = new Set<string>([
 const ALLOWED_MIME_TYPES: Set<string> = new Set<string>([
   ...Object.values(MimeType),
   ...SAFE_IMAGE_MIME_TYPES,
+  ...SAFE_VIDEO_MIME_TYPES,
 ]);
+
+const SINGLE_BYTE_RANGE_PATTERN: RegExp = /^bytes=(\d*)-(\d*)$/i;
+
+type ParsedByteRange =
+  | { kind: "valid"; start: number; end: number }
+  | { kind: "unsatisfiable" }
+  | { kind: "ignore" };
+
+/*
+ * Parses a single HTTP Range header (RFC 9110 §14.1.2) against `totalLength`.
+ * Multi-range headers and unknown units are ignored so the caller falls back
+ * to a full 200 response. Required for Safari/iOS <video> playback and
+ * timeline seeking across all browsers.
+ */
+const parseByteRangeHeader: (
+  rangeHeader: string | undefined,
+  totalLength: number,
+) => ParsedByteRange = (
+  rangeHeader: string | undefined,
+  totalLength: number,
+): ParsedByteRange => {
+  if (!rangeHeader) {
+    return { kind: "ignore" };
+  }
+
+  const trimmed: string = rangeHeader.trim();
+
+  if (!trimmed || trimmed.includes(",")) {
+    return { kind: "ignore" };
+  }
+
+  const match: RegExpMatchArray | null = trimmed.match(
+    SINGLE_BYTE_RANGE_PATTERN,
+  );
+
+  if (!match) {
+    return { kind: "ignore" };
+  }
+
+  const startStr: string = match[1] || "";
+  const endStr: string = match[2] || "";
+
+  if (!startStr && !endStr) {
+    return { kind: "ignore" };
+  }
+
+  if (totalLength <= 0) {
+    return { kind: "unsatisfiable" };
+  }
+
+  if (!startStr) {
+    // Suffix byte range: bytes=-<suffixLength>
+    const suffixLength: number = Number(endStr);
+
+    if (!Number.isSafeInteger(suffixLength) || suffixLength <= 0) {
+      return { kind: "unsatisfiable" };
+    }
+
+    const start: number = Math.max(0, totalLength - suffixLength);
+
+    return { kind: "valid", start: start, end: totalLength - 1 };
+  }
+
+  const start: number = Number(startStr);
+
+  if (!Number.isSafeInteger(start) || start < 0 || start >= totalLength) {
+    return { kind: "unsatisfiable" };
+  }
+
+  if (!endStr) {
+    // Open-ended byte range: bytes=<start>-
+    return { kind: "valid", start: start, end: totalLength - 1 };
+  }
+
+  const requestedEnd: number = Number(endStr);
+
+  if (!Number.isSafeInteger(requestedEnd) || requestedEnd < start) {
+    return { kind: "unsatisfiable" };
+  }
+
+  return {
+    kind: "valid",
+    start: start,
+    end: Math.min(requestedEnd, totalLength - 1),
+  };
+};
 
 // What an unrecognised fileType degrades to: opaque bytes, never a document.
 const FALLBACK_MIME_TYPE: string = "application/octet-stream";
@@ -290,15 +390,15 @@ export default class Response {
 
   @CaptureSpan()
   public static async sendFileResponse(
-    _req: ExpressRequest | ExpressRequest,
+    req: ExpressRequest,
     res: ExpressResponse,
     file: FileModel,
     options?: {
       /*
        * "attachment" for a file a person downloads and never sees in the
        * page that asked for it, whatever its type - a file custom field's
-       * file. Left out, a raster image is shown inline (an <img> of a logo,
-       * an avatar) and everything else downloads.
+       * file. Left out, a raster image or browser-playable video is shown
+       * inline (an <img> or <video>) and everything else downloads.
        */
       disposition?: "attachment" | undefined;
     },
@@ -310,6 +410,43 @@ export default class Response {
       name: file.name,
       disposition: options?.disposition,
     });
+
+    if (Buffer.isBuffer(file.file)) {
+      const totalLength: number = file.file.length;
+      oneUptimeResponse.set("Accept-Ranges", "bytes");
+
+      const rawRangeHeader: unknown = req?.headers?.["range"];
+      const rangeHeader: string | undefined =
+        typeof rawRangeHeader === "string" ? rawRangeHeader : undefined;
+      const parsedRange: ParsedByteRange = parseByteRangeHeader(
+        rangeHeader,
+        totalLength,
+      );
+
+      if (parsedRange.kind === "unsatisfiable") {
+        oneUptimeResponse.set("Content-Range", `bytes */${totalLength}`);
+        oneUptimeResponse.status(416);
+        oneUptimeResponse.send("");
+        return;
+      }
+
+      if (parsedRange.kind === "valid") {
+        const chunk: Buffer = file.file.subarray(
+          parsedRange.start,
+          parsedRange.end + 1,
+        );
+        oneUptimeResponse.set(
+          "Content-Range",
+          `bytes ${parsedRange.start}-${parsedRange.end}/${totalLength}`,
+        );
+        oneUptimeResponse.set("Content-Length", String(chunk.length));
+        oneUptimeResponse.status(206);
+        oneUptimeResponse.send(chunk);
+        return;
+      }
+
+      oneUptimeResponse.set("Content-Length", String(totalLength));
+    }
 
     oneUptimeResponse.status(200);
 
@@ -433,18 +570,22 @@ export default class Response {
     oneUptimeResponse.set("X-Frame-Options", "DENY");
 
     /*
-     * Inline is reserved for raster images, which cannot execute anything.
-     * Everything else - SVG, PDF, office docs, whatever an older row happens
-     * to hold - downloads instead of rendering. This is deliberately not an
-     * SVG ban: <img> and <link rel="icon"> ignore Content-Disposition, so
-     * status page logos, favicons and avatars still render. The only
-     * behaviour that changes is a top-level navigation to the file URL, and
-     * that is exactly the navigation an XSS payload needs.
+     * Inline is reserved for raster images and browser-playable videos, which
+     * cannot execute script. Everything else - SVG, PDF, office docs, whatever
+     * an older row happens to hold - downloads instead of rendering. This is
+     * deliberately not an SVG ban: <img> and <link rel="icon"> ignore
+     * Content-Disposition, so status page logos, favicons and avatars still
+     * render. The only behaviour that changes is a top-level navigation to the
+     * file URL, and that is exactly the navigation an XSS payload needs.
      */
+    const isSafeInlineType: boolean =
+      SAFE_IMAGE_MIME_TYPES.has(fileType) ||
+      SAFE_VIDEO_MIME_TYPES.has(fileType);
+
     oneUptimeResponse.set(
       "Content-Disposition",
       Response.getContentDisposition(
-        file.disposition !== "attachment" && SAFE_IMAGE_MIME_TYPES.has(fileType)
+        file.disposition !== "attachment" && isSafeInlineType
           ? "inline"
           : "attachment",
         file.name,

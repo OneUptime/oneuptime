@@ -60,6 +60,10 @@ describe("FileService.onBeforeCreate fileType validation", () => {
       MimeType.png,
       MimeType.jpeg,
       MimeType.svg,
+      MimeType.mp4,
+      MimeType.webm,
+      MimeType.mov,
+      MimeType.ogv,
       MimeType.pdf,
       MimeType.txt,
     ]) {

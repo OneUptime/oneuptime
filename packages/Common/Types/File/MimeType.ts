@@ -36,6 +36,14 @@ enum MimeType {
   pptx = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
   odp = "application/vnd.oasis.opendocument.presentation",
   /*
+   * Browser-playable video formats for inline Markdown uploads.
+   */
+  mp4 = "video/mp4",
+  webm = "video/webm",
+  mov = "video/quicktime",
+  ogv = "video/ogg",
+
+  /*
    * A packet capture, as a probe uploads it (PacketCapture). The type
    * Wireshark and tcpdump register for the libpcap file format.
    */
