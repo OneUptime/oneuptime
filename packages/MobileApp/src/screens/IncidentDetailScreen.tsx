@@ -5,10 +5,12 @@ import {
   Alert,
   Linking,
   Pressable,
+  StyleSheet,
   Text,
   View,
   type ViewStyle,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
@@ -85,7 +87,6 @@ import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import AddNoteModal, { type NoteVisibility } from "../components/AddNoteModal";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
 import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import {
@@ -95,6 +96,7 @@ import {
   SeverityPickerSheet,
 } from "../components/CommanderActionSheets";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -107,6 +109,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -968,6 +971,7 @@ export default function IncidentDetailScreen({
               padding: spacing.md + 2,
               marginBottom: spacing.lg,
               borderRadius: radius.lg,
+              overflow: "hidden",
               borderWidth: 1,
               borderColor: withAlpha(theme.colors.actionPrimary, 0.35),
               backgroundColor: pressed
@@ -975,14 +979,33 @@ export default function IncidentDetailScreen({
                     theme.colors.actionPrimary,
                     theme.dark ? 0.24 : 0.14,
                   )
-                : withAlpha(
-                    theme.colors.actionPrimary,
-                    theme.dark ? 0.14 : 0.08,
-                  ),
+                : theme.colors.backgroundElevated,
+              transform: pressed ? [{ scale: 0.99 }] : undefined,
               ...elevation("card", theme.dark),
             };
           }}
         >
+          <LinearGradient
+            pointerEvents="none"
+            colors={[
+              withAlpha(theme.colors.actionPrimary, theme.dark ? 0.2 : 0.1),
+              withAlpha(theme.colors.accentCyan, theme.dark ? 0.1 : 0.04),
+            ]}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 1, y: 0.5 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 3.5,
+              backgroundColor: theme.colors.actionPrimary,
+            }}
+          />
           <View
             style={{
               width: 40,
@@ -994,7 +1017,7 @@ export default function IncidentDetailScreen({
             }}
           >
             <Ionicons
-              name="videocam-outline"
+              name="videocam"
               size={20}
               color={theme.colors.textInverse}
             />
@@ -1019,98 +1042,108 @@ export default function IncidentDetailScreen({
                 : "Tap to join video bridge"}
             </Text>
           </View>
-          <Text
+          <View
             style={{
-              ...typography.subhead,
-              fontWeight: "700",
-              color: theme.colors.actionPrimary,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs,
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs + 2,
+              borderRadius: radius.pill,
+              backgroundColor: theme.colors.actionPrimary,
             }}
           >
-            Join Call
-          </Text>
+            <Text
+              style={{
+                ...typography.footnote,
+                fontWeight: "700",
+                color: theme.colors.textInverse,
+              }}
+            >
+              Join Call
+            </Text>
+            <Ionicons
+              name="arrow-forward"
+              size={13}
+              color={theme.colors.textInverse}
+            />
+          </View>
         </Pressable>
       ) : null}
-      <View
+      <CommanderActionGrid
         testID="incident-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="incident-change-state-button"
-            label={isResolved ? "Reopen" : "State"}
-            accessibilityLabel={
-              isResolved ? "Reopen incident" : "Change incident state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="incident-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change incident severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage incident owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-manage-labels-button"
-          label="Labels"
-          accessibilityLabel="Manage incident labels"
-          icon="pricetags-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setLabelsSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-public-update-button"
-          label="Status Update"
-          accessibilityLabel="Post public status page update"
-          icon="globe-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            openNoteModal("public");
-          }}
-        />
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "incident-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen incident"
+                    : "Change incident state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  iconColor: theme.colors.actionPrimary,
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "incident-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change incident severity",
+            icon: "flame-outline",
+            iconColor: theme.colors.statusWarning,
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage incident owners",
+            icon: "people-outline",
+            iconColor: theme.colors.actionPrimary,
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage incident labels",
+            icon: "pricetags-outline",
+            iconColor: theme.colors.accentCyan,
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            iconColor: theme.colors.statusError,
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-public-update-button",
+            label: "Status Update",
+            accessibilityLabel: "Post public status page update",
+            icon: "globe-outline",
+            iconColor: theme.colors.statusSuccess,
+            onPress: () => {
+              openNoteModal("public");
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
         <ResponseSection title="Description" iconName="document-text-outline">
           <MarkdownContent content={descriptionText} />
