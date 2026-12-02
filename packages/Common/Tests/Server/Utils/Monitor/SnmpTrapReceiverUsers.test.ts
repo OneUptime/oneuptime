@@ -501,6 +501,109 @@ describe("getUsersForProbe", () => {
   });
 });
 
+/*
+ * What POST /probe/snmp-trap/receiver hands a probe's replicas, which all
+ * ask at once: one getUsersForProbe for all of them
+ * (SnmpTrapReceiverUsersCache holds the sharing itself).
+ */
+describe("getSharedUsersForProbe", () => {
+  // Its own address: device() numbers hostnames across the whole file.
+  const SHARED_DEVICE_ADDRESS: string = "10.20.0.60";
+
+  afterEach(() => {
+    SnmpTrapReceiverUsers.clearSharedUsers();
+  });
+
+  test("requests for a probe at once share one read of its users, frozen, and equal to a fresh read's", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+
+    const shared: Array<ReadonlyArray<SnmpTrapReceiverUser>> =
+      await Promise.all([
+        SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE),
+        SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE),
+        SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE),
+      ]);
+
+    expect(findIds).toHaveBeenCalledTimes(1);
+    expect(findIds).toHaveBeenCalledWith({
+      probeId: PROBE,
+      limit: MAX_TRAP_RECEIVER_DEVICES,
+    });
+
+    const fresh: Array<SnmpTrapReceiverUser> =
+      await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+
+    expect(fresh).toEqual([
+      {
+        ...SAN_MONITOR,
+        addresses: [SHARED_DEVICE_ADDRESS],
+        heldBy: expect.any(Object),
+      },
+    ]);
+
+    for (const users of shared) {
+      expect(users).toEqual(fresh);
+      expect(users).toBe(shared[0]);
+      expect(Object.isFrozen(users)).toBe(true);
+      expect(Object.isFrozen(users[0])).toBe(true);
+    }
+  });
+
+  test("a fresh read is never answered from the shared one", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+    await SnmpTrapReceiverUsers.getUsersForProbe(PROBE);
+
+    expect(findIds).toHaveBeenCalledTimes(3);
+  });
+
+  test("a read that fails fails the requests waiting for it, and the next request reads again", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+    findIds.mockRejectedValueOnce(new Error("connection reset"));
+
+    const together: Array<Promise<ReadonlyArray<SnmpTrapReceiverUser>>> = [
+      SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE),
+      SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE),
+    ];
+
+    for (const asked of together) {
+      await expect(asked).rejects.toThrow("connection reset");
+    }
+
+    expect(await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE)).toEqual([
+      {
+        ...SAN_MONITOR,
+        addresses: [SHARED_DEVICE_ADDRESS],
+        heldBy: expect.any(Object),
+      },
+    ]);
+    expect(findIds).toHaveBeenCalledTimes(2);
+  });
+
+  test("clearSharedUsers forgets the shared read: the next request reads afresh", async () => {
+    const findIds: ReturnType<typeof jest.spyOn> = mockLookups({
+      devices: [device({ ...V3_COLUMNS, hostname: SHARED_DEVICE_ADDRESS })],
+    });
+
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    expect(findIds).toHaveBeenCalledTimes(1);
+
+    SnmpTrapReceiverUsers.clearSharedUsers();
+
+    await SnmpTrapReceiverUsers.getSharedUsersForProbe(PROBE);
+    expect(findIds).toHaveBeenCalledTimes(2);
+  });
+});
+
 test("resolveSnmpV3Carriers leaves out v2c rows and rows with no user name", async () => {
   jest
     .spyOn(NetworkSnmpCredentialProfileService, "findBy")
