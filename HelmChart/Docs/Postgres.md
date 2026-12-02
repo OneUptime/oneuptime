@@ -93,7 +93,9 @@ connection. So a rotation needs no restart:
 Connections that are already open keep working, because Postgres does not end
 a session when its role's password changes. Each pod replaces them with the
 new password within 10 minutes (see
-[Connection lifetime](#connection-lifetime)). Between the two steps, new
+[Connection lifetime](#connection-lifetime)). The Enterprise Edition's backups
+and restores read the file the same way: each connection they open, and each
+`pg_dump` or `pg_restore` they start, uses the password the file holds then. Between the two steps, new
 connections are refused. A rotation that keeps the old password valid until
 the Secret holds the new one (for example AWS Secrets Manager's
 alternating-users strategy) leaves no such gap.

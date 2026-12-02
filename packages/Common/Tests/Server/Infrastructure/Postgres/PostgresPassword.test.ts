@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -122,10 +123,7 @@ describe("PostgresPasswordSource", () => {
     const passwordFile: string = path.join(directory, "password");
     writePasswordFile(passwordFile, "before-rotation");
 
-    const infoSpy: jest.SpiedFunction<typeof logger.info> = jest.spyOn(
-      logger,
-      "info",
-    );
+    const infoSpy: SpyInstance<typeof logger.info> = jest.spyOn(logger, "info");
     const source: PostgresPasswordSource = new PostgresPasswordSource({
       passwordFile,
       fallbackPassword: "stale-environment-value",
@@ -159,14 +157,11 @@ describe("PostgresPasswordSource", () => {
 
   test("uses DATABASE_PASSWORD while the file cannot be read, says so once, and the file once it can", () => {
     const passwordFile: string = path.join(directory, "not-mounted-yet");
-    const errorSpy: jest.SpiedFunction<typeof logger.error> = jest.spyOn(
+    const errorSpy: SpyInstance<typeof logger.error> = jest.spyOn(
       logger,
       "error",
     );
-    const infoSpy: jest.SpiedFunction<typeof logger.info> = jest.spyOn(
-      logger,
-      "info",
-    );
+    const infoSpy: SpyInstance<typeof logger.info> = jest.spyOn(logger, "info");
 
     const source: PostgresPasswordSource = new PostgresPasswordSource({
       passwordFile,
@@ -306,17 +301,17 @@ describe("PostgresAdminConnection with DATABASE_PASSWORD_FILE", () => {
     const target: PostgresConnectionTarget = admin.getAppTarget();
 
     expect(admin.getPassword(target)).toBe("before-rotation");
-    expect(
-      connectionPassword(admin.getClientConfig(target).password),
-    ).toBe("before-rotation");
+    expect(connectionPassword(admin.getClientConfig(target).password)).toBe(
+      "before-rotation",
+    );
 
     writePasswordFile(passwordFile, "after-rotation");
 
     // What pg_dump and pg_restore are handed, and what a connection sends.
     expect(admin.getPassword(target)).toBe("after-rotation");
-    expect(
-      connectionPassword(admin.getClientConfig(target).password),
-    ).toBe("after-rotation");
+    expect(connectionPassword(admin.getClientConfig(target).password)).toBe(
+      "after-rotation",
+    );
     expect(
       admin.getPassword(
         // As the backup engine connects to the maintenance database.
