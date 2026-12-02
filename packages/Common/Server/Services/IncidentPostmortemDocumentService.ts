@@ -227,6 +227,149 @@ export const mergeNoteIntoState: (data: {
   };
 };
 
+/*
+ * Where an editing session started, with a note written elsewhere merged
+ * in as the document merges it (#12071). What the session changed is then
+ * told apart from what the note changed: a session that typed a line and
+ * deleted it again ends with nothing to report, however the note moved
+ * meanwhile. Null when no session is open.
+ */
+export const rebaseEditingStartedMarkdown: (data: {
+  editingStartedMarkdown: string | null;
+  writtenMarkdown: string | null;
+  note: string;
+}) => string | null = (data: {
+  editingStartedMarkdown: string | null;
+  writtenMarkdown: string | null;
+  note: string;
+}): string | null => {
+  if (data.editingStartedMarkdown === null) {
+    return null;
+  }
+
+  const start: Y.Doc = createYDocFromMarkdown(data.editingStartedMarkdown);
+
+  mergeMarkdownIntoYFragment({
+    fragment: getDocumentFragment(start),
+    base: data.writtenMarkdown,
+    theirs: data.note,
+  });
+
+  return yDocToMarkdown(start);
+};
+
+// Each client's clock, and each client's deleted ranges merged, of an update.
+const readStateVector: (update: Uint8Array) => Map<number, number> = (
+  update: Uint8Array,
+): Map<number, number> => {
+  return Y.decodeStateVector(Y.encodeStateVectorFromUpdate(update));
+};
+
+const readDeletedRanges: (
+  update: Uint8Array,
+) => Map<number, Array<[number, number]>> = (
+  update: Uint8Array,
+): Map<number, Array<[number, number]>> => {
+  const ranges: Map<number, Array<[number, number]>> = new Map<
+    number,
+    Array<[number, number]>
+  >();
+  const clients: Map<number, Array<{ clock: number; len: number }>> = (
+    Y.decodeUpdate(update).ds as unknown as {
+      clients: Map<number, Array<{ clock: number; len: number }>>;
+    }
+  ).clients;
+
+  for (const [client, items] of clients) {
+    const sorted: Array<[number, number]> = items
+      .map((item: { clock: number; len: number }): [number, number] => {
+        return [item.clock, item.clock + item.len];
+      })
+      .sort((a: [number, number], b: [number, number]): number => {
+        return a[0] - b[0];
+      });
+    const merged: Array<[number, number]> = [];
+
+    for (const [start, end] of sorted) {
+      const last: [number, number] | undefined = merged[merged.length - 1];
+
+      if (last && start <= last[1]) {
+        last[1] = Math.max(last[1], end);
+      } else {
+        merged.push([start, end]);
+      }
+    }
+
+    if (merged.length > 0) {
+      ranges.set(client, merged);
+    }
+  }
+
+  return ranges;
+};
+
+/*
+ * Whether two states of a document hold the same edits: the same content
+ * from each writer, the same deleted. An edit that leaves the state as it
+ * was - a page joining that sends back deletions the server has - is no
+ * edit (#12071): nobody is named its editor and nothing is written back.
+ */
+/*
+ * Whether an update brings content the stored state has not seen: a
+ * struct past the state's clocks. One whose earlier edits never arrived
+ * counts - it is kept, waiting for them, as it always was.
+ */
+export const addsContent: (update: Uint8Array, stored: Uint8Array) => boolean = (
+  update: Uint8Array,
+  stored: Uint8Array,
+): boolean => {
+  const beyond: Uint8Array = Y.diffUpdate(
+    update,
+    Y.encodeStateVectorFromUpdate(stored),
+  );
+
+  return Y.decodeUpdate(beyond).structs.some((struct: unknown): boolean => {
+    return struct instanceof Y.Item || struct instanceof Y.GC;
+  });
+};
+
+export const isSameDocumentState: (
+  before: Uint8Array,
+  after: Uint8Array,
+) => boolean = (before: Uint8Array, after: Uint8Array): boolean => {
+  const clocksBefore: Map<number, number> = readStateVector(before);
+  const clocksAfter: Map<number, number> = readStateVector(after);
+
+  if (clocksBefore.size !== clocksAfter.size) {
+    return false;
+  }
+
+  for (const [client, clock] of clocksAfter) {
+    if (clocksBefore.get(client) !== clock) {
+      return false;
+    }
+  }
+
+  const deletedBefore: Map<number, Array<[number, number]>> = readDeletedRanges(
+    before,
+  );
+  const deletedAfter: Map<number, Array<[number, number]>> = readDeletedRanges(
+    after,
+  );
+
+  if (deletedBefore.size !== deletedAfter.size) {
+    return false;
+  }
+
+  for (const [client, ranges] of deletedAfter) {
+    if (JSON.stringify(deletedBefore.get(client)) !== JSON.stringify(ranges)) {
+      return false;
+    }
+  }
+
+  return true;
+};
+
 export class Service extends DatabaseService<Model> {
   public constructor() {
     super(Model);
@@ -321,8 +464,19 @@ export class Service extends DatabaseService<Model> {
 
         if (merged) {
           await manager.query(
-            `UPDATE ${TABLE} SET "state" = $2, "writtenMarkdown" = $3, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
-            [data.incidentId.toString(), merged.state, incident.note],
+            `UPDATE ${TABLE} SET "state" = $2, "writtenMarkdown" = $3, "editingStartedMarkdown" = $4, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
+            [
+              data.incidentId.toString(),
+              merged.state,
+              incident.note,
+              rebaseEditingStartedMarkdown({
+                editingStartedMarkdown: row.editingStartedAt
+                  ? row.editingStartedMarkdown || ""
+                  : null,
+                writtenMarkdown: row.writtenMarkdown,
+                note: incident.note,
+              }),
+            ],
           );
         }
 
@@ -346,7 +500,7 @@ export class Service extends DatabaseService<Model> {
     incidentId: ObjectID;
     update: Uint8Array;
     userId: ObjectID | null;
-  }): Promise<void> {
+  }): Promise<boolean> {
     if (data.update.byteLength > MAX_POSTMORTEM_DOCUMENT_UPDATE_BYTES) {
       throw new PostmortemDocumentRefusedException(
         PostmortemDocumentRefusal.TooLarge,
@@ -363,8 +517,8 @@ export class Service extends DatabaseService<Model> {
       );
     }
 
-    await this.getRepository().manager.transaction(
-      async (manager: EntityManager): Promise<void> => {
+    return await this.getRepository().manager.transaction(
+      async (manager: EntityManager): Promise<boolean> => {
         const row: PostmortemDocumentRow | null = await this.lockRow(
           manager,
           data.incidentId,
@@ -377,10 +531,16 @@ export class Service extends DatabaseService<Model> {
           );
         }
 
-        const merged: Uint8Array = Y.mergeUpdates([
-          base64ToBytes(row.state),
-          data.update,
-        ]);
+        const stored: Uint8Array = base64ToBytes(row.state);
+        const merged: Uint8Array = Y.mergeUpdates([stored, data.update]);
+
+        // Nothing the document did not hold already: no edit, and nobody its editor.
+        if (
+          !addsContent(data.update, stored) &&
+          isSameDocumentState(stored, merged)
+        ) {
+          return false;
+        }
 
         if (merged.byteLength > MAX_POSTMORTEM_DOCUMENT_BYTES) {
           throw new PostmortemDocumentRefusedException(
@@ -416,6 +576,8 @@ export class Service extends DatabaseService<Model> {
             editor,
           ],
         );
+
+        return true;
       },
     );
   }
@@ -480,8 +642,19 @@ export class Service extends DatabaseService<Model> {
         }
 
         await manager.query(
-          `UPDATE ${TABLE} SET "state" = $2, "writtenMarkdown" = $3, "isWriteBackPending" = false, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
-          [data.incidentId.toString(), encodeYDocState(document), markdown],
+          `UPDATE ${TABLE} SET "state" = $2, "writtenMarkdown" = $3, "isWriteBackPending" = false, "editingStartedMarkdown" = $4, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
+          [
+            data.incidentId.toString(),
+            encodeYDocState(document),
+            markdown,
+            merged && row.editingStartedAt
+              ? rebaseEditingStartedMarkdown({
+                  editingStartedMarkdown: row.editingStartedMarkdown || "",
+                  writtenMarkdown: row.writtenMarkdown,
+                  note: incident.note,
+                })
+              : row.editingStartedMarkdown,
+          ],
         );
 
         return {
@@ -590,8 +763,19 @@ export class Service extends DatabaseService<Model> {
         }
 
         await manager.query(
-          `UPDATE ${TABLE} SET "state" = $2, "writtenMarkdown" = $3, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
-          [data.incidentId.toString(), merged.state, data.note],
+          `UPDATE ${TABLE} SET "state" = $2, "writtenMarkdown" = $3, "editingStartedMarkdown" = $4, "updatedAt" = now(), "version" = "version" + 1 WHERE "incidentId" = $1`,
+          [
+            data.incidentId.toString(),
+            merged.state,
+            data.note,
+            rebaseEditingStartedMarkdown({
+              editingStartedMarkdown: row.editingStartedAt
+                ? row.editingStartedMarkdown || ""
+                : null,
+              writtenMarkdown: row.writtenMarkdown,
+              note: data.note,
+            }),
+          ],
         );
 
         return merged.update;

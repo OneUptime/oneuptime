@@ -144,6 +144,9 @@ jobs:
           CONTIGUOUS_ORDER_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           CONTIGUOUS_ORDER_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           CONTIGUOUS_ORDER_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
+          COLLABORATIVE_POSTMORTEM_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
+          COLLABORATIVE_POSTMORTEM_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
+          COLLABORATIVE_POSTMORTEM_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
           CREATED_NOTIFICATION_HOLD_TEST_DATABASE_HOST: ${{ env.DATABASE_MIGRATIONS_HOST }}
           CREATED_NOTIFICATION_HOLD_TEST_DATABASE_NAME: ${{ env.DATABASE_NAME }}
           CREATED_NOTIFICATION_HOLD_TEST_DATABASE_PORT: ${{ env.DATABASE_MIGRATIONS_PORT }}
@@ -202,6 +205,7 @@ jobs:
           RUN_POSTGRES_CASCADE_RUNS_AND_FIXES_TESTS: "true"
           RUN_POSTGRES_CODE_TASK_TESTS: "true"
           RUN_POSTGRES_CONTIGUOUS_ORDER_TESTS: "true"
+          RUN_POSTGRES_COLLABORATIVE_POSTMORTEM_TESTS: "true"
           RUN_POSTGRES_CREATED_NOTIFICATION_HOLD_TESTS: "true"
           RUN_POSTGRES_DASHBOARD_PRIVATE_USER_TESTS: "true"
           RUN_POSTGRES_EPISODE_MEMBERS_BULK_ADD_TESTS: "true"
@@ -251,6 +255,7 @@ jobs:
         run: >-
           node --max-old-space-size=6144 node_modules/.bin/jest --runInBand --runTestsByPath
           Tests/Server/Services/CreatedNotificationHoldPostgres.test.ts
+          Tests/Server/Services/CollaborativePostmortemsPostgres.test.ts
           Tests/Server/Services/OwnerNotificationDeliveryPostgres.test.ts
           Tests/Server/Services/TelemetryUsageExceptionsPostgres.test.ts
           Tests/Server/Services/TelemetryIngestRefusalStretchPostgres.test.ts

@@ -113,6 +113,18 @@ export default class PostmortemCollaboration {
     Map<string, PostmortemDocumentMembership>
   >();
 
+  /*
+   * The page that speaks for each awareness client, by room, on this App
+   * server: the first to speak for a client keeps it until it says it left
+   * or leaves the room. Another page naming the same client is not heard
+   * for it - it could otherwise move someone else's cursor, or say they
+   * left when its own page closes.
+   */
+  private static awarenessSpeakers: Map<string, Map<number, string>> = new Map<
+    string,
+    Map<number, string>
+  >();
+
   private static pendingDeliveries: Map<string, PendingDelivery> = new Map<
     string,
     PendingDelivery
@@ -306,6 +318,11 @@ export default class PostmortemCollaboration {
     }
 
     rooms.delete(roomId);
+    this.releaseAwarenessClients(
+      roomId,
+      socket.id,
+      Array.from(membership.awarenessClients.keys()),
+    );
 
     if (membership.awarenessClients.size > 0) {
       this.queueEvent({
@@ -382,11 +399,17 @@ export default class PostmortemCollaboration {
     update: Uint8Array;
     userId: string;
   }): Promise<void> {
-    await IncidentPostmortemDocumentService.applyUpdate({
-      incidentId: new ObjectID(data.membership.incidentId),
-      update: data.update,
-      userId: new ObjectID(data.userId),
-    });
+    const isChanged: boolean =
+      await IncidentPostmortemDocumentService.applyUpdate({
+        incidentId: new ObjectID(data.membership.incidentId),
+        update: data.update,
+        userId: new ObjectID(data.userId),
+      });
+
+    // Nothing new: nothing to hand the others, nothing to write back.
+    if (!isChanged) {
+      return;
+    }
 
     this.queueEvent({
       tenantId: data.membership.tenantId,
@@ -411,12 +434,21 @@ export default class PostmortemCollaboration {
     membership: PostmortemDocumentMembership;
     update: Uint8Array;
   }): boolean {
-    const entries: Array<AwarenessEntry> | null = readAwarenessUpdate(
-      data.update,
+    const read: Array<AwarenessEntry> | null = readAwarenessUpdate(data.update);
+
+    if (!read) {
+      return false;
+    }
+
+    // Only the clients this page speaks for: never another page's.
+    const entries: Array<AwarenessEntry> = this.claimAwarenessClients(
+      data.membership.roomId,
+      data.socketId,
+      read,
     );
 
-    if (!entries) {
-      return false;
+    if (entries.length === 0) {
+      return true;
     }
 
     for (const entry of entries) {
@@ -440,6 +472,66 @@ export default class PostmortemCollaboration {
     });
 
     return true;
+  }
+
+  // The entries of the clients this page may speak for, claimed for it.
+  private static claimAwarenessClients(
+    roomId: string,
+    socketId: string,
+    entries: Array<AwarenessEntry>,
+  ): Array<AwarenessEntry> {
+    const speakers: Map<number, string> =
+      this.awarenessSpeakers.get(roomId) || new Map<number, string>();
+
+    const kept: Array<AwarenessEntry> = entries.filter(
+      (entry: AwarenessEntry): boolean => {
+        const speaker: string | undefined = speakers.get(entry.clientId);
+
+        if (speaker !== undefined && speaker !== socketId) {
+          return false;
+        }
+
+        if (entry.state === null) {
+          speakers.delete(entry.clientId);
+        } else {
+          speakers.set(entry.clientId, socketId);
+        }
+
+        return true;
+      },
+    );
+
+    if (speakers.size > 0) {
+      this.awarenessSpeakers.set(roomId, speakers);
+    } else {
+      this.awarenessSpeakers.delete(roomId);
+    }
+
+    return kept;
+  }
+
+  // A page that left the room speaks for none of its clients any more.
+  private static releaseAwarenessClients(
+    roomId: string,
+    socketId: string,
+    clientIds: Array<number>,
+  ): void {
+    const speakers: Map<number, string> | undefined =
+      this.awarenessSpeakers.get(roomId);
+
+    if (!speakers) {
+      return;
+    }
+
+    for (const clientId of clientIds) {
+      if (speakers.get(clientId) === socketId) {
+        speakers.delete(clientId);
+      }
+    }
+
+    if (speakers.size === 0) {
+      this.awarenessSpeakers.delete(roomId);
+    }
   }
 
   /*
@@ -748,6 +840,7 @@ export default class PostmortemCollaboration {
     this.pendingDeliveries.clear();
     this.writeBackTimers.clear();
     this.sessionTimers.clear();
+    this.awarenessSpeakers.clear();
     this.memberships = new WeakMap<
       PostmortemDocumentSocket,
       Map<string, PostmortemDocumentMembership>
