@@ -481,6 +481,80 @@ export default class PublicNoteApproval {
     return people;
   }
 
+  /*
+   * The people who can actually approve for a step right now: the people it
+   * names who currently hold an accepted membership in the project
+   * (`acceptedUserIds`, lower-cased), plus the accepted members of the teams
+   * it names (`teamMembers`, by team). Excludes pending invitees, former
+   * project members and empty or deleted teams. Deduplicated case-insensitively
+   * in the order named.
+   */
+  public static getActiveApproverIds(data: {
+    step: PublicNoteApprovalStepRule;
+    acceptedUserIds: ReadonlySet<string>;
+    teamMembers: Record<string, ReadonlyArray<string>>;
+  }): Array<string> {
+    const people: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    const add: (userId: string) => void = (userId: string): void => {
+      const key: string = userId.toLowerCase();
+
+      if (!key || seen.has(key)) {
+        return;
+      }
+
+      seen.add(key);
+      people.push(userId);
+    };
+
+    for (const userId of data.step.userIds) {
+      if (
+        data.acceptedUserIds.has(userId) ||
+        data.acceptedUserIds.has(userId.toLowerCase())
+      ) {
+        add(userId);
+      }
+    }
+
+    for (const teamId of data.step.teamIds) {
+      const members: ReadonlyArray<string> =
+        Object.prototype.hasOwnProperty.call(data.teamMembers, teamId)
+          ? data.teamMembers[teamId] || []
+          : [];
+
+      members.forEach(add);
+    }
+
+    return people;
+  }
+
+  /*
+   * The active approvers of a step who may approve this note right now:
+   * everyone in getActiveApproverIds less the person who sent the note and
+   * anyone who already approved an earlier step of this round.
+   */
+  public static getEligibleApproverIds(data: {
+    step: PublicNoteApprovalStepRule;
+    acceptedUserIds: ReadonlySet<string>;
+    teamMembers: Record<string, ReadonlyArray<string>>;
+    round: PublicNoteApprovalRound | null;
+  }): Array<string> {
+    const excluded: Set<string> = new Set<string>(
+      (data.round?.approvals || []).map((given: PublicNoteApprovalGiven) => {
+        return given.userId.toLowerCase();
+      }),
+    );
+
+    if (data.round?.submittedByUserId) {
+      excluded.add(data.round.submittedByUserId.toLowerCase());
+    }
+
+    return this.getActiveApproverIds(data).filter((userId: string): boolean => {
+      return !excluded.has(userId.toLowerCase());
+    });
+  }
+
   // A new round: the note, or its edit, sent for approval now.
   public static startRound(data: {
     now: Date;
