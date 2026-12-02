@@ -11,6 +11,7 @@ import {
 } from "@jest/globals";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
+  CommanderActionGrid,
   PAGE_AGAIN_ACTION_MIN_WIDTH,
   RESPONSE_ACTION_MIN_WIDTH,
   ResponseActions,
@@ -93,8 +94,47 @@ describe("The detail header", () => {
       fontWeight: "700",
     });
     expect(screen.getByText("Urgent")).toHaveStyle({
-      color: lightColors.textSecondary,
+      color: lightColors.severityCritical,
     });
+    expect(screen.getByTestId("detail-severity-pill")).toHaveStyle({
+      backgroundColor: lightColors.severityCriticalBg,
+    });
+  });
+
+  test("CommanderActionGrid renders accessible action tiles and fires presses", async () => {
+    const onState: jest.Mock = jest.fn();
+    const onOwners: jest.Mock = jest.fn();
+
+    await render(
+      <CommanderActionGrid
+        testID="test-commander-grid"
+        items={[
+          {
+            testID: "tile-state",
+            label: "State",
+            accessibilityLabel: "Change state",
+            icon: "swap-horizontal-outline",
+            onPress: onState,
+          },
+          {
+            testID: "tile-owners",
+            label: "Owners",
+            accessibilityLabel: "Manage owners",
+            icon: "people-outline",
+            disabled: true,
+            onPress: onOwners,
+          },
+        ]}
+      />,
+    );
+
+    expect(screen.getByTestId("test-commander-grid")).toBeTruthy();
+    await fireEvent.press(screen.getByRole("button", { name: "Change state" }));
+    await fireEvent.press(
+      screen.getByRole("button", { name: "Manage owners" }),
+    );
+    expect(onState).toHaveBeenCalledTimes(1);
+    expect(onOwners).not.toHaveBeenCalled();
   });
 
   test("the state pill carries the server colour as a dot, not as text colour", async () => {

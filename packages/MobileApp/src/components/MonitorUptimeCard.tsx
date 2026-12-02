@@ -424,6 +424,14 @@ export default function MonitorUptimeCard({
                 ? `Down ${formatCompactDowntime(win.metrics.downtimeSeconds)}`
                 : "No downtime";
 
+            const windowToneColor: string = getUptimeTextColor(
+              win.metrics,
+              theme,
+            );
+            const hasHealthTint: boolean =
+              win.metrics.hasData &&
+              windowToneColor !== theme.colors.textTertiary;
+
             return (
               <View
                 key={win.key}
@@ -434,18 +442,44 @@ export default function MonitorUptimeCard({
                   flex: 1,
                   padding: spacing.sm + 2,
                   borderRadius: radius.md,
-                  backgroundColor: theme.colors.backgroundPrimary,
+                  backgroundColor: hasHealthTint
+                    ? withAlpha(windowToneColor, theme.dark ? 0.12 : 0.06)
+                    : theme.colors.backgroundPrimary,
+                  borderWidth: 1,
+                  borderColor: hasHealthTint
+                    ? withAlpha(windowToneColor, theme.dark ? 0.28 : 0.18)
+                    : theme.colors.borderSubtle,
                   gap: 2,
                 }}
               >
-                <AppText variant="caption" tone="secondary">
-                  {win.label}
-                </AppText>
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    gap: spacing.xs,
+                  }}
+                >
+                  <AppText variant="caption" tone="secondary" weight="600">
+                    {win.label}
+                  </AppText>
+                  <View
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: 3,
+                      backgroundColor: windowToneColor,
+                    }}
+                  />
+                </View>
                 <AppText
                   variant="headline"
-                  weight="700"
-                  color={getUptimeTextColor(win.metrics, theme)}
-                  style={{ fontVariant: ["tabular-nums"] }}
+                  weight="800"
+                  color={windowToneColor}
+                  style={{
+                    fontVariant: ["tabular-nums"],
+                    letterSpacing: -0.3,
+                  }}
                 >
                   {win.metrics.valueText}
                 </AppText>
@@ -489,8 +523,8 @@ export default function MonitorUptimeCard({
                   style={({ pressed }: { pressed: boolean }): ViewStyle => {
                     return {
                       flex: 1,
-                      height: isSelected ? 30 : 24,
-                      borderRadius: 2,
+                      height: isSelected ? 30 : 26,
+                      borderRadius: 3,
                       backgroundColor: barColor,
                       opacity:
                         pressed || (selectedDayIndex !== null && !isSelected)
@@ -519,6 +553,11 @@ export default function MonitorUptimeCard({
                 backgroundColor: withAlpha(
                   getBarColor(selectedDay.state, theme),
                   theme.dark ? 0.2 : 0.1,
+                ),
+                borderWidth: 1,
+                borderColor: withAlpha(
+                  getBarColor(selectedDay.state, theme),
+                  theme.dark ? 0.34 : 0.22,
                 ),
               }}
             >
