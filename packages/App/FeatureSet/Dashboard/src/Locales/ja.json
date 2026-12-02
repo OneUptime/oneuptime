@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "固定出力としてコピー",
   "Insert step": "ステップを挿入",
   "Run step": "ステップを実行",
-  "Step actions": "ステップのアクション"
+  "Step actions": "ステップのアクション",
+  "Copy raw": "生データをコピー",
+  "Copy the source-mapped stack trace": "ソースマップ適用済みのスタックトレースをコピー",
+  "Exception event recorded on this span": "このスパンで例外イベントが記録されました",
+  "Hide minimap": "ミニマップを非表示",
+  "Infrastructure map minimap": "インフラストラクチャマップのミニマップ",
+  "Service map minimap": "サービスマップのミニマップ",
+  "Show minimap": "ミニマップを表示",
+  "Step through error spans": "エラースパンを順に切り替え",
+  "Visible on {{count}} status pages_one": "{{count}} 件のステータスページに表示",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

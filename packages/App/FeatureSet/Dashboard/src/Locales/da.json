@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Kopiér som fastgjort output",
   "Insert step": "Indsæt trin",
   "Run step": "Kør trin",
-  "Step actions": "Trinhandlinger"
+  "Step actions": "Trinhandlinger",
+  "Copy raw": "Kopiér rå",
+  "Copy the source-mapped stack trace": "Kopiér den source-mappede stack trace",
+  "Exception event recorded on this span": "Undtagelseshændelse registreret på dette span",
+  "Hide minimap": "Skjul oversigtskort",
+  "Infrastructure map minimap": "Oversigtskort for infrastrukturkort",
+  "Service map minimap": "Oversigtskort for tjenestekort",
+  "Show minimap": "Vis oversigtskort",
+  "Step through error spans": "Gennemgå fejl-spans",
+  "Visible on {{count}} status pages_one": "Synlig på {{count}} statusside",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

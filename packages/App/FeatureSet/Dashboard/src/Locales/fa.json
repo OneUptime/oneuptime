@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "کپی به عنوان خروجی سنجاق‌شده",
   "Insert step": "درج گام",
   "Run step": "اجرای گام",
-  "Step actions": "اقدام‌های گام"
+  "Step actions": "اقدام‌های گام",
+  "Copy raw": "کپی خام",
+  "Copy the source-mapped stack trace": "کپی ردیابی پشته نگاشت‌شده با source map",
+  "Exception event recorded on this span": "رویداد استثنا روی این اسپن ثبت شده است",
+  "Hide minimap": "پنهان کردن نقشهٔ کوچک",
+  "Infrastructure map minimap": "نقشهٔ کوچک نقشهٔ زیرساخت",
+  "Service map minimap": "نقشهٔ کوچک نقشهٔ سرویس‌ها",
+  "Show minimap": "نمایش نقشهٔ کوچک",
+  "Step through error spans": "جابه‌جایی میان اسپن‌های دارای خطا",
+  "Visible on {{count}} status pages_one": "قابل مشاهده در {{count}} صفحهٔ وضعیت",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

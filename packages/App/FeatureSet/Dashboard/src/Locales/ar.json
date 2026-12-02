@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "نسخ كمخرجات مثبّتة",
   "Insert step": "إدراج خطوة",
   "Run step": "تشغيل الخطوة",
-  "Step actions": "إجراءات الخطوة"
+  "Step actions": "إجراءات الخطوة",
+  "Copy raw": "نسخ الخام",
+  "Copy the source-mapped stack trace": "نسخ تتبع المكدس المُعيَّن بخريطة المصدر",
+  "Exception event recorded on this span": "تم تسجيل حدث استثناء في هذا الامتداد",
+  "Hide minimap": "إخفاء الخريطة المصغّرة",
+  "Infrastructure map minimap": "الخريطة المصغّرة لخريطة البنية التحتية",
+  "Service map minimap": "الخريطة المصغّرة لخريطة الخدمات",
+  "Show minimap": "إظهار الخريطة المصغّرة",
+  "Step through error spans": "التنقل بين امتدادات الأخطاء",
+  "Visible on {{count}} status pages_one": "ظاهرة على صفحة حالة واحدة ({{count}})",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

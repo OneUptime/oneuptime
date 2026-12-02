@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "पिन किए गए आउटपुट के रूप में कॉपी करें",
   "Insert step": "चरण सम्मिलित करें",
   "Run step": "चरण चलाएँ",
-  "Step actions": "चरण क्रियाएँ"
+  "Step actions": "चरण क्रियाएँ",
+  "Copy raw": "रॉ कॉपी करें",
+  "Copy the source-mapped stack trace": "सोर्स-मैप्ड स्टैक ट्रेस कॉपी करें",
+  "Exception event recorded on this span": "इस स्पैन पर अपवाद ईवेंट दर्ज किया गया है",
+  "Hide minimap": "मिनिमैप छिपाएँ",
+  "Infrastructure map minimap": "बुनियादी ढांचा मानचित्र मिनिमैप",
+  "Service map minimap": "सेवा मानचित्र मिनिमैप",
+  "Show minimap": "मिनिमैप दिखाएँ",
+  "Step through error spans": "त्रुटि स्पैन के बीच आगे-पीछे जाएँ",
+  "Visible on {{count}} status pages_one": "{{count}} स्थिति पृष्ठ पर दृश्यमान",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

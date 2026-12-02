@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Kopiëren als vastgezette uitvoer",
   "Insert step": "Stap invoegen",
   "Run step": "Stap uitvoeren",
-  "Step actions": "Stapacties"
+  "Step actions": "Stapacties",
+  "Copy raw": "Onbewerkt kopiëren",
+  "Copy the source-mapped stack trace": "De source-mapped stacktrace kopiëren",
+  "Exception event recorded on this span": "Uitzonderingsgebeurtenis vastgelegd op deze span",
+  "Hide minimap": "Minimap verbergen",
+  "Infrastructure map minimap": "Minimap van infrastructuurkaart",
+  "Service map minimap": "Minimap van servicekaart",
+  "Show minimap": "Minimap tonen",
+  "Step through error spans": "Door fout-spans navigeren",
+  "Visible on {{count}} status pages_one": "Zichtbaar op {{count}} statuspagina",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

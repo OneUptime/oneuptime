@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Copy as pinned output",
   "Insert step": "Insert step",
   "Run step": "Run step",
-  "Step actions": "Step actions"
+  "Step actions": "Step actions",
+  "Copy raw": "Copy raw",
+  "Copy the source-mapped stack trace": "Copy the source-mapped stack trace",
+  "Exception event recorded on this span": "Exception event recorded on this span",
+  "Hide minimap": "Hide minimap",
+  "Infrastructure map minimap": "Infrastructure map minimap",
+  "Service map minimap": "Service map minimap",
+  "Show minimap": "Show minimap",
+  "Step through error spans": "Step through error spans",
+  "Visible on {{count}} status pages_one": "Visible on {{count}} status page",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }
