@@ -381,6 +381,15 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
       return reply({ pages: open ? [{ executionLogId: "page-again-" + onCallPage[2], preview: { policyName: "Primary response" }, sentence: "This will immediately page level 2, without waiting.", isPageAgain: true }] : [] });
     }
     if (url.pathname === "/api/status") { return reply({ status: "ok" }); }
+    if (url.pathname === `/api/user/${user._id}/get-item`) {
+      return reply({
+        _id: user._id,
+        name: user.name,
+        email: user.email,
+        timezone: "America/Los_Angeles",
+        isMasterAdmin: false,
+      });
+    }
     if (url.pathname === "/identity/login") {
       if (loginMode === "two-factor") { return reply({ ...user, _miscData: { totpAuthList: [{ _id: "totp-1", name: "Authenticator app" }], backupCodeCount: 8 } }); }
       if (loginMode === "enrolment") { return reply({ ...user, _miscData: { twoFactorEnrolmentRequired: true, twoFactorAuthId: "totp-1", twoFactorOtpUrl: "otpauth://totp/OneUptime:alex%40example.test?secret=JBSWY3DPEHPK3PXP&issuer=OneUptime" } }); }

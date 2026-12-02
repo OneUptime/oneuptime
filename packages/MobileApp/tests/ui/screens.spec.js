@@ -46,7 +46,9 @@ async function bottomClearance(page) {
     const scroller = scrollers.sort((a, b) => { return b.clientHeight - a.clientHeight; })[0];
     if (!scroller) { return null; }
     scroller.scrollTop = scroller.scrollHeight;
-    const navigation = document.querySelector('[role="tablist"]:not([aria-label="Inbox categories"])');
+    const navigation = Array.from(document.querySelectorAll('[role="tablist"]')).find((element) => {
+      return !element.closest('[aria-hidden="true"]') && element.textContent?.includes("Home") && element.textContent?.includes("Settings");
+    });
     const controls = Array.from(scroller.querySelectorAll('[role="button"], input, [role="radio"]')).filter((control) => {
       const rect = control.getBoundingClientRect();
       return rect.width > 0 && rect.height > 0;
@@ -126,7 +128,13 @@ test("main screens, searching, project switching and cold restoration", async ({
   await page.reload();
   await expect(page.getByRole("button", { name: /^Switch project, current project/ })).toContainText(projects[1].name);
   await expect(page.getByText("Overview", { exact: true })).toBeVisible();
-  const operational = requests.slice(beforeReload).filter((request) => { return request.path.startsWith("/api/") && request.path !== "/api/project/get-list"; });
+  const operational = requests.slice(beforeReload).filter((request) => {
+    return (
+      request.path.startsWith("/api/") &&
+      request.path !== "/api/project/get-list" &&
+      !request.path.startsWith("/api/user/")
+    );
+  });
   expect(operational.length).toBeGreaterThan(0);
   for (const request of operational) {
     expect(request.projectId).toBe(projects[1]._id);
