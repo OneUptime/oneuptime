@@ -4,6 +4,8 @@ import React, {
   useState,
   useEffect,
   useCallback,
+  useMemo,
+  useRef,
   ReactNode,
 } from "react";
 import { getTokens } from "../storage/keychain";
@@ -38,6 +40,7 @@ import {
 } from "../sso/session";
 import { clearAllSsoDenials } from "../sso/ssoDenials";
 import { clearAllProjectPermissions } from "../api/projectPermissions";
+import { clearPendingDeepLink } from "../navigation/deepLinking";
 import {
   signInWithPasskey,
   discardPasskeySession,
@@ -228,6 +231,14 @@ export function AuthProvider({
    * else, ever.
    */
   const [heldUser, setHeldUser] = useState<LoginResponse["user"] | null>(null);
+  const heldUserRef: React.MutableRefObject<LoginResponse["user"] | null> =
+    useRef<LoginResponse["user"] | null>(null);
+
+  const updateHeldUser: (next: LoginResponse["user"] | null) => void =
+    useCallback((next: LoginResponse["user"] | null): void => {
+      heldUserRef.current = next;
+      setHeldUser(next);
+    }, []);
 
   const [pendingBackupCodes, setPendingBackupCodes] =
     useState<Array<string> | null>(null);
@@ -279,6 +290,8 @@ export function AuthProvider({
 
           if (completed.status === "success") {
             setIsAuthenticated(true);
+            await getSsoTokens();
+            await getGlobalSsoToken();
             setIsLoading(false);
             return;
           }
@@ -343,8 +356,16 @@ export function AuthProvider({
       clearPersistedQueryCache();
       clearOfflineMutationQueue();
 
-      // And what the departing person may do, for the same reason.
+      /*
+       * Clear SSO tokens, denials, permissions, and deferred deep links so a
+       * subsequent user on a shared handset cannot inherit them.
+       */
+      void clearAllSsoTokens().catch((): void => {
+        // Best-effort disk wipe; in-memory SSO caches are cleared synchronously.
+      });
+      clearAllSsoDenials();
       clearAllProjectPermissions();
+      clearPendingDeepLink();
     });
   }, []);
 
@@ -363,7 +384,7 @@ export function AuthProvider({
          * back to this screen, including the ones nobody has thought of yet.
          */
         setPendingTwoFactor(null);
-        setHeldUser(null);
+        updateHeldUser(null);
         setPendingBackupCodes(null);
 
         const response: LoginResponse = await apiLogin(email, password);
@@ -417,7 +438,7 @@ export function AuthProvider({
     ): Promise<LoginResponse | null> => {
       const forgetPendingSignIn: () => void = (): void => {
         setPendingTwoFactor(null);
-        setHeldUser(null);
+        updateHeldUser(null);
         setPendingBackupCodes(null);
       };
 
@@ -442,9 +463,9 @@ export function AuthProvider({
 
   const cancelTwoFactor: () => void = useCallback((): void => {
     setPendingTwoFactor(null);
-    setHeldUser(null);
+    updateHeldUser(null);
     setPendingBackupCodes(null);
-  }, []);
+  }, [updateHeldUser]);
 
   /*
    * What every second step funnels through.
@@ -477,7 +498,7 @@ export function AuthProvider({
 
       setPendingTwoFactor(null);
 
-      setHeldUser(response.user);
+      updateHeldUser(response.user);
 
       if (response.backupCodes && response.backupCodes.length > 0) {
         setPendingBackupCodes(response.backupCodes);
@@ -502,15 +523,13 @@ export function AuthProvider({
      */
     setPendingBackupCodes(null);
 
-    setHeldUser((current: LoginResponse["user"] | null) => {
-      if (current) {
-        setUser(current);
-        setIsAuthenticated(true);
-      }
-
-      return null;
-    });
-  }, []);
+    const current: LoginResponse["user"] | null = heldUserRef.current;
+    updateHeldUser(null);
+    if (current) {
+      setUser(current);
+      setIsAuthenticated(true);
+    }
+  }, [updateHeldUser]);
 
   const verifyTotpAuth: (data: {
     twoFactorAuthId: string;
@@ -651,11 +670,12 @@ export function AuthProvider({
      */
     clearPersistedQueryCache();
     clearOfflineMutationQueue();
+    clearPendingDeepLink();
 
     setIsAuthenticated(false);
     setUser(null);
     setPendingTwoFactor(null);
-    setHeldUser(null);
+    updateHeldUser(null);
     setPendingBackupCodes(null);
 
     /*
@@ -666,33 +686,52 @@ export function AuthProvider({
     setSessionEndReason(null);
   }, []);
 
+  const contextValue: AuthContextValue = useMemo((): AuthContextValue => {
+    return {
+      isAuthenticated,
+      isLoading,
+      needsServerUrl,
+      user,
+      login,
+      loginWithPasskey,
+      logout,
+      setNeedsServerUrl,
+      setIsAuthenticated,
+      sessionEndReason,
+      pendingTwoFactor,
+      pendingBackupCodes,
+      showBackupCodes,
+      pendingLoginUserId: heldUser?._id || null,
+      cancelTwoFactor,
+      verifyTotpAuth,
+      verifyBackupCode,
+      verifyTotpEnrolment,
+      enrolPasskey,
+      completePendingLogin,
+    };
+  }, [
+    isAuthenticated,
+    isLoading,
+    needsServerUrl,
+    user,
+    login,
+    loginWithPasskey,
+    logout,
+    sessionEndReason,
+    pendingTwoFactor,
+    pendingBackupCodes,
+    showBackupCodes,
+    heldUser,
+    cancelTwoFactor,
+    verifyTotpAuth,
+    verifyBackupCode,
+    verifyTotpEnrolment,
+    enrolPasskey,
+    completePendingLogin,
+  ]);
+
   return (
-    <AuthContext.Provider
-      value={{
-        isAuthenticated,
-        isLoading,
-        needsServerUrl,
-        user,
-        login,
-        loginWithPasskey,
-        logout,
-        setNeedsServerUrl,
-        setIsAuthenticated,
-        sessionEndReason,
-        pendingTwoFactor,
-        pendingBackupCodes,
-        showBackupCodes,
-        pendingLoginUserId: heldUser?._id || null,
-        cancelTwoFactor,
-        verifyTotpAuth,
-        verifyBackupCode,
-        verifyTotpEnrolment,
-        enrolPasskey,
-        completePendingLogin,
-      }}
-    >
-      {children}
-    </AuthContext.Provider>
+    <AuthContext.Provider value={contextValue}>{children}</AuthContext.Provider>
   );
 }
 

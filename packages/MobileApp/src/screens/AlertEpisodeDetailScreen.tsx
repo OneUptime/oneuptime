@@ -25,6 +25,15 @@ import {
   changeAlertEpisodeState,
   createAlertEpisodeNote,
 } from "../api/alertEpisodes";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { toPlainText } from "../utils/text";
@@ -155,6 +164,12 @@ export default function AlertEpisodeDetailScreen({
     ]);
   });
 
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "alert-episode",
+    episodeId,
+  );
+
   const handleStateChange: (
     stateId: string,
     stateName: string,
@@ -180,29 +195,30 @@ export default function AlertEpisodeDetailScreen({
       }
       setChangingState(true);
       try {
-        await changeAlertEpisodeState(projectId, episodeId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-episode-state-change",
+            projectId,
+            episodeId,
+            alertStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeAlertEpisodeState(projectId, episodeId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([refetchEpisode(), refetchTimeline(), refetchFeed()]);
-        await queryClient.invalidateQueries({
-          queryKey: ["alert-episodes"],
-        });
-        /*
-         * The episode list is not the only list this just falsified. An
-         * episode is a bundle of alerts, and changing the episode's state
-         * changes the state of every alert inside it server-side - so the
-         * moment a responder resolves an episode, every cached row on the
-         * Alerts tab that belongs to it is wrong.
-         *
-         * Invalidating only ["alert-episodes"] left the responder returning
-         * to a list where the episode reads Resolved and its member alerts
-         * still read as open. On an on-call app that is not cosmetic: an
-         * alert that looks unresolved is an alert somebody goes and works,
-         * or one that makes a responder doubt that their resolve landed. The
-         * alert detail screen already invalidates ["alerts"] after the same
-         * kind of state change; the episode screen has the same duty and had
-         * simply never been given it.
-         */
-        await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        if (outcome.status === "completed") {
+          await Promise.all([
+            refetchEpisode(),
+            refetchTimeline(),
+            refetchFeed(),
+          ]);
+          await queryClient.invalidateQueries({
+            queryKey: ["alert-episodes"],
+          });
+          await queryClient.invalidateQueries({ queryKey: ["alerts"] });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
@@ -220,6 +236,8 @@ export default function AlertEpisodeDetailScreen({
       refetchTimeline,
       refetchFeed,
       queryClient,
+      successFeedback,
+      errorFeedback,
     ],
   );
 
@@ -281,16 +299,37 @@ export default function AlertEpisodeDetailScreen({
     async (noteText: string) => {
       setSubmittingNote(true);
       try {
-        await createAlertEpisodeNote(projectId, episodeId, noteText);
-        await refetchNotes();
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "alert-episode-note",
+            projectId,
+            episodeId,
+            note: noteText,
+          },
+          () => {
+            return createAlertEpisodeNote(projectId, episodeId, noteText);
+          },
+        );
+        await successFeedback();
+        if (outcome.status === "completed") {
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+        }
         setNoteModalVisible(false);
       } catch {
+        await errorFeedback();
         Alert.alert("Error", "Failed to add note.");
       } finally {
         setSubmittingNote(false);
       }
     },
-    [projectId, episodeId, refetchNotes],
+    [
+      projectId,
+      episodeId,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+    ],
   );
 
   /*
@@ -483,6 +522,15 @@ export default function AlertEpisodeDetailScreen({
           retryLabel="Retry actions"
           onRetry={refetchStates}
           error={statesFailure}
+        />
+      ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
         />
       ) : null}
       <ResponseGuidance

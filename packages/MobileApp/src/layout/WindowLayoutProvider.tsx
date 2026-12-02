@@ -77,11 +77,15 @@ function useInsetsInContext(): LayoutInsets {
 function useComputedWindowLayout(
   report: FoldReport | null = null,
   preferredListPaneWidth: number | null = null,
-): WindowLayout {
+  skip: boolean = false,
+): WindowLayout | null {
   const { width, height } = useWindowDimensions();
   const insets: LayoutInsets = useInsetsInContext();
 
-  return useMemo((): WindowLayout => {
+  return useMemo((): WindowLayout | null => {
+    if (skip) {
+      return null;
+    }
     const posture: WindowPosture = report
       ? getWindowPosture(report, { width, height })
       : UNKNOWN_POSTURE;
@@ -96,6 +100,7 @@ function useComputedWindowLayout(
       { posture, preferredListPaneWidth },
     );
   }, [
+    skip,
     width,
     height,
     insets.top,
@@ -201,7 +206,8 @@ export function WindowLayoutProvider({
   const layout: WindowLayout = useComputedWindowLayout(
     report,
     preferredListPaneWidth,
-  );
+    false,
+  )!;
   const control: ListPaneWidthControl = useMemo((): ListPaneWidthControl => {
     return { setPreferredListPaneWidth };
   }, [setPreferredListPaneWidth]);
@@ -225,8 +231,12 @@ export function WindowLayoutProvider({
  */
 export function useWindowLayout(): WindowLayout {
   const provided: WindowLayout | null = useContext(WindowLayoutContext);
-  const computed: WindowLayout = useComputedWindowLayout();
-  return provided ?? computed;
+  const computed: WindowLayout | null = useComputedWindowLayout(
+    null,
+    null,
+    provided !== null,
+  );
+  return provided ?? computed!;
 }
 
 /** Moves the divider between a list and its detail (see ListPaneWidthControl). */

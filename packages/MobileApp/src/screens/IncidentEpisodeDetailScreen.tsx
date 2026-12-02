@@ -25,6 +25,15 @@ import {
   changeIncidentEpisodeState,
   createIncidentEpisodeNote,
 } from "../api/incidentEpisodes";
+import {
+  executeOrQueueMutation,
+  type ExecuteOrQueueResult,
+} from "../api/offlineMutationQueue";
+import {
+  useOfflineMutationQueue,
+  type UseOfflineMutationQueueResult,
+} from "../hooks/useOfflineMutationQueue";
+import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { toPlainText } from "../utils/text";
@@ -158,6 +167,12 @@ export default function IncidentEpisodeDetailScreen({
     ]);
   });
 
+  const offlineQueue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
+  const hasQueuedChanges: boolean = offlineQueue.hasPendingForRecord(
+    "incident-episode",
+    episodeId,
+  );
+
   const handleStateChange: (
     stateId: string,
     stateName: string,
@@ -185,29 +200,37 @@ export default function IncidentEpisodeDetailScreen({
       }
       setChangingState(true);
       try {
-        await changeIncidentEpisodeState(projectId, episodeId, stateId);
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-episode-state-change",
+            projectId,
+            episodeId,
+            incidentStateId: stateId,
+            stateName,
+          },
+          () => {
+            return changeIncidentEpisodeState(projectId, episodeId, stateId);
+          },
+        );
         await successFeedback();
-        await Promise.all([refetchEpisode(), refetchTimeline(), refetchFeed()]);
-        await queryClient.invalidateQueries({
-          queryKey: ["incident-episodes"],
-        });
-        /*
-         * The episode list is not the only list this just falsified. An
-         * episode is a bundle of incidents, and changing the episode's state
-         * changes the state of every incident inside it server-side - so the
-         * moment a responder resolves an episode, every cached row on the
-         * Incidents tab that belongs to it is wrong.
-         *
-         * Invalidating only ["incident-episodes"] left the responder
-         * returning to a list where the episode reads Resolved and its member
-         * incidents still read as open. On an on-call app that is not
-         * cosmetic: an incident that looks unresolved is an incident somebody
-         * goes and works, or one that makes a responder doubt that their
-         * resolve landed. The incident detail screen already invalidates
-         * ["incidents"] after the same kind of state change; the episode
-         * screen has the same duty and had simply never been given it.
-         */
-        await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        if (outcome.status === "completed") {
+          await Promise.all([
+            refetchEpisode(),
+            refetchTimeline(),
+            refetchFeed(),
+          ]);
+          await queryClient.invalidateQueries({
+            queryKey: ["incident-episodes"],
+          });
+          /*
+           * The episode list is not the only list this just falsified. An
+           * episode is a bundle of incidents, and changing the episode's state
+           * changes the state of every incident inside it server-side - so the
+           * moment a responder resolves an episode, every cached row on the
+           * Incidents tab that belongs to it is wrong.
+           */
+          await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+        }
       } catch {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
@@ -225,6 +248,8 @@ export default function IncidentEpisodeDetailScreen({
       refetchTimeline,
       refetchFeed,
       queryClient,
+      successFeedback,
+      errorFeedback,
     ],
   );
 
@@ -287,16 +312,37 @@ export default function IncidentEpisodeDetailScreen({
     async (noteText: string): Promise<void> => {
       setSubmittingNote(true);
       try {
-        await createIncidentEpisodeNote(projectId, episodeId, noteText);
-        await refetchNotes();
+        const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+          {
+            type: "incident-episode-note",
+            projectId,
+            episodeId,
+            note: noteText,
+          },
+          () => {
+            return createIncidentEpisodeNote(projectId, episodeId, noteText);
+          },
+        );
+        await successFeedback();
+        if (outcome.status === "completed") {
+          await Promise.allSettled([refetchNotes(), refetchFeed()]);
+        }
         setNoteModalVisible(false);
       } catch {
+        await errorFeedback();
         Alert.alert("Error", "Failed to add note.");
       } finally {
         setSubmittingNote(false);
       }
     },
-    [projectId, episodeId, refetchNotes],
+    [
+      projectId,
+      episodeId,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+    ],
   );
 
   /*
@@ -493,6 +539,15 @@ export default function IncidentEpisodeDetailScreen({
           retryLabel="Retry actions"
           onRetry={refetchStates}
           error={statesFailure}
+        />
+      ) : null}
+      {hasQueuedChanges ? (
+        <Banner
+          testID="queued-sync-banner"
+          tone="info"
+          icon="cloud-upload-outline"
+          message="Queued — will sync when online"
+          style={{ marginBottom: spacing.lg }}
         />
       ) : null}
       <ResponseGuidance

@@ -245,14 +245,12 @@ async function postIdentity(
     { ...(extra || {}), data },
     {
       /*
-       * The URL above is already absolute, so no base is needed. The empty
-       * string is kept because the request interceptor fills in an ABSENT
-       * baseURL from the stored server URL -- and "" is falsy, so it is
-       * overwritten anyway. Harmless either way, and stated here because the
-       * option reads like a guard that does something.
+       * The URL above is already absolute, so no base is needed. Unauthenticated
+       * identity requests must never trigger a 401 token refresh or endSession().
        */
       baseURL: "",
-    },
+      skipAuthRefresh: true,
+    } as Record<string, unknown>,
   );
 
   return response.data as Record<string, unknown>;
