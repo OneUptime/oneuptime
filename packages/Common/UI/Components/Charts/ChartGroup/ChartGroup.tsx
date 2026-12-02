@@ -257,7 +257,8 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const label: string = translator.translateText("View metric details");
+    const label: string =
+      translator.translateText("View metric details") || "View metric details";
 
     return (
       <Tooltip text="View metric details">
@@ -288,7 +289,9 @@ const ChartGroup: FunctionComponent<ComponentProps> = (
       return <></>;
     }
 
-    const label: string = translator.translateText("Open in Metric Explorer");
+    const label: string =
+      translator.translateText("Open in Metric Explorer") ||
+      "Open in Metric Explorer";
 
     return (
       <Tooltip text="Open in Metric Explorer">

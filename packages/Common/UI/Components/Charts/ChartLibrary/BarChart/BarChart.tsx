@@ -527,7 +527,7 @@ const Legend: React.ForwardRefExoticComponent<
           >
             <ScrollButton
               icon={RiArrowLeftSLine}
-              ariaLabel={translator.translateText("Previous")}
+              ariaLabel={translator.translateText("Previous") || "Previous"}
               onClick={() => {
                 setIsKeyDowned(null);
                 scrollToTest("left");
@@ -536,7 +536,7 @@ const Legend: React.ForwardRefExoticComponent<
             />
             <ScrollButton
               icon={RiArrowRightSLine}
-              ariaLabel={translator.translateText("Next")}
+              ariaLabel={translator.translateText("Next") || "Next"}
               onClick={() => {
                 setIsKeyDowned(null);
                 scrollToTest("right");

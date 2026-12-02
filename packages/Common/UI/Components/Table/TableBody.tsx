@@ -50,10 +50,22 @@ export interface ComponentProps<T extends GenericObject> {
   isBulkActionsEnabled?: undefined | boolean;
   onItemSelected?:
     | undefined
-    | ((item: T, options?: { shiftKey?: boolean; rowIndex?: number }) => void);
+    | ((
+        item: T,
+        options?: {
+          shiftKey?: boolean | undefined;
+          rowIndex?: number | undefined;
+        },
+      ) => void);
   onItemDeselected?:
     | undefined
-    | ((item: T, options?: { shiftKey?: boolean; rowIndex?: number }) => void);
+    | ((
+        item: T,
+        options?: {
+          shiftKey?: boolean | undefined;
+          rowIndex?: number | undefined;
+        },
+      ) => void);
   selectedItems: Array<T>;
   activeRowIndex?: number | null | undefined;
   matchBulkSelectedItemByField: keyof T | undefined; // which field to use to match selected items. For exmaple this could be '_id'

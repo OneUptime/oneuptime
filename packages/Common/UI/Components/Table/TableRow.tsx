@@ -153,10 +153,22 @@ export interface ComponentProps<T extends GenericObject> {
   isBulkActionsEnabled?: undefined | boolean;
   onItemSelected?:
     | undefined
-    | ((item: T, options?: { shiftKey?: boolean; rowIndex?: number }) => void);
+    | ((
+        item: T,
+        options?: {
+          shiftKey?: boolean | undefined;
+          rowIndex?: number | undefined;
+        },
+      ) => void);
   onItemDeselected?:
     | undefined
-    | ((item: T, options?: { shiftKey?: boolean; rowIndex?: number }) => void);
+    | ((
+        item: T,
+        options?: {
+          shiftKey?: boolean | undefined;
+          rowIndex?: number | undefined;
+        },
+      ) => void);
   isItemSelected?: boolean | undefined;
   /*
    * Keyboard active-row highlight (j/k navigation) and this row's index in the

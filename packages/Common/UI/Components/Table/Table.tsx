@@ -1301,11 +1301,17 @@ const Table: TableFunction = <T extends GenericObject>(
   const applyBulkSelectionChange: (
     item: T,
     shouldSelect: boolean,
-    options?: { shiftKey?: boolean; rowIndex?: number },
+    options?: {
+      shiftKey?: boolean | undefined;
+      rowIndex?: number | undefined;
+    },
   ) => void = (
     item: T,
     shouldSelect: boolean,
-    options?: { shiftKey?: boolean; rowIndex?: number },
+    options?: {
+      shiftKey?: boolean | undefined;
+      rowIndex?: number | undefined;
+    },
   ): void => {
     const rowIndex: number =
       options?.rowIndex !== undefined
@@ -1473,13 +1479,19 @@ const Table: TableFunction = <T extends GenericObject>(
         hasEndFiller={hasEndFiller}
         onItemSelected={(
           item: T,
-          options?: { shiftKey?: boolean; rowIndex?: number },
+          options?: {
+            shiftKey?: boolean | undefined;
+            rowIndex?: number | undefined;
+          },
         ) => {
           applyBulkSelectionChange(item, true, options);
         }}
         onItemDeselected={(
           item: T,
-          options?: { shiftKey?: boolean; rowIndex?: number },
+          options?: {
+            shiftKey?: boolean | undefined;
+            rowIndex?: number | undefined;
+          },
         ) => {
           applyBulkSelectionChange(item, false, options);
         }}
