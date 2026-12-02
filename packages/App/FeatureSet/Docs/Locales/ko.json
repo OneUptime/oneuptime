@@ -87,7 +87,20 @@
     "footerTagline": "오픈 소스 가시성, 모니터링 및 인시던트 관리.",
     "support": "지원",
     "llmsTxt": "llms.txt",
-    "footerAria": "사이트 푸터"
+    "footerAria": "사이트 푸터",
+    "hubBadge": "OneUptime 문서",
+    "hubSubtitle": "웹사이트 모니터링, 마이크로서비스 추적, 온콜 알림, 상태 페이지 게시까지 — 오픈소스로 몇 분 만에 시작하세요.",
+    "hubCtaQuickstart": "5분 빠른 시작",
+    "hubSearchPrompt": "가이드, OpenTelemetry, 알림, Terraform 또는 API 검색...",
+    "hubPopularTopics": "인기:",
+    "hubQuickLaunchTitle": "빠른 실행",
+    "hubQuickLaunchSubtitle": "명령어 하나로 OneUptime을 실행하거나 툴체인에 연결하세요.",
+    "filterNavigation": "탐색 필터링...",
+    "filterNoMatches": "일치하는 페이지가 없습니다",
+    "toggleWrap": "줄 바꿈 전환",
+    "linkCopied": "링크 복사됨",
+    "zoomImage": "클릭하여 이미지 확대",
+    "closePreview": "이미지 미리보기 닫기"
   },
   "navSections": {
     "Get Started": "시작하기",

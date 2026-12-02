@@ -61,6 +61,7 @@
                         category: category,
                         link: link,
                         content: content,
+                        githubPath: typeof githubPath !== 'undefined' ? githubPath : null,
                         t: t,
                         lang: lang,
                         contentLang: typeof contentLang !== 'undefined' ? contentLang : null,
@@ -75,6 +76,7 @@
                     <%- include('./Partials/Pagination.ejs', {
                         prevLink: typeof prevLink !== 'undefined' ? prevLink : null,
                         nextLink: typeof nextLink !== 'undefined' ? nextLink : null,
+                        currentCategory: category,
                         t: t
                     }) %>
 

@@ -87,7 +87,20 @@
     "footerTagline": "オープンソースのオブザーバビリティ、監視、インシデント管理。",
     "support": "サポート",
     "llmsTxt": "llms.txt",
-    "footerAria": "サイトフッター"
+    "footerAria": "サイトフッター",
+    "hubBadge": "OneUptime ドキュメント",
+    "hubSubtitle": "Webサイトの監視、マイクロサービスのトレース、オンコール通知、ステータスページ公開をオープンソースで数分で開始できます。",
+    "hubCtaQuickstart": "5分クイックスタート",
+    "hubSearchPrompt": "ガイド、OpenTelemetry、アラート、Terraform、APIを検索...",
+    "hubPopularTopics": "人気:",
+    "hubQuickLaunchTitle": "クイック起動",
+    "hubQuickLaunchSubtitle": "1つのコマンドでOneUptimeを起動またはツールチェーンに接続。",
+    "filterNavigation": "ナビゲーションを絞り込む...",
+    "filterNoMatches": "一致するページがありません",
+    "toggleWrap": "折り返しを切り替え",
+    "linkCopied": "リンクをコピーしました",
+    "zoomImage": "クリックして画像を拡大",
+    "closePreview": "画像プレビューを閉じる"
   },
   "navSections": {
     "Get Started": "はじめに",

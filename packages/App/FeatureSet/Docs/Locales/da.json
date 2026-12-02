@@ -87,7 +87,20 @@
     "footerTagline": "Open source-observability, overvågning og hændelseshåndtering.",
     "support": "Support",
     "llmsTxt": "llms.txt",
-    "footerAria": "Sidefod"
+    "footerAria": "Sidefod",
+    "hubBadge": "OneUptime-dokumentation",
+    "hubSubtitle": "Overvåg hjemmesider, spor mikrotjenester, alarmer vagthavende og udgiv statussider — open source og klar på få minutter.",
+    "hubCtaQuickstart": "5-minutters hurtigstart",
+    "hubSearchPrompt": "Søg i vejledninger, OpenTelemetry, alarmer, Terraform eller API...",
+    "hubPopularTopics": "Populære:",
+    "hubQuickLaunchTitle": "Hurtig start",
+    "hubQuickLaunchSubtitle": "Start OneUptime eller tilslut dine værktøjer med én kommando.",
+    "filterNavigation": "Filtrer navigation...",
+    "filterNoMatches": "Ingen matchende sider",
+    "toggleWrap": "Skift linjeombrydning",
+    "linkCopied": "Link kopieret",
+    "zoomImage": "Klik for at forstørre billedet",
+    "closePreview": "Luk billedvisning"
   },
   "navSections": {
     "Get Started": "Kom i gang",

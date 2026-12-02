@@ -5,6 +5,7 @@ import {
   makeT,
 } from "../../../FeatureSet/Docs/Utils/I18n";
 import { LocalizedNavGroup } from "../../../FeatureSet/Docs/Utils/Nav";
+import DocsRender from "../../../FeatureSet/Docs/Utils/Render";
 import { describe, expect, it } from "@jest/globals";
 import ejs from "ejs";
 import fs from "fs";
@@ -169,5 +170,146 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
     expect(html).toContain("data-shortcut-kbd");
     expect(html).toContain('<footer class="docs-footer"');
     expect(html).toContain('href="/docs/llms.txt"');
+  });
+
+  it("renders the Docs Hub Hero and 5-tab Quick-Launch bar on Getting Started (#11969)", async () => {
+    const nav: Array<LocalizedNavGroup> = getLocalizedNav("en");
+    const intro: LocalizedNavGroup = nav.find((group: LocalizedNavGroup) => {
+      return group.key === "Introduction";
+    })!;
+    const gettingStarted: { title: string; url: string } = intro.links[0]!;
+
+    const html: string = (await ejs.renderFile(
+      path.join(VIEWS_ROOT, "Index.ejs"),
+      {
+        t: makeT("en"),
+        lang: "en",
+        dir: getDocsLanguageDirection("en"),
+        supportedLanguages: SUPPORTED_DOCS_LANGUAGES,
+        enableGoogleTagManager: false,
+        nav: nav,
+        category: { title: intro.title, url: intro.links[0]!.url },
+        link: gettingStarted,
+        content: "<h2>What do you want to do?</h2>",
+        githubPath: "introduction/getting-started",
+        markdownUrl: "/docs/as-markdown/en/introduction/getting-started.md",
+        currentPath: gettingStarted.url,
+        prevLink: null,
+        nextLink: {
+          link: intro.links[1]!,
+          category: { title: intro.title },
+        },
+      },
+    )) as string;
+
+    expect(html).toContain('class="docs-hub-hero');
+    expect(html).toContain("data-quicklaunch");
+    expect(html).toContain('id="ql-tab-docker"');
+    expect(html).toContain('id="ql-tab-helm"');
+    expect(html).toContain('id="ql-tab-cli"');
+    expect(html).toContain('id="ql-tab-terraform"');
+    expect(html).toContain('id="ql-tab-mcp"');
+    expect((html.match(/<h1 class="docs-title">/g) || []).length).toBe(1);
+    expect((html.match(/<main[\s>]/g) || []).length).toBe(1);
+  });
+
+  it("renders mobile TOC, unique desktop/mobile sidebar filters, and cross-category pagination (#11969)", async () => {
+    const nav: Array<LocalizedNavGroup> = getLocalizedNav("en");
+    const intro: LocalizedNavGroup = nav.find((group: LocalizedNavGroup) => {
+      return group.key === "Introduction";
+    })!;
+    const guides: LocalizedNavGroup = nav.find((group: LocalizedNavGroup) => {
+      return group.key === "Guides";
+    })!;
+
+    const html: string = (await ejs.renderFile(
+      path.join(VIEWS_ROOT, "Index.ejs"),
+      {
+        t: makeT("en"),
+        lang: "en",
+        dir: getDocsLanguageDirection("en"),
+        supportedLanguages: SUPPORTED_DOCS_LANGUAGES,
+        enableGoogleTagManager: false,
+        nav: nav,
+        category: { title: intro.title, url: intro.links[0]!.url },
+        link: intro.links[1]!,
+        content: "<h2 id='step-1'>Step 1</h2>",
+        githubPath: "introduction/quickstart",
+        markdownUrl: "/docs/as-markdown/en/introduction/quickstart.md",
+        currentPath: intro.links[1]!.url,
+        prevLink: {
+          link: intro.links[0]!,
+          category: { title: intro.title },
+        },
+        nextLink: {
+          link: guides.links[0]!,
+          category: { title: guides.title },
+        },
+      },
+    )) as string;
+
+    expect(html).not.toContain('class="docs-hub-hero');
+    expect(html).toContain('<details id="mobile-toc"');
+    expect(html).toContain('id="sidebar-nav-filter"');
+    expect(html).toContain('id="drawer-nav-filter"');
+    expect(html).toContain(`Next &middot; ${guides.title}`);
+    expect(html).not.toContain(`Previous &middot; ${intro.title}`);
+    expect(html).toContain(
+      `<a href="${intro.links[0]!.url}">${intro.title}</a>`,
+    );
+
+    // Verify no duplicate element IDs exist across the rendered page
+    const ids: Array<string> = [];
+    const seen: Set<string> = new Set();
+    const dupes: Array<string> = [];
+    const idRegex: RegExp = /\bid="([^"]+)"/g;
+    let match: RegExpExecArray | null = idRegex.exec(html);
+    while (match !== null) {
+      const id: string = match[1]!;
+      ids.push(id);
+      if (seen.has(id)) {
+        dupes.push(id);
+      }
+      seen.add(id);
+      match = idRegex.exec(html);
+    }
+    expect(ids.length).toBeGreaterThan(0);
+    expect(dupes).toEqual([]);
+  });
+
+  it("assigns distinct domain icons to Getting Started guide cards instead of repeating one icon (#11969)", async () => {
+    const markdown: string = [
+      ":::cards",
+      "- [Know When Your Website or API Is Down](/docs/guides/website-down): Watch an endpoint.",
+      "- [Start Paging Your Team](/docs/guides/paging): Set up on-call schedules.",
+      "- [Launch a Public Status Page](/docs/guides/status-page): Share uptime publicly.",
+      "- [Quickstart](/docs/introduction/quickstart): Five-minute tour.",
+      "- [Core Concepts](/docs/introduction/core-concepts): How the pieces fit.",
+      "- [Glossary](/docs/introduction/glossary): Key terms.",
+      "- [Which One Do I Use?](/docs/introduction/which-one): Choose a tool.",
+      "- [Home Page & Shortcuts](/docs/introduction/home): Navigate fast.",
+      ":::",
+    ].join("\n");
+
+    const rendered: string = await DocsRender.render(markdown, { lang: "en" });
+    const iconMatches: Array<string> =
+      rendered.match(/<span class="docs-card__icon"[\s\S]*?<\/span>/g) || [];
+
+    expect(iconMatches.length).toBe(8);
+    expect(new Set(iconMatches).size).toBe(8);
+  });
+
+  it("wires sidebar persistence, code wrap toggle, anchor copy, and image lightbox in Scripts.ejs (#11969)", () => {
+    const scripts: string = fs.readFileSync(
+      path.join(VIEWS_ROOT, "Partials", "Scripts.ejs"),
+      "utf8",
+    );
+
+    expect(scripts).toContain("oneuptime-docs-nav-state");
+    expect(scripts).toContain("data-nav-filter");
+    expect(scripts).toContain("mobile-toc");
+    expect(scripts).toContain("oneuptime-docs-code-wrap");
+    expect(scripts).toContain("data-quicklaunch");
+    expect(scripts).toContain("docs-lightbox");
   });
 });

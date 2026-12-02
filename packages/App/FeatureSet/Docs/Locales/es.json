@@ -87,7 +87,20 @@
     "footerTagline": "Observabilidad, monitoreo y gestión de incidentes de código abierto.",
     "support": "Soporte",
     "llmsTxt": "llms.txt",
-    "footerAria": "Pie de página"
+    "footerAria": "Pie de página",
+    "hubBadge": "Documentación de OneUptime",
+    "hubSubtitle": "Supervisa sitios web, rastrea microservicios, alerta a equipos de guardia y publica páginas de estado — código abierto y listo en minutos.",
+    "hubCtaQuickstart": "Inicio rápido en 5 minutos",
+    "hubSearchPrompt": "Buscar guías, OpenTelemetry, alertas, Terraform o API...",
+    "hubPopularTopics": "Popular:",
+    "hubQuickLaunchTitle": "Inicio rápido",
+    "hubQuickLaunchSubtitle": "Lanza OneUptime o conecta tus herramientas con un solo comando.",
+    "filterNavigation": "Filtrar navegación...",
+    "filterNoMatches": "No hay páginas coincidentes",
+    "toggleWrap": "Alternar ajuste de línea",
+    "linkCopied": "Enlace copiado",
+    "zoomImage": "Haz clic para ampliar la imagen",
+    "closePreview": "Cerrar vista previa"
   },
   "navSections": {
     "Get Started": "Primeros pasos",
