@@ -11,7 +11,9 @@ import React, {
 import { flushSync } from "react-dom";
 import BlankCanvasElement from "./BlankCanvas";
 import DashboardViewConfig from "Common/Types/Dashboard/DashboardViewConfig";
+import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
+import { JSONValue } from "Common/Types/JSON";
 import DashboardBaseComponentElement from "../Components/DashboardBaseComponent";
 import ObjectID from "Common/Types/ObjectID";
 import ComponentSettingsModal, {
@@ -50,6 +52,18 @@ export interface ComponentProps {
   onComponentSelected: (componentId: ObjectID) => void;
   onComponentUnselected: () => void;
   selectedComponentId: ObjectID | null;
+  /*
+   * A widget highlighted on the canvas without its settings modal open (for
+   * example right after closing settings, dragging, or duplicating inline),
+   * so Cmd/Ctrl+D and Delete/Backspace act on it immediately.
+   */
+  activeComponentId?: ObjectID | null | undefined;
+  onComponentActivated?: ((componentId: ObjectID) => void) | undefined;
+  onSettingsClose?: (() => void) | undefined;
+  onComponentDuplicate?:
+    | ((component: DashboardBaseComponent) => void)
+    | undefined;
+  onComponentDelete?: ((componentId: ObjectID) => void) | undefined;
   metrics: {
     metricTypes: Array<MetricType>;
     telemetryAttributes: string[];
@@ -75,10 +89,13 @@ export interface ComponentProps {
   onDashboardTimeRangeReset?: (() => void) | undefined;
   isDashboardTimeRangeZoomed?: boolean | undefined;
   /*
-   * The empty board's own Add Widget (BlankCanvas). Handed in only to
-   * someone who may edit the dashboard.
+   * The empty board's own Add Widget, quick-add starter widget cards, and
+   * Start from a template button (BlankCanvas). Handed in only to someone who
+   * may edit the dashboard.
    */
   onAddWidgetClick?: (() => void) | undefined;
+  onQuickAddWidget?: ((type: DashboardComponentType) => void) | undefined;
+  onStartFromTemplateClick?: (() => void) | undefined;
   /*
    * Opens one widget's settings in edit mode: the Edit widget a widget that
    * cannot be drawn offers in view mode (DashboardWidgetFallback). Handed in
@@ -571,6 +588,83 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const deleteComponentById: (componentIdToDelete: ObjectID) => void = (
+    componentIdToDelete: ObjectID,
+  ): void => {
+    if (props.onComponentDelete) {
+      props.onComponentDelete(componentIdToDelete);
+      return;
+    }
+
+    const updatedComponents: Array<DashboardBaseComponent> = components.filter(
+      (c: DashboardBaseComponent) => {
+        return c.componentId.toString() !== componentIdToDelete.toString();
+      },
+    );
+
+    const updatedDashboardViewConfig: DashboardViewConfig = {
+      ...props.dashboardViewConfig,
+      components: [...updatedComponents],
+    };
+
+    props.onDashboardViewConfigChange(updatedDashboardViewConfig);
+
+    if (
+      props.selectedComponentId?.toString() === componentIdToDelete.toString()
+    ) {
+      props.onComponentUnselected();
+    }
+  };
+
+  const duplicateComponentOnCanvas: (
+    componentToDuplicate: DashboardBaseComponent,
+    options?: { openSettings?: boolean | undefined },
+  ) => void = (
+    componentToDuplicate: DashboardBaseComponent,
+    options?: { openSettings?: boolean | undefined },
+  ): void => {
+    if (props.onComponentDuplicate && !options?.openSettings) {
+      props.onComponentDuplicate(componentToDuplicate);
+      return;
+    }
+
+    /*
+     * Deep-clone the component as-is with a brand-new id so edits to the
+     * copy never mutate the original. addComponentToDashboard places it at
+     * the first free spot that fits it.
+     */
+    const cloned: DashboardBaseComponent = JSONFunctions.deserializeValue(
+      JSON.parse(
+        JSON.stringify(
+          JSONFunctions.serializeValue(
+            componentToDuplicate as unknown as JSONValue,
+          ),
+        ),
+      ) as JSONValue,
+    ) as unknown as DashboardBaseComponent;
+
+    const duplicatedComponent: DashboardBaseComponent = {
+      ...cloned,
+      componentId: ObjectID.generate(),
+    };
+
+    const updatedDashboardViewConfig: DashboardViewConfig =
+      JSONFunctions.deserializeValue(
+        DashboardViewConfigUtil.addComponentToDashboard({
+          component: duplicatedComponent,
+          dashboardViewConfig: props.dashboardViewConfig,
+        }),
+      ) as DashboardViewConfig;
+
+    props.onDashboardViewConfigChange(updatedDashboardViewConfig);
+
+    if (options?.openSettings) {
+      props.onComponentSelected(duplicatedComponent.componentId);
+    } else {
+      props.onComponentActivated?.(duplicatedComponent.componentId);
+    }
+  };
+
   // ── rendering ─────────────────────────────────────────────────────────
 
   type RenderComponentFunction = (
@@ -588,7 +682,9 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
       return null;
     }
 
-    const isSelected: boolean = props.selectedComponentId?.toString() === id;
+    const isSelected: boolean =
+      props.selectedComponentId?.toString() === id ||
+      props.activeComponentId?.toString() === id;
     const isActive: boolean = dnd.activeId === id;
 
     /*
@@ -691,18 +787,36 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
           dndActiveMode={isActive ? dnd.activeMode : null}
           isAnyGestureActive={dnd.isGestureActive}
           onMovePointerDown={(event: React.PointerEvent) => {
+            props.onComponentActivated?.(componentId);
             dnd.startMove(id, event);
           }}
           onResizePointerDown={(
             event: React.PointerEvent,
             direction: ResizeDirection,
           ) => {
+            props.onComponentActivated?.(componentId);
             dnd.startResize(id, direction, event);
           }}
           onEditWidgetClick={
             props.onEditWidgetClick
               ? () => {
                   props.onEditWidgetClick?.(componentId);
+                }
+              : undefined
+          }
+          onDuplicateWidgetClick={
+            props.isEditMode
+              ? () => {
+                  duplicateComponentOnCanvas(component, {
+                    openSettings: false,
+                  });
+                }
+              : undefined
+          }
+          onDeleteWidgetClick={
+            props.isEditMode
+              ? () => {
+                  deleteComponentById(componentId);
                 }
               : undefined
           }
@@ -774,6 +888,8 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
       <BlankCanvasElement
         isEditMode={props.isEditMode}
         onAddWidgetClick={props.onAddWidgetClick}
+        onQuickAddWidget={props.onQuickAddWidget}
+        onStartFromTemplateClick={props.onStartFromTemplateClick}
       />
     );
   }
@@ -885,47 +1001,23 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
           title="Component Settings"
           dashboardViewConfig={props.dashboardViewConfig}
           onClose={() => {
-            props.onComponentUnselected();
+            if (props.onSettingsClose) {
+              props.onSettingsClose();
+            } else {
+              props.onComponentUnselected();
+            }
           }}
           onComponentDelete={() => {
-            const updatedComponents: Array<DashboardBaseComponent> =
-              components.filter((c: DashboardBaseComponent) => {
-                return (
-                  c.componentId.toString() !==
-                  props.selectedComponentId?.toString()
-                );
-              });
-
-            const updatedDashboardViewConfig: DashboardViewConfig = {
-              ...props.dashboardViewConfig,
-              components: [...updatedComponents],
-            };
-
-            props.onDashboardViewConfigChange(updatedDashboardViewConfig);
+            if (props.selectedComponentId) {
+              deleteComponentById(props.selectedComponentId);
+            }
           }}
           onComponentDuplicate={(
             componentToDuplicate: DashboardBaseComponent,
           ) => {
-            /*
-             * Clone the component as-is but give it a brand-new id so it is
-             * treated as a separate widget. addComponentToDashboard places
-             * it at the first free spot that fits it.
-             */
-            const duplicatedComponent: DashboardBaseComponent = {
-              ...componentToDuplicate,
-              componentId: ObjectID.generate(),
-            };
-
-            const updatedDashboardViewConfig: DashboardViewConfig =
-              JSONFunctions.deserializeValue(
-                DashboardViewConfigUtil.addComponentToDashboard({
-                  component: duplicatedComponent,
-                  dashboardViewConfig: props.dashboardViewConfig,
-                }),
-              ) as DashboardViewConfig;
-
-            props.onDashboardViewConfigChange(updatedDashboardViewConfig);
-            props.onComponentSelected(duplicatedComponent.componentId);
+            duplicateComponentOnCanvas(componentToDuplicate, {
+              openSettings: true,
+            });
           }}
           componentId={props.selectedComponentId}
           onComponentUpdate={(updatedComponent: DashboardBaseComponent) => {
