@@ -527,7 +527,7 @@ describe("StripeBillingProvider", () => {
         billingService = await mockIsBillingEnabled(false);
 
         await expect(
-          billingService.changeQuantity(mockSubscription.id, 1),
+          billingService.changeQuantity(mockSubscription.id, 1, "price_plan"),
         ).rejects.toThrow(Errors.BillingService.BILLING_NOT_ENABLED);
       });
 
@@ -539,7 +539,12 @@ describe("StripeBillingProvider", () => {
         mockStripe.subscriptions.update =
           getJestMockFunction().mockResolvedValue({});
 
-        await billingService.changeQuantity(mockSubscription.id, newQuantity);
+        // The price OneUptime put on the item: the project's plan price.
+        await billingService.changeQuantity(
+          mockSubscription.id,
+          newQuantity,
+          mockSubscription.items.data[0]!.price.id,
+        );
 
         expect(mockStripe.subscriptions.retrieve).toHaveBeenCalledWith(
           mockSubscription.id,
@@ -569,7 +574,7 @@ describe("StripeBillingProvider", () => {
           getJestMockFunction().mockResolvedValue(null);
 
         await expect(
-          billingService.changeQuantity("invalid_id", 2),
+          billingService.changeQuantity("invalid_id", 2, "price_plan"),
         ).rejects.toThrow(Errors.BillingService.SUBSCRIPTION_NOT_FOUND);
       });
 
@@ -578,7 +583,11 @@ describe("StripeBillingProvider", () => {
         mockStripe.subscriptions.retrieve =
           getJestMockFunction().mockResolvedValue(mockSubscription);
 
-        await billingService.changeQuantity(mockSubscription.id, 2);
+        await billingService.changeQuantity(
+          mockSubscription.id,
+          2,
+          mockSubscription.items.data[0]!.price.id,
+        );
 
         expect(mockStripe.subscriptions.retrieve).toHaveBeenCalled();
         expect(mockStripe.subscriptions.update).not.toHaveBeenCalled();
@@ -590,7 +599,7 @@ describe("StripeBillingProvider", () => {
           getJestMockFunction().mockResolvedValue(mockSubscription);
 
         await expect(
-          billingService.changeQuantity(mockSubscription.id, 2),
+          billingService.changeQuantity(mockSubscription.id, 2, "price_plan"),
         ).rejects.toThrow(Errors.BillingService.SUBSCRIPTION_ITEM_NOT_FOUND);
       });
     });

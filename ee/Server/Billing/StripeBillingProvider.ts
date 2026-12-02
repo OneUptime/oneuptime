@@ -606,6 +606,7 @@ export class StripeBillingProvider implements BillingProvider {
   public async changeQuantity(
     subscriptionId: string,
     quantity: number,
+    planPriceId: string,
   ): Promise<void> {
     if (!this.isBillingEnabled()) {
       throw new BadDataException(Errors.BillingService.BILLING_NOT_ENABLED);
@@ -622,13 +623,48 @@ export class StripeBillingProvider implements BillingProvider {
       return;
     }
 
-    const subscriptionItem: SubscriptionItem | undefined =
-      subscription.items.data[0];
+    const subscriptionItems: Array<SubscriptionItem> =
+      subscription.items?.data || [];
 
-    if (!subscriptionItem?.id) {
+    if (subscriptionItems.length === 0) {
       throw new BadDataException(
         Errors.BillingService.SUBSCRIPTION_ITEM_NOT_FOUND,
       );
+    }
+
+    /*
+     * The seats go on the item that carries the plan's own price, never on
+     * whichever item happens to come first.
+     *
+     * A subscription with no such item had its price replaced by hand - a
+     * negotiated deal, such as a flat yearly fee for a block of seats. Its
+     * quantity means whatever that deal says, not the number of people in
+     * the project: a flat $4,800 entered as a per-unit price and synced to
+     * 16 people renewed at $76,800. Leave it alone and say so, so the deal
+     * can be adjusted by hand if the team outgrows it.
+     */
+    const subscriptionItem: SubscriptionItem | undefined =
+      subscriptionItems.find((item: SubscriptionItem) => {
+        return Boolean(item.id) && item.price?.id === planPriceId;
+      });
+
+    if (!subscriptionItem) {
+      const itemsOnSubscription: string = subscriptionItems
+        .map((item: SubscriptionItem) => {
+          return `${item.price?.id || "no price"} x ${item.quantity ?? "?"}`;
+        })
+        .join(", ");
+
+      logger.warn(
+        `Seat sync skipped subscription ${subscriptionId}: none of its items (${itemsOnSubscription}) is on the plan price ${planPriceId}, so its price was set outside OneUptime. The project has ${quantity} seats now; change the subscription by hand if its deal should follow them.`,
+        {
+          subscriptionId: subscriptionId,
+          planPriceId: planPriceId,
+          seats: quantity,
+        } as LogAttributes,
+      );
+
+      return;
     }
 
     // The seats are already what they should be: there is nothing to update.

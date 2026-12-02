@@ -185,7 +185,11 @@ const PROVIDER_CALLS: Array<ProviderCall> = [
       trialEndsAt: TRIAL_END,
     },
   },
-  { method: "changeQuantity", args: ["sub_1", 4], result: undefined },
+  {
+    method: "changeQuantity",
+    args: ["sub_1", 4, "price_growth_monthly"],
+    result: undefined,
+  },
   {
     method: "addOrUpdateMeteredPricingOnSubscription",
     args: ["sub_metered", LogDataIngestMeteredPlan, 12, undefined],
