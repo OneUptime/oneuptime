@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Writable",
       "schemaFilterReadOnly": "Read-only",
       "schemaFilterEmpty": "No properties match your filter.",
+      "schemaShowAll": "Show all properties ({{count}})",
+      "schemaShowFewer": "Show fewer properties",
       "aggregateFieldsHeading": "aggregateBy fields",
       "responseStatusLabel": "Response status",
       "codeLanguageSelectAria": "Select code language"

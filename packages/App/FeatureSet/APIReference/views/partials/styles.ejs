@@ -348,6 +348,19 @@
       font-weight: 600;
    }
 
+   /*
+    * The drawer, closed, is only moved past the page's edge: its shadow fell
+    * across the left of every page on a phone, and Tab went through its
+    * links, out of sight. Hidden once it has slid out (the panel's 200ms),
+    * it is neither; it opens visible at once, so its script can focus it.
+    */
+   #mobile-menu-panel.-translate-x-full {
+      visibility: hidden;
+      transition:
+         transform 0.2s cubic-bezier(0, 0, 0.2, 1),
+         visibility 0s linear 0.2s;
+   }
+
    /* "On this page" rail. */
    .toc-link[aria-current="location"] {
       color: rgb(var(--ou-accent));
@@ -901,6 +914,13 @@
       color: rgb(var(--ou-danger));
    }
 
+   /* A section of the page that is not an endpoint: the model, its permissions. */
+   .ref-method-mini--section {
+      background-color: rgb(var(--ou-surface-soft));
+      border-color: rgb(var(--ou-line));
+      color: rgb(var(--ou-ink-faint));
+   }
+
    .ref-sidebar-endpoints {
       margin-block: 0.25rem 0.375rem;
       margin-inline-start: 1.5rem;
@@ -1075,6 +1095,190 @@
    .schema-pill__count {
       font-size: 0.6875rem;
       font-weight: 600;
+   }
+
+   /* One property of a resource, in its Properties list. */
+   .schema-row {
+      padding-block: 0.875rem;
+      padding-inline: 1.25rem;
+      transition: background-color 0.15s ease;
+   }
+
+   .schema-row:hover {
+      background-color: rgb(var(--ou-surface-soft) / 0.6);
+   }
+
+   .schema-row__description {
+      font-size: 0.875rem;
+   }
+
+   .schema-row__description p {
+      margin: 0;
+      color: rgb(var(--ou-ink-muted));
+      line-height: 1.6;
+   }
+
+   .schema-row__permissions-toggle {
+      margin-inline-start: 0.25rem;
+      cursor: pointer;
+      font-size: 0.75rem;
+      font-weight: 500;
+      color: rgb(var(--ou-accent));
+      transition: color 0.15s ease;
+   }
+
+   .schema-row__permissions-toggle:hover {
+      color: rgb(var(--ou-accent-strong));
+      text-decoration: underline;
+   }
+
+   /* The later properties of a long list, under "Show all". */
+   .schema-more__summary {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0.375rem;
+      padding-block: 0.75rem;
+      padding-inline: 1.25rem;
+      border-top: 1px solid rgb(var(--ou-line-soft));
+      background-color: rgb(var(--ou-surface-soft) / 0.5);
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: rgb(var(--ou-accent));
+      cursor: pointer;
+      list-style: none;
+      user-select: none;
+      transition: background-color 0.15s ease, color 0.15s ease;
+   }
+
+   .schema-more__summary::-webkit-details-marker {
+      display: none;
+   }
+
+   .schema-more__summary:hover {
+      background-color: rgb(var(--ou-accent-soft));
+      color: rgb(var(--ou-accent-strong));
+   }
+
+   .schema-more__summary:focus-visible {
+      outline: 2px solid rgb(var(--ou-accent));
+      outline-offset: -2px;
+   }
+
+   .schema-more[open] .schema-more__when-closed,
+   .schema-more:not([open]) .schema-more__when-open {
+      display: none;
+   }
+
+   .schema-more__chevron {
+      transition: transform 0.2s ease;
+   }
+
+   .schema-more[open] .schema-more__chevron {
+      transform: rotate(180deg);
+   }
+
+   /*
+    * A resource's page as an API console (main/model.ejs): each endpoint's
+    * description and parameters beside its request and its response from
+    * 1280px, where the page has no "On this page" rail to share the width
+    * with; one column, in reading order, below that.
+    */
+   .ref-endpoint {
+      margin-top: 3.5rem;
+      padding-top: 2.5rem;
+      border-top: 1px solid rgb(var(--ou-line));
+   }
+
+   .ref-endpoint__grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 2rem;
+   }
+
+   .ref-endpoint__examples > :first-child {
+      margin-top: 0;
+   }
+
+   @media (min-width: 1280px) {
+      .ref-endpoint__grid {
+         grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+         align-items: start;
+         gap: 2.5rem;
+      }
+
+      /* The request and its response stay in view while the parameters scroll past. */
+      .ref-endpoint__examples {
+         position: sticky;
+         top: 5rem;
+      }
+   }
+
+   .ref-endpoint__title {
+      margin: 0 0 0.875rem;
+      font-size: 1.375rem;
+      line-height: 1.875rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      color: rgb(var(--ou-ink));
+      scroll-margin-top: 5.5rem;
+   }
+
+   .ref-endpoint__intro {
+      margin: 0;
+      font-size: 0.9375rem;
+      line-height: 1.7;
+      color: rgb(var(--ou-ink-muted));
+   }
+
+   .ref-endpoint__aside {
+      margin-top: 1.75rem;
+      padding-block: 1rem;
+      padding-inline: 1.25rem;
+      border-radius: 0.75rem;
+      border: 1px solid rgb(var(--ou-line));
+      background-color: rgb(var(--ou-surface-soft));
+   }
+
+   /* An endpoint's parameters: name, type and what it does, row by row. */
+   .ref-params__heading {
+      margin: 1.75rem 0 0;
+      padding-bottom: 0.625rem;
+      border-bottom: 1px solid rgb(var(--ou-line));
+      font-size: 0.8125rem;
+      line-height: 1.25rem;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      color: rgb(var(--ou-ink));
+   }
+
+   .ref-param {
+      margin: 0;
+      padding-block: 0.75rem;
+   }
+
+   .ref-param__type {
+      font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+      font-size: 0.75rem;
+      color: rgb(var(--ou-ink-subtle));
+   }
+
+   .ref-param__description {
+      width: 100%;
+      flex: none;
+      font-size: 0.875rem;
+      line-height: 1.6;
+      color: rgb(var(--ou-ink-muted));
+   }
+
+   .ref-param__link {
+      font-weight: 500;
+      color: rgb(var(--ou-accent));
+   }
+
+   .ref-param__link:hover {
+      color: rgb(var(--ou-accent-strong));
+      text-decoration: underline;
    }
 
    /* Interactive "Try It" API Request Playground. */

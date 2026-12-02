@@ -7,6 +7,7 @@ import DocsNav, { NavGroup, NavLink } from "./Nav";
 import {
   DOCS_DEFAULT_ICON,
   DOCS_EXTERNAL_LINK_ICON,
+  DOCS_SECTION_LINK_ICON,
   getDocsNavIcon,
 } from "./NavIcons";
 import {
@@ -177,6 +178,11 @@ const iconForCard: (href: string | null) => string = (
 
   if (EXTERNAL_URL.test(href)) {
     return DOCS_EXTERNAL_LINK_ICON;
+  }
+
+  // A section further down this page: no group to borrow an icon from.
+  if (href.startsWith("#")) {
+    return DOCS_SECTION_LINK_ICON;
   }
 
   const parsed: { category: string; page: string; rest: string } | null =

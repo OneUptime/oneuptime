@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Schrijfbaar",
       "schemaFilterReadOnly": "Alleen-lezen",
       "schemaFilterEmpty": "Geen eigenschappen komen overeen met je filter.",
+      "schemaShowAll": "Alle eigenschappen tonen ({{count}})",
+      "schemaShowFewer": "Minder eigenschappen tonen",
       "aggregateFieldsHeading": "aggregateBy-velden",
       "responseStatusLabel": "Antwoordstatus",
       "codeLanguageSelectAria": "Selecteer codetaal"

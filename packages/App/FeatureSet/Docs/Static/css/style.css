@@ -3640,6 +3640,9 @@ video {
   --docs-important: #6d28d9;
   --docs-important-bg: #f5f3ff;
 
+  /* The dot grid under a diagram. */
+  --docs-diagram-dot: #e4e4e7;
+
   --docs-header-h: 3.5rem;
 }
 
@@ -3694,6 +3697,8 @@ html.dark {
   --docs-danger-bg: rgba(239, 68, 68, 0.1);
   --docs-important: #c4b5fd;
   --docs-important-bg: rgba(139, 92, 246, 0.12);
+
+  --docs-diagram-dot: #26262d;
 }
 
 /* --------------------------------------------------------------------------
@@ -5251,11 +5256,16 @@ html.dark .docs-screen {
   box-shadow: var(--docs-shadow-code);
   overflow: hidden;
 }
+/*
+ * What the block is - its title, else its language - at the start, and its
+ * buttons together at the end. Spread across the bar, a block with a
+ * language and no title had its Wrap button in the middle, and one with
+ * neither had it at the start, a bar's width from Copy.
+ */
 .docs-code__bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.25rem;
   padding-block: 0.4rem;
   padding-inline: 0.9rem 0.5rem;
   min-height: 2.125rem;
@@ -5263,12 +5273,17 @@ html.dark .docs-screen {
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 .docs-code__lang {
+  margin-inline-end: auto;
   font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--docs-code-fg-muted);
   user-select: none;
+}
+/* After a title, the language sits with the buttons, the title taking the space. */
+.docs-code__title + .docs-code__lang {
+  margin-inline: 0.75rem 0.5rem;
 }
 /*
  * One line, whatever it says: a long word ("Kopieren fehlgeschlagen") would
@@ -5459,8 +5474,30 @@ html.dark .docs-screen {
   -webkit-overflow-scrolling: touch;
   border: 1px solid var(--docs-border);
   border-radius: 0.75rem;
-  background: var(--docs-bg-raised);
+  /*
+   * A faint dot grid under the drawing, as on a canvas. Its ground is the
+   * colour the diagram's labels are set on (Head.ejs), so a label still sits
+   * on its line without a patch around it.
+   */
+  background-color: var(--docs-bg-raised);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    var(--docs-diagram-dot) 1px,
+    transparent 0
+  );
+  background-size: 18px 18px;
   direction: ltr;
+}
+/* Rounded boxes, as every other box on the page has. */
+.docs-diagram .mermaid .node rect.label-container,
+.docs-diagram .mermaid rect.actor,
+.docs-diagram .mermaid rect.note {
+  rx: 8px;
+  ry: 8px;
+}
+.docs-diagram .mermaid .cluster rect {
+  rx: 12px;
+  ry: 12px;
 }
 /*
  * Not a flex container: Mermaid's SVG sizes itself from its viewBox, and as a
@@ -5752,6 +5789,54 @@ html.docs-js .docs-tabs__panel:not(.is-active) {
 .docs-cards__extra {
   grid-column: 1 / -1;
 }
+/*
+ * Rows of cards that end evenly. Most blocks hold four cards, and three to a
+ * row drew the fourth under them on its own. The grid is six tracks wide; a
+ * card spans two of them (three to a row), three (two to a row) or all six,
+ * by the width the grid itself has - beside the contents, inside a tab - and
+ * a short last row shares its width out: four cards are two pairs, five are
+ * three and two, a lone last card takes the row. A browser without
+ * container queries keeps the grid above.
+ */
+@supports (container-type: inline-size) and selector(:nth-child(1 of .docs-card)) {
+  .docs-cards {
+    container-type: inline-size;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+  .docs-cards > .docs-card {
+    grid-column: span 6;
+  }
+  .docs-cards > .docs-card:nth-child(1 of .docs-card):nth-last-child(1 of .docs-card) {
+    grid-column: span 6;
+  }
+  /* Two to a row: an odd last card takes the row. */
+  @container (30rem <= width < 45rem) {
+    .docs-cards > .docs-card {
+      grid-column: span 3;
+    }
+    .docs-cards > .docs-card:nth-child(odd of .docs-card):nth-last-child(1 of .docs-card) {
+      grid-column: span 6;
+    }
+  }
+  /* Three to a row. */
+  @container (width >= 45rem) {
+    .docs-cards > .docs-card {
+      grid-column: span 2;
+    }
+    /* Two over: the last two share the row. */
+    .docs-cards > .docs-card:nth-child(3n + 1 of .docs-card):nth-last-child(2 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 2 of .docs-card):nth-last-child(1 of .docs-card) {
+      grid-column: span 3;
+    }
+    /* One over: the last four make two pairs. */
+    .docs-cards > .docs-card:nth-child(3n + 1 of .docs-card):nth-last-child(4 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 2 of .docs-card):nth-last-child(3 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 3 of .docs-card):nth-last-child(2 of .docs-card),
+    .docs-cards > .docs-card:nth-child(3n + 4 of .docs-card):nth-last-child(1 of .docs-card) {
+      grid-column: span 3;
+    }
+  }
+}
 .docs-content .docs-card {
   position: relative;
   display: flex;
@@ -5798,6 +5883,15 @@ html.docs-js .docs-tabs__panel:not(.is-active) {
 }
 [dir="rtl"] .docs-content a.docs-card:hover::after {
   transform: translate(-2px, -2px);
+}
+/* A card that goes to a section further down its own page points down, in either direction. */
+.docs-content a.docs-card[href^="#"]::after,
+[dir="rtl"] .docs-content a.docs-card[href^="#"]::after {
+  content: "\2193";
+}
+.docs-content a.docs-card[href^="#"]:hover::after,
+[dir="rtl"] .docs-content a.docs-card[href^="#"]:hover::after {
+  transform: translateY(2px);
 }
 .docs-content a.docs-card:focus-visible {
   outline: 2px solid var(--docs-accent);

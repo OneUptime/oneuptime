@@ -509,6 +509,27 @@ describe("a docs code block's bar, with a long Copy failed", () => {
     expect(title["white-space"]).toBeUndefined();
     expect(title["text-overflow"]).toBeUndefined();
   });
+
+  /*
+   * The bar used to spread its items across its width: a block with a
+   * language and no title had Wrap in the middle of the bar, and one with
+   * neither had Wrap at its start, the bar's width away from Copy.
+   */
+  test("keeps Wrap and Copy together at the end, with what the block is at the start", () => {
+    const bar: Record<string, string> = cssRule(".docs-code__bar");
+    const language: Record<string, string> = cssRule(".docs-code__lang");
+    const title: Record<string, string> = cssRule(".docs-code__title");
+    const languageAfterTitle: Record<string, string> = cssRule(
+      ".docs-code__title + .docs-code__lang",
+    );
+
+    expect(bar["justify-content"]).toBeUndefined();
+    // The language is always written, empty when the block has none.
+    expect(language["margin-inline-end"]).toBe("auto");
+    expect(title["margin-inline-end"]).toBe("auto");
+    // With a title, only the title takes the free space.
+    expect(languageAfterTitle["margin-inline"]).not.toMatch(/auto/);
+  });
 });
 
 describe("every docs language has the words", () => {

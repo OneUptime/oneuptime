@@ -448,6 +448,8 @@
       "schemaFilterWritable": "قابل نوشتن",
       "schemaFilterReadOnly": "فقط خواندنی",
       "schemaFilterEmpty": "هیچ ویژگی با فیلتر شما مطابقت ندارد.",
+      "schemaShowAll": "نمایش همهٔ ویژگی‌ها ({{count}})",
+      "schemaShowFewer": "نمایش ویژگی‌های کمتر",
       "aggregateFieldsHeading": "فیلدهای aggregateBy",
       "responseStatusLabel": "وضعیت پاسخ",
       "codeLanguageSelectAria": "انتخاب زبان کد"
