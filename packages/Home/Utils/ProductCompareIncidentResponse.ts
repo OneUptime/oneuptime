@@ -1423,7 +1423,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
       "Proprietary, vendor-hosted SaaS with US and EU instances; no open-source core or self-hosted edition offered.",
     ],
     oneuptimeAdvantages: [
-      "Live Service Catalog & Topology Maps populated directly from real OpenTelemetry spans, monitors, and infrastructure discovery.",
+      "Live Services & Topology Maps populated directly from real OpenTelemetry spans, monitors, and infrastructure discovery.",
       "Executable Runbooks and visual Workflows trigger alongside live monitoring failures, telemetry diagnostics, and Slack/Teams incident command.",
       "OneUptime AI investigates live traces, logs, metrics, and deploys automatically and opens reviewed fix pull requests on GitHub or GitLab.",
       "Open-source Apache 2.0 Community Edition with self-hosted Kubernetes/Docker and air-gapped deployment freedom.",
@@ -1522,7 +1522,7 @@ export const IncidentResponseProducts: Dictionary<Product> = {
         name: "Incident Response, Catalog & Runbooks",
         data: [
           {
-            title: "Service Catalog & Live Topology Maps",
+            title: "Services & Live Topology Maps",
             description:
               "Track services, ownership, dependencies, and real-time request health",
             productColumn: "Synced catalog; no live health",

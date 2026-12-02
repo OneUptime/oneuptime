@@ -168,7 +168,7 @@ export const ObservabilityOpenProducts: Dictionary<Product> = {
             oneuptimeColumn: "tick",
           },
           {
-            title: "Continuous Profiling & Real User Monitoring (RUM)",
+            title: "Profiles & Real User Monitoring (RUM)",
             description:
               "CPU/memory flamegraphs and frontend user performance tracking",
             productColumn: "",
@@ -477,7 +477,7 @@ export const ObservabilityOpenProducts: Dictionary<Product> = {
             oneuptimeColumn: "Full unified OTel stack",
           },
           {
-            title: "Continuous Profiling & Real User Monitoring (RUM)",
+            title: "Profiles & Real User Monitoring (RUM)",
             description:
               "CPU/memory flamegraphs and frontend Core Web Vitals & sessions",
             productColumn: "tick",

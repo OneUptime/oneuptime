@@ -494,7 +494,7 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
             oneuptimeColumn: "tick",
           },
           {
-            title: "Continuous Profiling, RUM & Error Tracking",
+            title: "Profiles, RUM & Error Tracking",
             description:
               "CPU/memory flamegraphs, browser telemetry, and grouped exceptions",
             productColumn: "RUM & errors; no profiling",
@@ -1074,7 +1074,7 @@ export const UptimeMonitoringProducts: Dictionary<Product> = {
             oneuptimeColumn: "Full unified OTel platform",
           },
           {
-            title: "Error Tracking, Continuous Profiling & RUM",
+            title: "Error Tracking, Profiles & RUM",
             description:
               "Grouped exceptions, CPU/memory flamegraphs, and browser telemetry",
             productColumn: "",
