@@ -392,7 +392,7 @@ async function save(): Promise<Array<RunbookStep>> {
 async function waitForVariables(): Promise<void> {
   await waitFor(() => {
     expect(
-      screen.getAllByText("Variables — click to copy").length,
+      screen.getAllByText("Variables — click to insert").length,
     ).toBeGreaterThan(0);
   }, WAIT);
 }
@@ -648,19 +648,19 @@ describe("an SSH step", () => {
     expect(
       within(panel).getByText("Examples — click to insert"),
     ).toBeInTheDocument();
-    expect(within(panel).getByText("Variables — click to copy")).toBe(
-      within(variables).getByText("Variables — click to copy"),
+    expect(within(panel).getByText("Variables — click to insert")).toBe(
+      within(variables).getByText("Variables — click to insert"),
     );
     expect(
       within(panel).getByRole("button", { name: /Check the machine/ }),
     ).toBeInTheDocument();
-    // Each variable is a chip that copies its reference, and says so.
+    // Each variable is a chip that inserts its reference into the script, and says so.
     expect(
       within(variables).getByTitle("{{global.variables.PROD_DB_SSH_KEY}}"),
     ).toHaveTextContent("PROD_DB_SSH_KEY");
     expect(
       within(variables).getByRole("button", {
-        name: "Copy {{global.variables.PROD_DB_SSH_KEY}}",
+        name: "Insert {{global.variables.PROD_DB_SSH_KEY}}",
       }),
     ).toBe(
       within(variables).getByTitle("{{global.variables.PROD_DB_SSH_KEY}}"),
