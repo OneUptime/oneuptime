@@ -74,7 +74,8 @@ export const getBatchInviteeEmailError: (
 
 /*
  * The team a form's Team row holds, as an id: a dropdown keeps its pick as
- * an id, an ObjectID or the option's record. Null for none.
+ * an id, an ObjectID, the option's record, or (for multi-select) an array
+ * thereof (returning the first valid id). Null for none.
  */
 export const readFormTeamId: (value: unknown) => string | null = (
   value: unknown,
