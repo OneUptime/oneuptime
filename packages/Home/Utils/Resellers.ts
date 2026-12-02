@@ -75,6 +75,20 @@ export const Resellers: Array<Reseller> = [
     websiteUrl: "https://www.slexn.com",
     summary: "Software solutions and consulting.",
   },
+  {
+    /*
+     * https://www.qbssoftware.com: "a leading expert in long-tail software
+     * distribution", with "a reseller network of more than 6,000 partners
+     * across EMEA". QBS Software Limited, Alderley Edge, United Kingdom, is
+     * the party to OneUptime's vendor agreement (signed November 2026).
+     */
+    name: "QBS Software",
+    country: "United Kingdom",
+    region: "Europe, Middle East and Africa",
+    websiteUrl: "https://www.qbssoftware.com",
+    summary:
+      "Software distribution, through more than 6,000 reseller partners across EMEA.",
+  },
 ];
 
 // One reseller, as its card on the page shows it.

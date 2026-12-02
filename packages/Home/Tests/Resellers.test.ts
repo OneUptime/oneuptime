@@ -166,6 +166,27 @@ describe("the list of resellers", () => {
       summary: "Software solutions and consulting.",
     });
   });
+
+  test("lists QBS Software of the United Kingdom, with only what its own website says", () => {
+    const qbs: Reseller | undefined = Resellers.find((entry: Reseller) => {
+      return entry.name === "QBS Software";
+    });
+
+    /*
+     * https://www.qbssoftware.com: "long-tail software distribution" and "a
+     * reseller network of more than 6,000 partners across EMEA". A
+     * distributor: it sells OneUptime itself and through those resellers.
+     * No logo until QBS supplies one.
+     */
+    expect(qbs).toEqual({
+      name: "QBS Software",
+      country: "United Kingdom",
+      region: "Europe, Middle East and Africa",
+      websiteUrl: "https://www.qbssoftware.com",
+      summary:
+        "Software distribution, through more than 6,000 reseller partners across EMEA.",
+    });
+  });
 });
 
 describe("the page's regions", () => {
@@ -285,6 +306,21 @@ describe("the resellers by region", () => {
         return card.name;
       }),
     ).toContain("SLEXN");
+  });
+
+  test("puts QBS Software under Europe, Middle East and Africa", () => {
+    const emea: ResellerRegionGroup | undefined = getResellerRegionGroups(
+      Resellers,
+    ).find((group: ResellerRegionGroup) => {
+      return group.region === "Europe, Middle East and Africa";
+    });
+
+    expect(emea?.anchorId).toBe("europe-middle-east-and-africa");
+    expect(
+      emea?.resellers.map((card: ResellerCard) => {
+        return card.name;
+      }),
+    ).toContain("QBS Software");
   });
 
   test("shows every reseller of the list exactly once", () => {
