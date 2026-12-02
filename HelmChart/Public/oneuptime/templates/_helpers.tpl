@@ -4514,7 +4514,7 @@ tests/single-process-cpu-target-warning_test.yaml checks them.
 {{- $fit := printf "%dm" $fitMillicores -}}
 {{- if ge $fitMillicores 1000 -}}{{- $fit = printf "%d" (div $fitMillicores 1000) -}}{{- end -}}
 {{- $scaler := "KEDA" -}}{{- if eq .Scaler "HPA" -}}{{- $scaler = "the HPA" -}}{{- end -}}
-{{- $unit := "CPU" -}}{{- if lt $fitMillicores 1000 -}}{{- $unit = "" -}}{{- end -}}
+{{- $unit := "CPU" -}}{{- if ge $fitMillicores 2000 -}}{{- $unit = "CPUs" -}}{{- end -}}{{- if lt $fitMillicores 1000 -}}{{- $unit = "" -}}{{- end -}}
 {{- $lines = append $lines (printf "  - %s is %d with %s.resources.requests.cpu %s: one Node.js process per pod tops out near %d%%, so %s may never scale it. Use a target of %d or lower, or request %s%s." $path $targetPercent .Key (toString $cpu) $ceiling $scaler $ceiling $fit (ternary (printf " %s" $unit) "" (ne $unit ""))) -}}
 {{- end -}}
 {{- end -}}
