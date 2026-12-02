@@ -740,4 +740,23 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     expect(modelHtml).toContain('data-response-status="401"');
     expect(modelHtml).toContain('data-response-status="404"');
   });
+
+  it("renders interactive Try It API Playground drawer, triggers on every endpoint, sessionStorage key guard, and DELETE confirmation (#11974)", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toContain('id="try-it-drawer"');
+    expect(modelHtml).toContain('id="try-it-base-url"');
+    expect(modelHtml).toContain('id="try-it-apikey"');
+    expect(modelHtml).toContain('id="try-it-body"');
+    expect(modelHtml).toContain('id="try-it-delete-guard"');
+    expect(modelHtml).toContain('id="try-it-send"');
+    expect(modelHtml).toContain('id="try-it-cancel"');
+    expect(modelHtml).toContain('id="try-it-curl-code"');
+    expect(modelHtml).toContain('id="try-it-response-body"');
+    expect(modelHtml).toContain("oneuptime-reference-playground-apikey");
+    expect(modelHtml).toContain("AbortController");
+    expect(countMatches(modelHtml, /data-try-it-open/g)).toBeGreaterThanOrEqual(
+      12,
+    );
+  });
 });
