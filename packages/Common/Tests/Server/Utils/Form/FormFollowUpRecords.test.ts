@@ -584,31 +584,29 @@ describe.each(RECORD_LISTS)(
   (record: RecordList) => {
     test("are every state after the one it was created in, oldest first", async () => {
       // Newest first, as asked.
-      jest
-        .spyOn(record.timelineService as never, "findBy")
-        .mockResolvedValue([
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[2],
-            startsAt: "2026-11-28T11:30:00.000Z",
-            name: "Resolved",
-            color: "#16A34A",
-          }),
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[1],
-            startsAt: "2026-11-28T10:05:00.000Z",
-            name: "Acknowledged",
-            color: "#D97706",
-          }),
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[0],
-            startsAt: "2026-11-28T10:00:00.000Z",
-            name: "Created",
-            color: "#DC2626",
-          }),
-        ] as never);
+      jest.spyOn(record.timelineService as never, "findBy").mockResolvedValue([
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[2],
+          startsAt: "2026-11-28T11:30:00.000Z",
+          name: "Resolved",
+          color: "#16A34A",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[1],
+          startsAt: "2026-11-28T10:05:00.000Z",
+          name: "Acknowledged",
+          color: "#D97706",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[0],
+          startsAt: "2026-11-28T10:00:00.000Z",
+          name: "Created",
+          color: "#DC2626",
+        }),
+      ] as never);
 
       expect(await readStateChanges(record.type)).toEqual([
         {
@@ -668,37 +666,35 @@ describe.each(RECORD_LISTS)(
     });
 
     test("leave out a row whose state is gone, or that has no time or id", async () => {
-      jest
-        .spyOn(record.timelineService as never, "findBy")
-        .mockResolvedValue([
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[3],
-            startsAt: "2026-11-28T12:00:00.000Z",
-            name: "Resolved",
-          }),
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[2],
-            startsAt: "2026-11-28T11:00:00.000Z",
-          }),
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[1],
-            name: "Acknowledged",
-          }),
-          rowOf({
-            stateColumn: record.stateColumn,
-            startsAt: "2026-11-28T10:30:00.000Z",
-            name: "Investigating",
-          }),
-          rowOf({
-            stateColumn: record.stateColumn,
-            id: ROW_IDS[0],
-            startsAt: "2026-11-28T10:00:00.000Z",
-            name: "Created",
-          }),
-        ] as never);
+      jest.spyOn(record.timelineService as never, "findBy").mockResolvedValue([
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[3],
+          startsAt: "2026-11-28T12:00:00.000Z",
+          name: "Resolved",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[2],
+          startsAt: "2026-11-28T11:00:00.000Z",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[1],
+          name: "Acknowledged",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          startsAt: "2026-11-28T10:30:00.000Z",
+          name: "Investigating",
+        }),
+        rowOf({
+          stateColumn: record.stateColumn,
+          id: ROW_IDS[0],
+          startsAt: "2026-11-28T10:00:00.000Z",
+          name: "Created",
+        }),
+      ] as never);
 
       expect(await readStateChanges(record.type)).toEqual([
         {
@@ -751,9 +747,11 @@ describe("a record with more moves than a request shows", () => {
       },
     );
 
-    expect([...times].sort((a: number, b: number): number => {
-      return a - b;
-    })).toEqual(times);
+    expect(
+      [...times].sort((a: number, b: number): number => {
+        return a - b;
+      }),
+    ).toEqual(times);
   });
 });
 

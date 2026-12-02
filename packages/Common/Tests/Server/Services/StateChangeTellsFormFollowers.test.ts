@@ -453,7 +453,9 @@ describe("every state timeline a form's record has tells the people following it
         guard.includes("!createdItem.endsAt&&") ||
           guard.startsWith("if(isCurrentState&&"),
       ).toBe(true);
-      expect(guard).toContain("WorkspaceRecordAnnouncementCard.refreshInBackground(");
+      expect(guard).toContain(
+        "WorkspaceRecordAnnouncementCard.refreshInBackground(",
+      );
     },
   );
 });

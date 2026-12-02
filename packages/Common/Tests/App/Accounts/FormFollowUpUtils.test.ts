@@ -966,14 +966,19 @@ describe("getFormRequestConversation", () => {
     };
   };
 
-  const move: (id: string, changedAt: string) => PublicFormRequestStateChange = (
+  const move: (
+    id: string,
+    changedAt: string,
+  ) => PublicFormRequestStateChange = (
     id: string,
     changedAt: string,
   ): PublicFormRequestStateChange => {
     return { id: id, changedAt: changedAt, name: "Resolved" };
   };
 
-  const idsOf: (entries: Array<FormRequestConversationEntry>) => Array<string> = (
+  const idsOf: (
+    entries: Array<FormRequestConversationEntry>,
+  ) => Array<string> = (
     entries: Array<FormRequestConversationEntry>,
   ): Array<string> => {
     return entries.map((entry: FormRequestConversationEntry): string => {

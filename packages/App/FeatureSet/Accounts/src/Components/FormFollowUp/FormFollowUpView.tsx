@@ -294,7 +294,9 @@ const StateChangeLine: FunctionComponent<StateChangeLineProps> = (
       <span
         aria-hidden="true"
         className="h-2 w-2 flex-none rounded-full bg-gray-400"
-        style={props.change.color ? { backgroundColor: props.change.color } : {}}
+        style={
+          props.change.color ? { backgroundColor: props.change.color } : {}
+        }
       ></span>
       <span className="[overflow-wrap:anywhere]">
         {t("formFollowUp.stateChanged", { state: name })}

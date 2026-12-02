@@ -621,11 +621,11 @@ describe("the record's moves in the conversation", () => {
 
   // The conversation's entries, by their test ids, top to bottom.
   function conversationOrder(): Array<string> {
-    return Array.from(
-      screen.getByTestId("form-request-messages").children,
-    ).map((entry: Element): string => {
-      return entry.getAttribute("data-testid") || "";
-    });
+    return Array.from(screen.getByTestId("form-request-messages").children).map(
+      (entry: Element): string => {
+        return entry.getAttribute("data-testid") || "";
+      },
+    );
   }
 
   test("shows each move where it happened, between the messages", async () => {

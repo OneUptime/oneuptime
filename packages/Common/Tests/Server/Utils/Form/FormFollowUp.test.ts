@@ -1745,9 +1745,11 @@ describe("a request's conversation shows its record's moves", () => {
       answers: { message: "It is back again" },
     });
 
-    expect(request.stateChanges.map((move: Row): string => {
-      return move["name"];
-    })).toEqual(["Acknowledged"]);
+    expect(
+      request.stateChanges.map((move: Row): string => {
+        return move["name"];
+      }),
+    ).toEqual(["Acknowledged"]);
   });
 });
 
@@ -1946,9 +1948,8 @@ describe("when the record moves into another state", () => {
 
     await FormFollowUp.tellOfStateChange(moveOf());
 
-    const read: Row = (
-      FormService.findOneById as unknown as Mock<AnyFunction>
-    ).mock.calls[0]![0] as Row;
+    const read: Row = (FormService.findOneById as unknown as Mock<AnyFunction>)
+      .mock.calls[0]![0] as Row;
 
     expect(read["select"]["enableFollowUps"]).toBe(true);
     expect(read["select"]).not.toHaveProperty("isEnabled");
@@ -2144,9 +2145,8 @@ describe("telling of a move in the background", () => {
     const submission: Row = addSubmission();
     addFollower({ submission, email: "jane@example.com" });
 
-    const returned: unknown = FormFollowUp.tellOfStateChangeInBackground(
-      moveOf(),
-    );
+    const returned: unknown =
+      FormFollowUp.tellOfStateChangeInBackground(moveOf());
 
     expect(returned).toBeUndefined();
     expect(sentMail).toHaveLength(0);

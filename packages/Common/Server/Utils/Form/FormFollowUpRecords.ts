@@ -366,13 +366,11 @@ const RECORD_KINDS: Record<FormTargetType, FormFollowUpRecordKind> = {
       projectId: ObjectID;
       stateId: ObjectID;
     }): Promise<PublicFormRequestState | null> => {
-      const state: IncidentState | null = await IncidentStateService.findOneBy(
-        {
-          query: { _id: data.stateId.toString(), projectId: data.projectId },
-          select: { name: true, color: true },
-          props: { isRoot: true },
-        },
-      );
+      const state: IncidentState | null = await IncidentStateService.findOneBy({
+        query: { _id: data.stateId.toString(), projectId: data.projectId },
+        select: { name: true, color: true },
+        props: { isRoot: true },
+      });
 
       if (!state) {
         return null;
