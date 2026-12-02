@@ -7,6 +7,7 @@ import BasicCron from "Common/Server/Utils/BasicCron";
 import LocalFile from "Common/Server/Utils/LocalFile";
 import logger from "Common/Server/Utils/Logger";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import AtomicCertificateWriter from "../Utils/AtomicCertificateWriter";
 
 /*
  * nginx serves every custom domain - a status page's, a dashboard's or a
@@ -160,15 +161,19 @@ export default class Jobs {
       }
 
       try {
-        const wroteCert: boolean = await Jobs.writeFileIfChanged(
-          `${CUSTOM_DOMAIN_CERTS_DIRECTORY}/${domain}.crt`,
-          cert.customCertificate.toString(),
-        );
+        const wroteCert: boolean =
+          await AtomicCertificateWriter.writeFileIfChanged({
+            filePath: `${CUSTOM_DOMAIN_CERTS_DIRECTORY}/${domain}.crt`,
+            content: cert.customCertificate.toString(),
+            isPrivateKey: false,
+          });
 
-        const wroteKey: boolean = await Jobs.writeFileIfChanged(
-          `${CUSTOM_DOMAIN_CERTS_DIRECTORY}/${domain}.key`,
-          cert.customCertificateKey.toString(),
-        );
+        const wroteKey: boolean =
+          await AtomicCertificateWriter.writeFileIfChanged({
+            filePath: `${CUSTOM_DOMAIN_CERTS_DIRECTORY}/${domain}.key`,
+            content: cert.customCertificateKey.toString(),
+            isPrivateKey: true,
+          });
 
         if (wroteCert || wroteKey) {
           logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
@@ -185,22 +190,5 @@ export default class Jobs {
         logger.error(err, { ...LOG_ATTRIBUTES, domain: domain });
       }
     }
-  }
-
-  private static async writeFileIfChanged(
-    filePath: string,
-    content: string,
-  ): Promise<boolean> {
-    try {
-      const existing: string = await LocalFile.read(filePath);
-      if (existing === content) {
-        return false;
-      }
-    } catch {
-      // File does not exist yet or could not be read; write fresh below.
-    }
-
-    await LocalFile.write(filePath, content);
-    return true;
   }
 }

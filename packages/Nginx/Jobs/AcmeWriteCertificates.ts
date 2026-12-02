@@ -9,6 +9,7 @@ import BasicCron from "Common/Server/Utils/BasicCron";
 import LocalFile from "Common/Server/Utils/LocalFile";
 import logger from "Common/Server/Utils/Logger";
 import AcmeCertificate from "Common/Models/DatabaseModels/AcmeCertificate";
+import AtomicCertificateWriter from "../Utils/AtomicCertificateWriter";
 
 type DomainRow = {
   fullDomain?: string | undefined;
@@ -141,6 +142,10 @@ export default class Jobs {
           const domain: string =
             cert.domain?.toString().trim().toLocaleLowerCase() || "";
 
+          if (!domain || AcmeCertificate.isInternalRecordDomain(domain)) {
+            continue;
+          }
+
           if (domainsWithUploadedCertificates?.has(domain)) {
             logger.debug(
               `Not writing the Let's Encrypt certificate of ${domain}: it is served with the certificate its owner uploaded`,
@@ -193,16 +198,20 @@ export default class Jobs {
             }
           }
 
-          // Write to disk only when the on-disk PEM bytes changed.
-          const wroteCert: boolean = await Jobs.writeFileIfChanged(
-            `/etc/nginx/certs/StatusPageCerts/${domain}.crt`,
-            certificatePem,
-          );
+          // Write atomically to disk only when the on-disk PEM bytes changed.
+          const wroteCert: boolean =
+            await AtomicCertificateWriter.writeFileIfChanged({
+              filePath: `/etc/nginx/certs/StatusPageCerts/${domain}.crt`,
+              content: certificatePem,
+              isPrivateKey: false,
+            });
 
-          const wroteKey: boolean = await Jobs.writeFileIfChanged(
-            `/etc/nginx/certs/StatusPageCerts/${domain}.key`,
-            certificateKeyPem,
-          );
+          const wroteKey: boolean =
+            await AtomicCertificateWriter.writeFileIfChanged({
+              filePath: `/etc/nginx/certs/StatusPageCerts/${domain}.key`,
+              content: certificateKeyPem,
+              isPrivateKey: true,
+            });
 
           if (wroteCert || wroteKey) {
             logger.debug(`Wrote custom certs to disk for domain: ${domain}`, {
@@ -214,22 +223,5 @@ export default class Jobs {
         }
       },
     });
-  }
-
-  private static async writeFileIfChanged(
-    filePath: string,
-    content: string,
-  ): Promise<boolean> {
-    try {
-      const existing: string = await LocalFile.read(filePath);
-      if (existing === content) {
-        return false;
-      }
-    } catch {
-      // File does not exist yet or could not be read; write fresh below.
-    }
-
-    await LocalFile.write(filePath, content);
-    return true;
   }
 }
