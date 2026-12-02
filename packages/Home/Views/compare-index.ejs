@@ -9,6 +9,18 @@
     <%- include('head', {
     enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false
 }) -%>
+    <style>
+      .compare-hero-dots {
+        position: absolute;
+        inset: 0;
+        z-index: -10;
+        pointer-events: none;
+        background-image: radial-gradient(circle, rgb(17 24 39 / 0.08) 1px, transparent 1.5px);
+        background-size: 24px 24px;
+        -webkit-mask-image: radial-gradient(75% 70% at 50% 0%, #000 35%, transparent 100%);
+        mask-image: radial-gradient(75% 70% at 50% 0%, #000 35%, transparent 100%);
+      }
+    </style>
     <%- include('./Partials/tailwind-stylesheet') -%>
 </head>
 
@@ -17,65 +29,316 @@
   <%- include('nav') -%>
   <main id="main-content">
 
-  <!-- Hero -->
-  <div class="relative isolate bg-white overflow-hidden">
-    <div class="absolute inset-x-0 top-0 -z-10 h-[40rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)]" aria-hidden="true"></div>
-    <div class="py-24 sm:py-32">
-      <div class="mx-auto max-w-7xl px-6 lg:px-8">
-        <div class="mx-auto max-w-3xl text-center">
-          <div class="inline-flex items-center gap-2 rounded-full bg-gray-900 px-4 py-1.5 text-sm text-white mb-8">
-            <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke-width="1.5" stroke="currentColor">
-              <path stroke-linecap="round" stroke-linejoin="round" d="M9 4.5v15m6-15v15m-10.875 0h15.75c.621 0 1.125-.504 1.125-1.125V5.625c0-.621-.504-1.125-1.125-1.125H4.125C3.504 4.5 3 5.004 3 5.625v12.75c0 .621.504 1.125 1.125 1.125z" />
-            </svg>
-            <span>Compare</span>
-          </div>
-          <h1 class="text-4xl font-semibold tracking-tight text-gray-900 sm:text-5xl lg:text-6xl lg:leading-[1.1]">
-            OneUptime vs the alternatives
+  <!-- Editorial Split Hero -->
+  <section class="relative isolate overflow-hidden border-b border-gray-200/70 bg-white" aria-labelledby="compare-index-title">
+    <div class="absolute inset-x-0 top-0 -z-10 h-[36rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)]" aria-hidden="true"></div>
+    <div class="compare-hero-dots" aria-hidden="true"></div>
+
+    <div class="mx-auto max-w-6xl px-6 py-16 sm:py-24 lg:px-8 lg:py-28">
+      <div class="grid grid-cols-1 items-center gap-12 lg:grid-cols-12 lg:gap-14">
+        <div class="lg:col-span-7">
+          <p class="text-sm font-semibold text-emerald-600">Compare OneUptime</p>
+          <h1 id="compare-index-title" class="mt-4 text-balance text-4xl font-semibold leading-[1.03] tracking-[-0.04em] text-gray-950 sm:text-5xl lg:text-[3.5rem]">
+            One AI-native platform. Every tool you used to stitch together<span class="sr-only">.</span><span class="ml-[0.06em] inline-block h-[0.16em] w-[0.16em] rounded-[0.02em] bg-[#7ed957]" aria-hidden="true"></span>
           </h1>
-          <p class="mt-6 text-lg leading-8 text-gray-600 max-w-2xl mx-auto">
-            One open-source platform for monitoring, status pages, on-call, and incident management. See how OneUptime compares against <%= compareCount %>+ tools teams use today.
+          <p class="mt-6 max-w-2xl text-lg leading-8 text-gray-600">
+            Most reliability stacks force engineers to jump across five disconnected vendors during an outage. Compare OneUptime side by side against <%= compareCount %> monitoring, observability, alerting, incident response, and status page tools—on architecture, capability depth, AI automation, and deployment freedom.
           </p>
-          <div class="mt-10 flex flex-col sm:flex-row items-center justify-center gap-4">
-            <a href="/accounts/register" class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-gray-900 px-6 py-3 text-sm font-medium text-white shadow-sm transition-all hover:bg-gray-800">
+
+          <div class="mt-9 flex flex-col gap-3 sm:flex-row sm:items-center">
+            <a href="/accounts/register" class="group inline-flex h-12 items-center justify-center gap-2 rounded-lg bg-gray-950 px-6 text-[15px] font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.12),0_1px_2px_rgba(16,24,40,0.24)] transition-colors hover:bg-gray-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-950">
               Sign up free — no credit card
-              <svg class="ml-2 h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 7l5 5m0 0l-5 5m5-5H6"></path></svg>
+              <svg class="h-4 w-4 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"></path></svg>
             </a>
-            <a href="/pricing" class="w-full sm:w-auto inline-flex items-center justify-center rounded-lg bg-white px-6 py-3 text-sm font-medium text-gray-700 shadow-sm ring-1 ring-inset ring-gray-300 transition-all hover:bg-gray-50">
-              View pricing
+            <a href="/enterprise/demo" class="inline-flex h-12 items-center justify-center rounded-lg bg-white px-6 text-[15px] font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-900/15 transition hover:bg-gray-50 hover:ring-gray-900/25 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-400">
+              Book a live demo
             </a>
+          </div>
+
+          <p class="mt-5 text-[13px] text-gray-500">
+            Apache 2.0 Community Edition &middot; OpenTelemetry-native &middot; Cloud, Self-Hosted, or Air-Gapped
+          </p>
+        </div>
+
+        <!-- Stack Consolidation Visual -->
+        <div class="lg:col-span-5">
+          <div class="overflow-hidden rounded-2xl border border-gray-200 bg-gray-50/80 p-5 shadow-[0_12px_32px_-16px_rgba(16,24,40,0.16)] sm:p-6">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-semibold uppercase tracking-wider text-gray-500">Fragmented stack</span>
+              <span class="rounded-full bg-white px-2.5 py-0.5 text-[11px] font-medium text-gray-500 ring-1 ring-inset ring-gray-200">5+ tools &middot; broken handoffs</span>
+            </div>
+
+            <div class="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div class="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2 text-center">
+                <p class="text-xs font-medium text-gray-700">Uptime Checks</p>
+                <p class="text-[11px] text-gray-400">Pingdom / Checkly</p>
+              </div>
+              <div class="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2 text-center">
+                <p class="text-xs font-medium text-gray-700">On-Call Alerts</p>
+                <p class="text-[11px] text-gray-400">PagerDuty / Opsgenie</p>
+              </div>
+              <div class="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2 text-center">
+                <p class="text-xs font-medium text-gray-700">APM &amp; Logs</p>
+                <p class="text-[11px] text-gray-400">Datadog / Grafana</p>
+              </div>
+              <div class="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2 text-center">
+                <p class="text-xs font-medium text-gray-700">Error Tracking</p>
+                <p class="text-[11px] text-gray-400">Sentry</p>
+              </div>
+              <div class="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2 text-center">
+                <p class="text-xs font-medium text-gray-700">Status Pages</p>
+                <p class="text-[11px] text-gray-400">Statuspage</p>
+              </div>
+              <div class="rounded-lg border border-dashed border-gray-300 bg-white px-3 py-2 text-center">
+                <p class="text-xs font-medium text-gray-700">Incidents</p>
+                <p class="text-[11px] text-gray-400">Incident.io / Rootly</p>
+              </div>
+            </div>
+
+            <div class="my-4 flex items-center justify-center gap-2 text-emerald-600" aria-hidden="true">
+              <span class="h-px flex-1 bg-gradient-to-r from-transparent via-emerald-300 to-emerald-400"></span>
+              <span class="inline-flex h-7 w-7 items-center justify-center rounded-full bg-emerald-50 ring-1 ring-emerald-200">
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 13.5 12 21m0 0-7.5-7.5M12 21V3" /></svg>
+              </span>
+              <span class="h-px flex-1 bg-gradient-to-l from-transparent via-emerald-300 to-emerald-400"></span>
+            </div>
+
+            <div class="rounded-xl bg-gray-950 p-5 text-white ring-1 ring-inset ring-white/10">
+              <div class="flex items-center justify-between gap-3">
+                <span class="flex items-center gap-1 text-base font-semibold tracking-tight text-white">OneUptime<span class="mb-1.5 h-1.5 w-1.5 rounded-[1px] bg-[#7ed957]" aria-hidden="true"></span></span>
+                <span class="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-medium text-emerald-300 ring-1 ring-inset ring-emerald-400/30">One unified platform</span>
+              </div>
+              <p class="mt-2 text-xs leading-relaxed text-gray-300">
+                30+ built-in reliability, observability, and infrastructure products sharing one OpenTelemetry timeline and an AI agent that opens fix pull requests.
+              </p>
+              <div class="mt-4 grid grid-cols-2 gap-2 text-[11px] text-gray-200">
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>Global &amp; Private Synthetics</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>OTel Logs, Metrics &amp; Traces</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>On-Call, Incidents &amp; Status</span>
+                <span class="flex items-center gap-1.5"><svg class="h-3.5 w-3.5 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>AI RCA, Fix PRs &amp; Air-Gap</span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
     </div>
+  </section>
+
+  <!-- Customer Social Proof Logo Roll -->
+  <div class="border-b border-gray-200/70">
+    <%- include('logo-roll') -%>
   </div>
 
-  <!-- Comparison groups -->
-  <section class="py-24 sm:py-32 bg-gray-50">
-    <div class="mx-auto max-w-7xl px-6 lg:px-8 space-y-16">
-      <% for(var g=0; g<compareGroups.length; g++) { %>
-      <div>
-        <h2 class="text-xl font-semibold tracking-tight text-gray-900 mb-6"><%= compareGroups[g].title %></h2>
-        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          <% for(var i=0; i<compareGroups[g].items.length; i++) { %>
-          <a href="/compare/<%= compareGroups[g].items[i].slug %>" class="group flex flex-col rounded-2xl bg-white p-6 ring-1 ring-gray-200 transition-all duration-300 hover:ring-gray-300 hover:shadow-[0_4px_16px_-4px_rgba(0,0,0,0.08)] hover:-translate-y-0.5">
-            <div class="flex items-center gap-3 mb-4">
-              <%# The tool's official mark in the page's grey, or its initials (Utils/CompareMark): its name is written beside it. %>
-              <%- include('Partials/integrations/mark', { mark: compareGroups[g].items[i].mark, size: 'md' }) -%>
-              <div class="min-w-0">
-                <p class="text-xs text-gray-400">OneUptime vs</p>
-                <h3 class="text-base font-semibold text-gray-900 truncate"><%= compareGroups[g].items[i].productName %></h3>
-              </div>
-            </div>
-            <p class="text-sm text-gray-500 leading-relaxed flex-1"><%= compareGroups[g].items[i].tagline %></p>
-            <span class="mt-4 inline-flex items-center gap-1 text-sm font-medium text-gray-900">
-              Compare
-              <svg class="h-4 w-4 text-gray-400 transition-transform group-hover:translate-x-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5l7 7-7 7"></path></svg>
-            </span>
-          </a>
-          <% } %>
+  <!-- 4 Value Pillars Strip -->
+  <section class="border-b border-gray-200/70 bg-gray-50/70 py-16" aria-label="Core advantages">
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 ring-1 ring-inset ring-emerald-100">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25zM13.5 6a2.25 2.25 0 012.25-2.25H18A2.25 2.25 0 0120.25 6v2.25A2.25 2.25 0 0118 10.5h-2.25a2.25 2.25 0 01-2.25-2.25V6zM13.5 15.75a2.25 2.25 0 012.25-2.25H18a2.25 2.25 0 012.25 2.25V18A2.25 2.25 0 0118 20.25h-2.25A2.25 2.25 0 0113.5 18v-2.25z" /></svg>
+          </span>
+          <h2 class="mt-4 text-sm font-semibold text-gray-950">One Unified Timeline</h2>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">Alerts, traces, logs, flamegraphs, incidents, and status updates stay linked without glue code.</p>
+        </div>
+        <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 ring-1 ring-inset ring-indigo-100">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904L9 18.75l-.813-2.846a4.5 4.5 0 00-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 003.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 003.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 00-3.09 3.09z" /></svg>
+          </span>
+          <h2 class="mt-4 text-sm font-semibold text-gray-950">AI That Opens Fix PRs</h2>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">Investigates live telemetry and recent deploys, cites every proof point, and opens a reviewed PR.</p>
+        </div>
+        <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-sky-50 text-sky-600 ring-1 ring-inset ring-sky-100">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 14.25v2.25m3-4.5v4.5m3-6.75v6.75m3-9v9M6 20.25h12A2.25 2.25 0 0020.25 18V6A2.25 2.25 0 0018 3.75H6A2.25 2.25 0 003.75 6v12A2.25 2.25 0 006 20.25z" /></svg>
+          </span>
+          <h2 class="mt-4 text-sm font-semibold text-gray-950">OpenTelemetry-Native</h2>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">Standard OTLP and Prometheus ingestion keep your instrumentation 100% portable forever.</p>
+        </div>
+        <div class="rounded-2xl border border-gray-200 bg-white p-5 shadow-[0_1px_3px_rgba(16,24,40,0.05)]">
+          <span class="inline-flex h-9 w-9 items-center justify-center rounded-xl bg-amber-50 text-amber-600 ring-1 ring-inset ring-amber-100">
+            <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.6" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12.75L11.25 15 15 9.75m-3-7.036A11.959 11.959 0 013.598 6 11.99 11.99 0 003 9.749c0 5.592 3.824 10.29 9 11.623 5.176-1.332 9-6.03 9-11.622 0-1.31-.21-2.571-.598-3.751h-.152c-3.196 0-6.1-1.248-8.25-3.285z" /></svg>
+          </span>
+          <h2 class="mt-4 text-sm font-semibold text-gray-950">Cloud, Self-Host or Air-Gap</h2>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">Apache 2.0 Community Edition (with SSO) runs managed, on Kubernetes Helm, or air-gapped.</p>
         </div>
       </div>
+    </div>
+  </section>
+
+  <!-- Filterable Comparison Directory -->
+  <section class="bg-white py-20 sm:py-28" aria-labelledby="compare-directory-title">
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+        <div class="max-w-2xl">
+          <p class="text-sm font-semibold text-emerald-600">Head-to-head guides</p>
+          <h2 id="compare-directory-title" class="mt-3 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
+            Pick the tool you run today. <span class="text-gray-500">See what changes with OneUptime.</span>
+          </h2>
+        </div>
+
+        <!-- Search input -->
+        <div class="w-full lg:max-w-sm">
+          <label for="compare-search" class="sr-only">Filter comparison tools</label>
+          <div class="relative">
+            <svg class="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+              <path stroke-linecap="round" stroke-linejoin="round" d="m21 21-5.197-5.197m0 0A7.5 7.5 0 1 0 5.196 5.196a7.5 7.5 0 0 0 10.607 10.607Z" />
+            </svg>
+            <input
+              id="compare-search"
+              type="search"
+              placeholder="Filter tools (e.g. PagerDuty, Datadog, Grafana)..."
+              class="block h-11 w-full rounded-xl border border-gray-200 bg-gray-50/70 pl-10 pr-4 text-sm text-gray-900 placeholder:text-gray-400 focus:border-gray-900 focus:bg-white focus:outline-none focus:ring-1 focus:ring-gray-900"
+            />
+          </div>
+        </div>
+      </div>
+
+      <!-- Category Filter Pills -->
+      <% if (compareGroups && compareGroups.length > 1) { %>
+      <div class="mt-8 flex flex-wrap items-center gap-2" role="tablist" aria-label="Filter comparisons by category" id="compare-category-tabs">
+        <button
+          type="button"
+          data-filter-group="all"
+          aria-pressed="true"
+          class="inline-flex items-center gap-1.5 rounded-full bg-gray-950 px-4 py-2 text-xs font-semibold text-white transition-colors"
+        >
+          <span>All tools</span>
+          <span class="rounded-full bg-white/15 px-1.5 py-0.5 text-[11px] font-medium text-white"><%= compareCount %></span>
+        </button>
+        <% for (var fg = 0; fg < compareGroups.length; fg++) { %>
+        <% var groupKey = compareGroups[fg].key || ('group-' + fg); %>
+        <button
+          type="button"
+          data-filter-group="<%= groupKey %>"
+          aria-pressed="false"
+          class="inline-flex items-center gap-1.5 rounded-full bg-gray-100 px-4 py-2 text-xs font-semibold text-gray-700 transition-colors hover:bg-gray-200"
+        >
+          <span><%= compareGroups[fg].title %></span>
+          <span class="rounded-full bg-gray-200/80 px-1.5 py-0.5 text-[11px] font-medium text-gray-600"><%= compareGroups[fg].items.length %></span>
+        </button>
+        <% } %>
+      </div>
       <% } %>
+
+      <!-- Empty Search State -->
+      <div id="compare-empty-state" class="mt-14 hidden rounded-2xl border border-dashed border-gray-300 bg-gray-50/70 px-6 py-12 text-center">
+        <p class="text-base font-semibold text-gray-950">No matching tool found</p>
+        <p class="mt-2 text-sm text-gray-600">Try another name or reset the filter to browse all <%= compareCount %> comparison guides.</p>
+        <button type="button" id="compare-reset-filter" class="mt-5 inline-flex h-10 items-center justify-center rounded-lg bg-gray-950 px-4 text-sm font-semibold text-white hover:bg-gray-800">
+          Show all tools
+        </button>
+      </div>
+
+      <!-- Comparison Groups -->
+      <div class="mt-12 space-y-16" id="compare-groups-container">
+        <% for (var g = 0; g < compareGroups.length; g++) { %>
+        <% var currentGroupKey = compareGroups[g].key || ('group-' + g); %>
+        <div data-compare-group="<%= currentGroupKey %>">
+          <div class="border-b border-gray-200 pb-5">
+            <div class="flex flex-wrap items-baseline justify-between gap-2">
+              <h3 class="text-xl font-semibold tracking-tight text-gray-950"><%= compareGroups[g].title %></h3>
+              <span class="text-xs font-medium text-gray-400"><%= compareGroups[g].items.length %> <%= compareGroups[g].items.length === 1 ? 'guide' : 'guides' %></span>
+            </div>
+            <% if (compareGroups[g].subtitle) { %>
+            <p class="mt-2 max-w-3xl text-sm leading-6 text-gray-600"><%= compareGroups[g].subtitle %></p>
+            <% } %>
+          </div>
+
+          <div class="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            <% for (var i = 0; i < compareGroups[g].items.length; i++) { %>
+            <% var cardItem = compareGroups[g].items[i]; %>
+            <% var searchBlob = [cardItem.productName, cardItem.slug, cardItem.competitorArchetype || '', cardItem.tagline || '', (cardItem.cardHighlights || []).join(' ')].join(' ').toLowerCase(); %>
+            <a
+              href="/compare/<%= cardItem.slug %>"
+              data-compare-card
+              data-group="<%= currentGroupKey %>"
+              data-search="<%= searchBlob %>"
+              class="group flex flex-col rounded-2xl border border-gray-200 bg-white p-6 shadow-[0_1px_3px_rgba(16,24,40,0.05)] transition-all duration-200 hover:-translate-y-0.5 hover:border-gray-300 hover:shadow-[0_12px_28px_-12px_rgba(16,24,40,0.14)]"
+            >
+              <div class="flex items-start gap-3.5">
+                <%# The tool's official mark in the page's grey, or its initials (Utils/CompareMark): its name is written beside it. %>
+                <%- include('Partials/integrations/mark', { mark: cardItem.mark, size: 'md' }) -%>
+                <div class="min-w-0 flex-1">
+                  <p class="text-[11px] font-semibold uppercase tracking-wider text-gray-400">OneUptime vs</p>
+                  <h4 class="mt-0.5 truncate text-base font-semibold text-gray-950"><%= cardItem.productName %></h4>
+                  <% if (cardItem.competitorArchetype) { %>
+                  <p class="mt-0.5 truncate text-xs text-gray-500"><%= cardItem.competitorArchetype %></p>
+                  <% } %>
+                </div>
+              </div>
+
+              <p class="mt-4 flex-1 text-sm leading-6 text-gray-600"><%= cardItem.tagline %></p>
+
+              <% if (cardItem.cardHighlights && cardItem.cardHighlights.length) { %>
+              <div class="mt-4 flex flex-wrap gap-1.5">
+                <% for (var h = 0; h < cardItem.cardHighlights.length && h < 2; h++) { %>
+                <span class="inline-flex items-center rounded-md bg-emerald-50/80 px-2 py-0.5 text-[11px] font-medium text-emerald-800 ring-1 ring-inset ring-emerald-200/80"><%= cardItem.cardHighlights[h] %></span>
+                <% } %>
+              </div>
+              <% } %>
+
+              <div class="mt-5 flex items-center justify-between border-t border-gray-100 pt-4">
+                <span class="text-sm font-semibold text-gray-950">Read comparison</span>
+                <svg class="h-4 w-4 text-gray-400 transition-transform group-hover:translate-x-1 group-hover:text-gray-950" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"></path></svg>
+              </div>
+            </a>
+            <% } %>
+          </div>
+        </div>
+        <% } %>
+      </div>
+    </div>
+  </section>
+
+  <!-- Live Platform Preview (Dark Editorial Showcase) -->
+  <section class="relative isolate overflow-hidden bg-gray-950 py-20 sm:py-28" aria-labelledby="compare-index-preview-title">
+    <div class="absolute inset-x-0 top-0 -z-10 h-[36rem] bg-[radial-gradient(55%_60%_at_75%_0%,rgba(99,102,241,0.18),transparent_70%)]" aria-hidden="true"></div>
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="max-w-3xl">
+        <p class="text-sm font-semibold text-emerald-400">Inside OneUptime</p>
+        <h2 id="compare-index-preview-title" class="mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+          From slow OpenTelemetry trace to reviewed GitHub fix PR. <span class="text-gray-400">In one unified workspace.</span>
+        </h2>
+        <p class="mt-4 text-base leading-7 text-gray-400">
+          Point tools stop halfway—alerting without telemetry, tracing without on-call, or status pages without live monitors. OneUptime connects every signal so engineers resolve incidents in minutes.
+        </p>
+      </div>
+
+      <div class="mt-12 grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
+        <div class="lg:col-span-7">
+          <p class="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gray-400">
+            <span class="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 font-mono text-[10px] text-emerald-300">1</span>
+            OpenTelemetry Trace Waterfall — pinpoints 1.94 s stuck in pg.pool.connect
+          </p>
+          <%- include('./Partials/home-mocks/mock-diagnose') -%>
+
+          <div class="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
+              <p class="text-xs font-semibold text-emerald-400">Zero proprietary agents</p>
+              <p class="mt-1 text-xs leading-relaxed text-gray-400">Ingest standard OTLP traces, logs, metrics, and profiles without vendor SDK lock-in.</p>
+            </div>
+            <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
+              <p class="text-xs font-semibold text-sky-400">Shared incident timeline</p>
+              <p class="mt-1 text-xs leading-relaxed text-gray-400">Jump straight from a failing monitor check or on-call page to the exact slow span.</p>
+            </div>
+            <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
+              <p class="text-xs font-semibold text-indigo-300">Deploy anywhere</p>
+              <p class="mt-1 text-xs leading-relaxed text-gray-400">Run on OneUptime Cloud, self-host with Helm or Docker, or deploy fully air-gapped.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="lg:col-span-5">
+          <p class="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-gray-400">
+            <span class="flex h-5 w-5 items-center justify-center rounded-full bg-white/10 font-mono text-[10px] text-indigo-300">2</span>
+            OneUptime AI — cites live evidence &amp; opens pull request #482
+          </p>
+          <div class="overflow-hidden rounded-xl bg-white shadow-[0_24px_60px_-20px_rgba(0,0,0,0.5)] ring-1 ring-gray-900/10">
+            <%- include('./Partials/home-mocks/mock-autofix') -%>
+            <%- include('./Partials/home-mocks/mock-fix-pr') -%>
+          </div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -84,6 +347,98 @@
 
   </main>
   <%- include('footer') -%>
+
+  <script>
+  (function () {
+    const searchInput = document.getElementById('compare-search');
+    const tabContainer = document.getElementById('compare-category-tabs');
+    const groups = Array.from(document.querySelectorAll('[data-compare-group]'));
+    const cards = Array.from(document.querySelectorAll('[data-compare-card]'));
+    const emptyState = document.getElementById('compare-empty-state');
+    const resetBtn = document.getElementById('compare-reset-filter');
+
+    if (!cards.length) return;
+
+    let activeGroup = 'all';
+
+    function updateTabs() {
+      if (!tabContainer) return;
+      tabContainer.querySelectorAll('[data-filter-group]').forEach(function (btn) {
+        const isActive = btn.getAttribute('data-filter-group') === activeGroup;
+        btn.setAttribute('aria-pressed', isActive ? 'true' : 'false');
+        if (isActive) {
+          btn.classList.remove('bg-gray-100', 'text-gray-700', 'hover:bg-gray-200');
+          btn.classList.add('bg-gray-950', 'text-white');
+        } else {
+          btn.classList.remove('bg-gray-950', 'text-white');
+          btn.classList.add('bg-gray-100', 'text-gray-700', 'hover:bg-gray-200');
+        }
+      });
+    }
+
+    function applyFilter() {
+      const query = (searchInput ? searchInput.value : '').trim().toLowerCase();
+      let visibleTotal = 0;
+
+      groups.forEach(function (groupEl) {
+        const groupKey = groupEl.getAttribute('data-compare-group');
+        let visibleInGroup = 0;
+
+        groupEl.querySelectorAll('[data-compare-card]').forEach(function (card) {
+          const matchesGroup = activeGroup === 'all' || groupKey === activeGroup;
+          const haystack = card.getAttribute('data-search') || '';
+          const matchesQuery = !query || haystack.indexOf(query) !== -1;
+          const show = matchesGroup && matchesQuery;
+
+          if (show) {
+            card.classList.remove('hidden');
+            visibleInGroup++;
+            visibleTotal++;
+          } else {
+            card.classList.add('hidden');
+          }
+        });
+
+        if (visibleInGroup > 0) {
+          groupEl.classList.remove('hidden');
+        } else {
+          groupEl.classList.add('hidden');
+        }
+      });
+
+      if (emptyState) {
+        if (visibleTotal === 0) {
+          emptyState.classList.remove('hidden');
+        } else {
+          emptyState.classList.add('hidden');
+        }
+      }
+    }
+
+    if (tabContainer) {
+      tabContainer.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-filter-group]');
+        if (!btn) return;
+        activeGroup = btn.getAttribute('data-filter-group') || 'all';
+        updateTabs();
+        applyFilter();
+      });
+    }
+
+    if (searchInput) {
+      searchInput.addEventListener('input', applyFilter);
+    }
+
+    if (resetBtn) {
+      resetBtn.addEventListener('click', function () {
+        activeGroup = 'all';
+        if (searchInput) searchInput.value = '';
+        updateTabs();
+        applyFilter();
+      });
+    }
+  })();
+  </script>
 
 </body>
 

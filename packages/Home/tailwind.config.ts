@@ -123,14 +123,6 @@ export const DynamicClasses: Array<string> = [
   ...ReviewGlowColors.map((color: string): string => {
     return `hover:ring-${color}-200`;
   }),
-  /*
-   * Views/product-compare.ejs: lg:grid-cols-<%= tiers >= 4 ? '4' : tiers %>,
-   * one column per competitor pricing tier, at most four.
-   */
-  "lg:grid-cols-1",
-  "lg:grid-cols-2",
-  "lg:grid-cols-3",
-  "lg:grid-cols-4",
 ];
 
 /*
