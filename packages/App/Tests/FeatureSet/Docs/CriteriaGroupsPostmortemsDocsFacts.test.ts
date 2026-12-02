@@ -4000,7 +4000,7 @@ describe("where a postmortem is written", () => {
       ),
     );
     expect(postmortems).toContain(
-      "There is no Save button: each edit is kept as it is typed. The incident's postmortem note follows three seconds after the typing pauses, and every 20 seconds at most while it goes on, so the status page, OneUptime AI and the API read what your team wrote.",
+      "There is no Save button: each edit is kept as it is typed. The incident's postmortem note follows three seconds after the typing pauses, and at least every 20 seconds while it goes on, so the status page, OneUptime AI and the API read what your team wrote.",
     );
   });
 

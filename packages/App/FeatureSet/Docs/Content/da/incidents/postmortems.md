@@ -1,9 +1,11 @@
 # Postmortem-analyser
 
-En postmortem er gennemgangen efter en hændelse: hvad der skete, hvorfor, hvad det kostede dine brugere, og hvad der ændres nu. I OneUptime skriver du den på selve hændelsen. Den kan starte fra din egen skabelon eller fra et udkast fra OneUptime AI, og den kan offentliggøres på din statusside som hændelsens afsluttende opdatering. Hver postmortem har også en status, og **Hændelser → Postmortem-analyser** viser postmortem for hver hændelse, så du kan se, hvilke der stadig mangler.
+En postmortem er gennemgangen efter en hændelse: hvad der skete, hvorfor, hvad det kostede dine brugere, og hvad der ændres nu. I OneUptime skriver du den på selve hændelsen. Dit team skriver den sammen: alle, der har den åben, ser hver ændring, mens den skrives, og kan kommentere dens ord og nævne de personer, den har brug for. Den kan starte fra din egen skabelon eller fra et udkast fra OneUptime AI, og den kan offentliggøres på din statusside som hændelsens afsluttende opdatering. Hver postmortem har også en status, og **Hændelser → Postmortem-analyser** viser postmortem for hver hændelse, så du kan se, hvilke der stadig mangler.
 
 :::cards
-- [Skriv en postmortem](#skriv-en-postmortem): På hændelsens Postmortem-side, i fem trin.
+- [Skriv en postmortem](#skriv-en-postmortem): På hændelsens Postmortem-side, sammen og live.
+- [Kommentér og nævn personer](#kommentér-og-nævn-personer): Drøft dens ord, og hent de personer ind, den har brug for.
+- [Versionshistorik](#versionshistorik): Hver tidligere version, til at sammenligne og gendanne.
 - [Start fra en skabelon eller et AI-udkast](#start-fra-en-skabelon-eller-et-ai-udkast): Din disposition, eller en som OneUptime AI udfylder.
 - [Offentliggør den på din statusside](#offentliggør-den-på-din-statusside): Vis den til kunderne, og giv abonnenter besked én gang.
 - [Følg, hvor langt hver postmortem er](#følg-hvor-langt-hver-postmortem-er): Ikke startet, Kladde, Fuldført eller en status, du selv laver.
@@ -14,13 +16,13 @@ En postmortem er gennemgangen efter en hændelse: hvad der skete, hvorfor, hvad 
 
 ## Sådan bliver en postmortem til
 
-En postmortem har tre dele, alle på hændelsen: noten, skrevet i Markdown; dens vedhæftninger, som skærmbilleder og rapporter; og om den er på din statusside. De ligger på hændelsens side **Postmortem** under **Undersøgelse** i dens sidemenu. En postmortem har også en status, der siger, hvor langt den er nået, og ejere: hændelsens ejere.
+En postmortem har tre dele, alle på hændelsen: det, den siger, som dit team skriver sammen, og som OneUptime gemmer som hændelsens postmortem-note, i Markdown; dens vedhæftninger, som skærmbilleder og rapporter; og om den er på din statusside. De ligger på hændelsens side **Postmortem** under **Undersøgelse** i dens sidemenu. Det, den siger, står på kortet **Postmortem** sammen med dens kommentarer og tidligere versioner; dens vedhæftninger og statussiden ligger på kortet **Offentliggørelse** under det. En postmortem har også en status, der siger, hvor langt den er nået, og ejere: hændelsens ejere.
 
 ```mermaid title="Fra en løst hændelse til en offentliggjort postmortem"
 flowchart TB
     R["Hændelsen er løst"] --> A["OneUptime AI skriver et<br/>udkast, når udkast<br/>er slået til"]
     R --> W["Eller du starter: tom,<br/>skabelon eller AI"]
-    A --> E["Dit team redigerer den"]
+    A --> E["Dit team skriver den<br/>sammen"]
     W --> E
     E --> P{"Offentliggør på<br/>statussiden?"}
     P -->|"Ja"| S["Statussiden viser den"]
@@ -33,44 +35,73 @@ flowchart TB
 :::steps
 ### Åbn postmortem
 
-Åbn hændelsen, og klik på **Postmortem** under **Undersøgelse** i dens sidemenu. Kortet **Postmortem** viser postmortemmens **Status** og **Ejere**, noten, vedhæftningerne, og om postmortem er på statussiden. **Tilføj ejere** ved siden af ejerne gør en af projektets personer eller teams til ejer af hændelsen lige der.
+Åbn hændelsen, og klik på **Postmortem** under **Undersøgelse** i dens sidemenu. Kortet **Postmortem** viser postmortemmens **Status** og **Ejere** og derefter de fakta, den skrives ud fra, aflæst på hændelsen: dens **Alvorlighed**, hvornår den er **Startet**, dens **Tid til bekræftelse** og **Tid til løsning**, og hvor længe den **Varede**. **Tilføj ejere** ved siden af ejerne gør en af projektets personer eller teams til ejer af hændelsen lige der.
 
-### Klik på Skriv postmortem
+### Begynd at skrive
 
-Dialogen **Skriv postmortem** åbner på sit første trin, **Postmortem**. Når postmortem er skrevet, hedder kortets knap **Rediger obduktionsnote**, og den åbner de samme trin.
+Klik i postmortem under fakta, og skriv. Værktøjslinjen over den formaterer din tekst: overskrifter, fed og kursiv, lister og opgavelister, links, kode, tabeller og citater. Skriv `/` for at tilføje en blok: **Hændelsestidslinje** indsætter hændelsens statusændringer og noter som en tabel, ældste først, og **Postmortem-afsnit** de afsnit, en postmortem besvarer, fra resuméet til erfaringerne, hver med en linje, der siger, hvad der hører til der. Så længe postmortem er tom, tilbyder **Start med** under den det samme og desuden en skabelon eller et udkast fra OneUptime AI: se [Start fra en skabelon eller et AI-udkast](#start-fra-en-skabelon-eller-et-ai-udkast).
 
-### Skriv noten, og vedhæft filer
+### Skriv den sammen
 
-Skriv **Postmortem-note** i Markdown: hvad der skete, konsekvenserne, hvordan det blev løst, og opfølgningen. Tilføj skærmbilleder, rapporter eller tidslinjer under **Postmortem-vedhæftninger**.
+Alle, der har postmortem åben, kan skrive den på samme tid: hver ændring vises for de andre, mens den skrives, med skribentens markør og navn. Kortets hoved viser, hvem der ellers har den åben, og om dine ændringer er gemt: **Gemmer…** og derefter **Gemt**.
 
-### Vælg, om den skal offentliggøres
+### Vedhæft filer
 
-Klik på **Næste**. På trinnet **Statusside** er **Offentliggør på statussiden** slået fra, så postmortem bliver i dit team. For at vise den til kunderne, se [Offentliggør den på din statusside](#offentliggør-den-på-din-statusside).
-
-### Gem postmortem
-
-Klik på **Gem ændringer**. Kortet viser noten og vedhæftningerne. Postmortemmens status flyttes fra **Ikke startet** til **Kladde**: se [Sådan flytter en postmortem sig](#sådan-flytter-en-postmortem-sig).
+Skærmbilleder, rapporter og tidslinjer hører til på kortet **Offentliggørelse** under postmortem: klik på **Rediger offentliggørelse**, tilføj dem under **Postmortem-vedhæftninger**, og klik på **Gem ændringer**.
 :::
 
-Hver ændring af noten registreres i hændelsens feed og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den.
+Der er ingen Gem-knap: hver ændring gemmes, mens den skrives. Hændelsens postmortem-note følger med tre sekunder efter, at skrivningen holder pause, og mindst hvert 20. sekund, mens den fortsætter, så statussiden, OneUptime AI og API'et læser det, dit team skrev. De første ord flytter postmortemmens status fra **Ikke startet** til **Kladde**: se [Sådan flytter en postmortem sig](#sådan-flytter-en-postmortem-sig).
 
-At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem.
+En redigeringssession slutter, når ingen har redigeret postmortem i to minutter. En session, der ændrede den, registreres én gang i hændelsens feed med postmortem, som den lyder på det tidspunkt, og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Den gemmes også som en version: se [Versionshistorik](#versionshistorik). Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den.
+
+At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem. Den, der ikke kan skrive den, ser **Kun visning** i kortets hoved og postmortem, som den er skrevet.
+
+## Kommentér og nævn personer
+
+Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem.
+
+- For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i værktøjslinjen. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på trådens citat af dem for at finde dem.
+- For at kommentere hele postmortem skal du klikke på **Kommentér postmortem**.
+- **Svar** besvarer en tråd, og **Løs** lukker den. **Vis løste tråde** viser de lukkede, hver med, hvem der løste den, og **Genåbn** åbner en igen.
+- I en kommentars menu **⋯** kan dens forfatter redigere den med **Rediger**, og dens forfatter, en Projektejer eller en Projektadministrator kan slette den med **Slet**. Slettes den kommentar, der starter en tråd, slettes dens svar også.
+
+For at nævne nogen skal du skrive `@` og en del af personens navn, i postmortem eller i en kommentar, og vælge personen blandt projektets personer. Personen får besked på e-mail og push med ordene omkring omtalen og et link til postmortem, medmindre vedkommende ændrer sin indstilling **Nævnt i en postmortem** under **Brugerindstillinger → Notifikationsindstillinger** på fanen **Hændelser**.
+
+- En kommentar giver de personer, den nævner, besked inden for et minut, hver af dem én gang, også når den redigeres senere.
+- Postmortem giver dem besked, når dens redigeringssession slutter, så et navn, der skrives og slettes igen, giver ingen besked, og den, den har nævnt før, får ikke besked igen.
+- Kun medlemmer af projektet, der kan læse hændelsen, får besked, aldrig den person, der nævnte dem.
+
+At kommentere kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-kommentarer: Create Postmortem Comment til at kommentere og svare, Edit Postmortem Comment til at redigere dine egne kommentarer og løse eller genåbne tråde, og Delete Postmortem Comment til at slette dine egne. At læse kommentarer kræver det samme som at læse hændelsen. En privat hændelses kommentarer er ligesom hændelsen kun synlige for de brugere, der ejer den, medlemmerne af de teams, der ejer den, Projektadministratorer og Projektejere.
+
+## Versionshistorik
+
+**Versionshistorik** i hovedet på kortet **Postmortem** viser postmortemmens tidligere versioner, nyeste først:
+
+- én, hver gang en redigeringssession, der ændrede den, slutter, mærket med, hvornår den sluttede, og hvem der redigerede den sidst;
+- én markeret **Før den blev erstattet**, hver gang en skabelon, et AI-udkast eller en gendannelse erstattede det, den sagde;
+- dem, dit team har gemt. For at gemme en skal du skrive et navn over **Gem version**, for eksempel **Sendt til kunden**, og klikke på knappen: versionen gemmer postmortem, som den lyder nu.
+
+Klik på en version for at læse den: **Ændringer siden da** viser de linjer, der er tilføjet og fjernet siden, og **Som den lød** viser versionen, som den var. **Gendan denne version** får postmortem til at lyde, som den gjorde dengang, for alle, der skriver den. Det, den sagde lige før, gemmes først som en version, så en gendannelse også kan fortrydes.
+
+For at bruge postmortem et andet sted skal du åbne menuen **⋯** ved siden af **Versionshistorik**: **Kopiér som Markdown** kopierer den, som den lyder nu, og **Download som Markdown** gemmer den som en fil opkaldt efter hændelsen, for eksempel `incident-42-postmortem.md`. Alle, der kan læse postmortem, kan gøre begge dele.
+
+At gemme en version kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Create Postmortem Version, og at gendanne en kræver desuden, at man kan skrive postmortem. At læse versioner kræver det samme som at læse hændelsen. En version ændres aldrig, og kun Projektejere og Projektadministratorer kan slette en, via API'et.
 
 ## Start fra en skabelon eller et AI-udkast
 
-To knapper udfylder noten for dig. Så længe intet er skrevet, står de ved siden af **Skriv postmortem**: **Start fra skabelon**, så snart projektet har en postmortem-skabelon, og **Generate with AI**. Når postmortem er skrevet, ligger de i menuen **⋯** ved siden af **Rediger obduktionsnote**, som **Anvend skabelon** og **Generate with AI**. Begge åbner den samme editor, med noten udfyldt og resten af postmortem uændret. Intet gemmes, før du klikker på **Gem ændringer**, så læs noten, og ret den først.
+**Anvend skabelon** og **Generate with AI** udfylder postmortem for dig. De ligger i menuen **⋯** på kortet **Postmortem** og i **Start med** under postmortem, så længe den er tom: **Anvend skabelon**, så snart projektet har en postmortem-skabelon, og **Generate with AI**, så længe AI er slået til for projektet. En tom postmortem får skabelonen eller udkastet med det samme, for alle, der skriver den: læs den, og ret den, som du ville rette dine egne ord. En skrevet postmortem spørger først med **Erstat postmortem?**: **Erstat** erstatter det, den siger, for alle, der skriver den, og gemmer det, den sagde, i dens versionshistorik, markeret **Før den blev erstattet**, så du kan gendanne det. Se [Versionshistorik](#versionshistorik).
 
 ### Anvend en skabelon
 
 **Anvend skabelon** vises, så snart projektet har en postmortem-skabelon. Du opretter dem under **Hændelser → Indstillinger → Postmortem-skabeloner**: se [Postmortem-skabeloner](/docs/incidents/settings#postmortem-skabeloner). På OneUptime Cloud kræver skabeloner Growth-planen.
 
-Klik på **Start fra skabelon**, eller på **Anvend skabelon** i menuen **⋯**, vælg en under **Vælg skabelon** i dialogen **Anvend postmortem-skabelon**, og klik på **Anvend skabelon**. Har projektet kun én skabelon, er den allerede valgt.
+Klik på **Anvend skabelon**, vælg en under **Vælg skabelon** i dialogen **Anvend postmortem-skabelon**, og klik på **Anvend skabelon**. Har projektet kun én skabelon, er den allerede valgt.
 
 ### Generér den med AI
 
 Klik på **Generate with AI**. Dialogen **Lav postmortem med AI** tilbyder en disposition under **Vælg skabelon**: **Standard Postmortem**, **Detailed Technical Postmortem** eller **Brief Postmortem**, og derefter dine egne postmortem-skabeloner. **Template Preview** viser dispositionen, og du kan ændre den, før du genererer.
 
-Klik på **Generate with AI** nederst i dialogen. OneUptime AI læser hændelsen (dens beskrivelse, grundårsag og afhjælpning, dens statustidslinje, dens offentlige og private noter, beskederne i dens Slack- eller Microsoft Teams-kanal og det, der blev sagt i [dens opkald](/docs/workspace-connections/video-calls#transskriptioner-af-opkald)) og skriver postmortem efter din disposition. Derefter åbner editoren med resultatet.
+Klik på **Generate with AI** nederst i dialogen. OneUptime AI læser hændelsen (dens beskrivelse, grundårsag og afhjælpning, dens statustidslinje, dens offentlige og private noter, beskederne i dens Slack- eller Microsoft Teams-kanal og det, der blev sagt i [dens opkald](/docs/workspace-connections/video-calls#transskriptioner-af-opkald)) og skriver postmortem efter din disposition. Den sættes ind på samme måde som en skabelon.
 
 At generere kræver, at AI er slået til for projektet under **Projektindstillinger → AI → AI-funktioner**, og en LLM-udbyder: se [LLM-udbydere](/docs/ai/llm-provider). Det kræver også rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident: andre roller kan skrive postmortem, men ikke generere den.
 
@@ -96,12 +127,12 @@ Uden regler får hver løst hændelse et udkast i OneUptime AI's standardopbygni
 
 ## Offentliggør den på din statusside
 
-En offentliggjort postmortem er hændelsens afsluttende opdatering til dine kunder: statussiden viser noten, fremhævet i hændelsens tidslinje, med dens vedhæftninger til download.
+En offentliggjort postmortem er hændelsens afsluttende opdatering til dine kunder: statussiden viser noten, fremhævet i hændelsens tidslinje, med dens vedhæftninger til download. Mens den er offentliggjort, når det, dit team skriver, også statussiden, et par sekunder efter at skrivningen holder pause.
 
 :::steps
-### Åbn trinnet Statusside
+### Klik på Rediger offentliggørelse
 
-Klik på **Rediger obduktionsnote**, og derefter på **Næste** for at komme til trinnet **Statusside**.
+Klik på **Rediger offentliggørelse** på kortet **Offentliggørelse** under postmortem. Dialogen spørger om alt på én side: **Postmortem-vedhæftninger** og derefter **Offentliggør på statussiden**, som er slået fra, så postmortem bliver i dit team.
 
 ### Slå Offentliggør på statussiden til
 
@@ -215,7 +246,7 @@ At læse handlingspunkter kræver det samme som at læse hændelsen. At tilføje
 
 ## Postmortems for episoder
 
-En hændelsesepisode har også en side **Postmortem** under **Undersøgelse**: én gennemgang for alle hændelser i episoden. Klik på **Rediger obduktion** for at skrive den. **Anvend skabelon** og **Generate with AI** fungerer som på en hændelse, og AI læser episoden og dens medlemshændelser.
+En hændelsesepisode har også en side **Postmortem** under **Undersøgelse**: én gennemgang for alle hændelser i episoden. Klik på **Rediger obduktion** for at skrive den, og på **Gem ændringer** for at gemme den: en episodes postmortem skrives i en dialog, ikke sammen, og har hverken kommentarer eller versionshistorik. **Anvend skabelon** og **Generate with AI** på dens kort åbner den dialog med postmortem udfyldt, så du kan læse og rette den, før du gemmer, og AI læser episoden og dens medlemshændelser.
 
 En episodes postmortem er kun noten: den har ingen vedhæftninger, og ingen statusside viser den. OneUptime AI skriver ikke et udkast af sig selv, når en episode løses. At generere en kræver rollen Projektejer eller Projektadministrator, eller en brugerdefineret rolle med tilladelsen Edit Incident Episode. Den har heller ingen status, og listen over postmortems udelader den.
 
@@ -227,17 +258,25 @@ En postmortem er et sæt felter på hændelsen, som læses og skrives via `/api/
 
 | Felt | Hvad det er |
 | --- | --- |
-| `postmortemNote` | Noten, i Markdown. |
+| `postmortemNote` | Det, postmortem siger, i Markdown, som dit team senest skrev det. |
 | `showPostmortemOnStatusPage` | Om postmortem er offentliggjort på dine statussider. Starter som `false`. |
 | `notifySubscribersOnPostmortemPublished` | Om abonnenter får besked, når den offentliggøres. Starter som `true`. |
 | `postmortemPostedAt` | Det tidspunkt, statussiden viser ved siden af den. |
 | `postmortemStatusId` | Postmortemmens status: en af projektets statusser, under `/api/incident-postmortem-status`. |
 
-At skrive `showPostmortemOnStatusPage` som `true` oven på en skrevet `postmortemNote` offentliggør postmortem, ligesom dialogen gør. Det flytter også postmortem til **Fuldført**, medmindre samme skrivning sætter `postmortemStatusId`.
+En `postmortemNote`, der skrives via API'et, flettes ind i den postmortem, dit team er ved at skrive: alle åbne editorer viser den med det samme, og ændringer, der endnu ikke er i noten, bevares. Hændelsens feed registrerer den med det samme.
+
+At skrive `showPostmortemOnStatusPage` som `true` oven på en skrevet `postmortemNote` offentliggør postmortem, ligesom **Rediger offentliggørelse** gør. Det flytter også postmortem til **Fuldført**, medmindre samme skrivning sætter `postmortemStatusId`.
+
+En postmortems kommentarer er selvstændige poster under `/api/incident-postmortem-comment`: hver med sit `incidentId`, sin `note`, `threadId` for den kommentar, den svarer på, den `quotedText`, den blev skrevet ved, de `mentionedUserIds`, den giver besked, og, på den kommentar, der starter en tråd, `isResolved`. Dens versioner ligger under `/api/incident-postmortem-version`: hver med sit `incidentId`, `markdown`, `name` og `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En version, du opretter, gemmer postmortem, som den lyder i det øjeblik, uanset hvilken `markdown` du sender.
 
 En postmortems handlingspunkter er selvstændige poster under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` og `status` (`Open`, `Done` eller `WontDo`). Arbejdsgange kan starte, når et oprettes, ændres eller slettes.
 
 ## Fejlfinding
+
+:::details Postmortem siger Offline eller Ikke gemt
+**Offline** betyder, at siden har mistet forbindelsen til OneUptime. Bliv ved med at skrive: dine ændringer bliver på siden og sendes, så snart forbindelsen er tilbage, og så står der **Gemt** igen. **Ikke gemt** betyder, at OneUptime ikke har gemt dine seneste ændringer: du kan ikke længere ændre postmortem, eller den er for stor til at blive gemt, og dens værktøjstip siger hvilket. Kopiér det, du skrev, med **Kopiér som Markdown**, før du forlader siden. En postmortem, der er for stor til at blive gemt, gemmes igen, så snart du fjerner noget af den.
+:::
 
 :::details Anvend skabelon er ikke på kortet
 Projektet har endnu ingen postmortem-skabelon, eller din rolle kan ikke læse dem. Opret en under **Hændelser → Indstillinger → Postmortem-skabeloner**. På OneUptime Cloud kræver skabeloner Growth-planen.
