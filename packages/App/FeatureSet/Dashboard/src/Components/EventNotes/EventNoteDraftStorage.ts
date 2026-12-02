@@ -1,4 +1,5 @@
 import FileModel from "Common/Models/DatabaseModels/File";
+import MimeType from "Common/Types/File/MimeType";
 import ObjectID from "Common/Types/ObjectID";
 import { isNoteBlank, NoteVisibility } from "./EventNotesUtil";
 
@@ -103,8 +104,13 @@ export function loadEventNoteDraft(
         file.name = attachmentRecord["name"];
       }
 
-      if (typeof attachmentRecord["fileType"] === "string") {
-        file.fileType = attachmentRecord["fileType"];
+      const rawFileType: unknown = attachmentRecord["fileType"];
+
+      if (
+        typeof rawFileType === "string" &&
+        (Object.values(MimeType) as Array<string>).includes(rawFileType)
+      ) {
+        file.fileType = rawFileType as MimeType;
       }
 
       attachments.push(file);

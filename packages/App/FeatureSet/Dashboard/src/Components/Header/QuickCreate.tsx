@@ -271,7 +271,7 @@ const QuickCreate: FunctionComponent<ComponentProps> = (
                 key={action.id}
                 title={translator.translateText(action.title) || action.title}
                 icon={action.icon}
-                url={targetRoute}
+                {...(targetRoute ? { url: targetRoute } : {})}
                 onClick={() => {
                   setIsDropdownVisible(false);
                 }}

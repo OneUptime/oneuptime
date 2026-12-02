@@ -193,7 +193,7 @@ export default function useHeroPostUpdate(
     usePublicNoteReach(publicReachRequest);
 
   const publicAudienceMessage: string = publicReach.reach
-    ? PublicNoteReach.notifiesSubscribers(publicReach.reach)
+    ? PublicNoteReach.isNotifying(publicReach.reach)
       ? translationKey(
           "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.",
         )

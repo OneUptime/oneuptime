@@ -2182,7 +2182,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
                 }
               : undefined
           }
-          dataTestId="dashboard-apply-template-modal"
+          portalWrapperTestId="dashboard-apply-template-modal"
         >
           <DashboardTemplatePicker
             state={templatePickerState}

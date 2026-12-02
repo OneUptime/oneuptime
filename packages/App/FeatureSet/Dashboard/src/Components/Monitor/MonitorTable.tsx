@@ -790,7 +790,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
 
             return (
               <span className="text-sm tabular-nums text-gray-700">
-                {formatMilliseconds(telemetry.responseTimeInMs, translator, {
+                {formatMilliseconds(translator, telemetry.responseTimeInMs, {
                   maximumFractionDigits: 0,
                 })}
               </span>
@@ -835,7 +835,7 @@ const MonitorsTable: FunctionComponent<ComponentProps> = (
           baseQuery={scopedQuery}
           facetSelections={facetSelections || {}}
           facetOperators={facetOperators || {}}
-          onTileClick={setFacetSelection ? onSummaryTileClick : undefined}
+          onTileClick={onSummaryTileClick}
           refreshToken={`${props.refreshToggle || ""}-${templateChangeToggle}-${summaryRefreshCount}`}
         />
       ) : (

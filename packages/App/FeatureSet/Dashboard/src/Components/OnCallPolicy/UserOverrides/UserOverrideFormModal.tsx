@@ -42,7 +42,6 @@ import UserOverrideEdit, {
 } from "Common/Types/OnCallDutyPolicy/UserOverrideEdit";
 import { UserOverrideTimes } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
-import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import { translateCreateAction } from "Common/UI/Components/ModelTable/BaseModelTable";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -365,9 +364,9 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       modelIdToEdit={editTarget ? new ObjectID(editTarget.id) : undefined}
       initialValues={
         !editTarget && (props.initialTimes || props.initialAwayUserId)
-          ? ({
+          ? {
               ...(props.initialAwayUserId
-                ? { overrideUserId: props.initialAwayUserId }
+                ? { overrideUserId: new ObjectID(props.initialAwayUserId) }
                 : {}),
               ...(props.initialTimes
                 ? {
@@ -375,7 +374,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
                     endsAt: props.initialTimes.endsAt,
                   }
                 : {}),
-            } as FormValues<OnCallDutyPolicyUserOverride>)
+            }
           : undefined
       }
       submitButtonText={

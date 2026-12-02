@@ -541,7 +541,8 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
                   }}
                   className="inline-flex items-center justify-center text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
                 >
-                  {translator.translateText("Edit schedule layers")}
+                  {translator.translateText("Edit schedule layers") ||
+                    "Edit schedule layers"}
                 </AppLink>
               )}
             </div>

@@ -199,7 +199,7 @@ const RunbookRunWithInputsModal: FunctionComponent<ComponentProps> = (
       onClose={props.onClose}
       closeButtonText="Cancel"
       submitButtonText={props.hasUnsaved ? "Save & Run" : "Run Now"}
-      submitButtonType={ButtonStyleType.PRIMARY}
+      submitButtonStyleType={ButtonStyleType.PRIMARY}
       isLoading={props.isRunning}
       onSubmit={handleSubmit}
     >

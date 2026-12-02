@@ -300,7 +300,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
         ProjectProducts.setHiddenProducts(projectId, previousHidden)
           .then(() => {
             Toast.success(
-              translator.translateText(ProductsSettingsCopy.undoRestoredToast),
+              translator.translateText(
+                ProductsSettingsCopy.undoRestoredToast,
+              ) || ProductsSettingsCopy.undoRestoredToast,
             );
           })
           .catch((err: unknown) => {
@@ -324,7 +326,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
       });
       if (hiddenCount > 0) {
         Toast.success(
-          translator.translateText(ProductsSettingsCopy.allProductsShownToast),
+          translator.translateText(
+            ProductsSettingsCopy.allProductsShownToast,
+          ) || ProductsSettingsCopy.allProductsShownToast,
           {
             action: createUndoAction(previousHidden),
           },
