@@ -1,0 +1,100 @@
+name: Set up the up CLI
+description: >-
+  Puts Upbound's up CLI on PATH, at the version pinned here: the release's
+  Upbound Marketplace job appends the Crossplane provider's package
+  extensions, its icon, to the package it copies there
+  (Scripts/CrossplaneProvider/publish-package.sh --extensions). Linux on amd64
+  and arm64. Needs the repository checked out.
+
+# The same pattern as .github/actions/setup-crossplane-tools: the binary is
+# pinned by the sha256 of the file that gets installed, kept in the Actions
+# cache under that pin, and only downloaded on a miss, by
+# Scripts/GHA/fetch_pinned_artifact.sh, which installs nothing that does not
+# match its pin (a copy restored from the cache included).
+#
+# up is Upbound's own CLI, under Upbound's license
+# (https://licenses.upbound.io/upbound-software-license.html): the release
+# runs it, and nothing OneUptime ships contains it. Its `up xpkg` commands are
+# deprecated, but no other tool appends package extensions (the crossplane CLI
+# has none), so moving the pin means checking that `up xpkg append` is still
+# there (Scripts/CrossplaneProvider/RELEASING.md).
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve the pinned up CLI
+      id: pin
+      shell: bash
+      run: |
+        set -euo pipefail
+        # The digests are pinned here, never fetched from the release they
+        # verify: bin/linux_<arch>/up in the release's checksums.txt
+        # (https://cli.upbound.io/stable/<version>/checksums.txt).
+        up_version="v0.56.0"
+        case "${RUNNER_OS}/${RUNNER_ARCH}" in
+          Linux/X64)
+            platform="linux_amd64"
+            up_sha256="f22cecf82da1dd3bb9d4dacf39d02a98bcca49735cdb292b1e485fb344a15e53"
+            ;;
+          Linux/ARM64)
+            platform="linux_arm64"
+            up_sha256="117b4d366d8e625179cf338892613c6a98147a84796331ed054dda640f1336a8"
+            ;;
+          *)
+            echo "::error title=No pinned up CLI::.github/actions/setup-upbound-cli pins linux/amd64 and linux/arm64 builds, and this runner is ${RUNNER_OS}/${RUNNER_ARCH}."
+            exit 1
+            ;;
+        esac
+        {
+          echo "platform=${platform}"
+          echo "up_version=${up_version}"
+          echo "up_sha256=${up_sha256}"
+          echo "dir=${RUNNER_TEMP}/upbound-cli"
+        } >>"$GITHUB_OUTPUT"
+
+    - name: Restore the up CLI from the Actions cache
+      id: cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ steps.pin.outputs.dir }}
+        key: upbound-cli-${{ steps.pin.outputs.platform }}-${{ steps.pin.outputs.up_sha256 }}
+
+    # Runs on a hit too: a restored copy is only used after it verifies, and
+    # one that does not is downloaded again.
+    - name: Verify the up CLI, or download it on a cache miss
+      shell: bash
+      env:
+        UP_VERSION: ${{ steps.pin.outputs.up_version }}
+        UP_SHA256: ${{ steps.pin.outputs.up_sha256 }}
+        PLATFORM: ${{ steps.pin.outputs.platform }}
+        TOOLS_DIR: ${{ steps.pin.outputs.dir }}
+      run: |
+        set -euo pipefail
+        bash "${GITHUB_WORKSPACE}/Scripts/GHA/fetch_pinned_artifact.sh" --name up --sha256 "$UP_SHA256" --dest "$TOOLS_DIR" --mode 0755 \
+          --source file "https://cli.upbound.io/stable/${UP_VERSION}/bin/${PLATFORM}/up"
+
+    # Saved straight away rather than by actions/cache's post step, which only
+    # saves when the whole job succeeds.
+    - name: Save the up CLI to the Actions cache
+      if: steps.cache.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ steps.pin.outputs.dir }}
+        key: ${{ steps.cache.outputs.cache-primary-key }}
+
+    - name: Put the up CLI on PATH
+      shell: bash
+      env:
+        UP_VERSION: ${{ steps.pin.outputs.up_version }}
+        TOOLS_DIR: ${{ steps.pin.outputs.dir }}
+        # No usage data to Upbound from the release
+        # (https://docs.upbound.io/reference/usage/telemetry/).
+        DO_NOT_TRACK: "true"
+      run: |
+        set -euo pipefail
+        echo "$TOOLS_DIR" >>"$GITHUB_PATH"
+        # Captured first: a version piped into grep -q can SIGPIPE under
+        # pipefail.
+        installed="$("${TOOLS_DIR}/up" version --client)"
+        echo "$installed"
+        grep -qF "$UP_VERSION" <<<"$installed"

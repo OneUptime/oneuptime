@@ -52,7 +52,10 @@ again.
 `favicons/oneuptime-up-v1.svg` is the cache-versioned browser-tab icon shared
 by the Dashboard, Admin Dashboard, and Home page. It keeps the white `Up.` mark
 on its own dark background so the lettering remains visible in both light and
-dark browser chrome.
+dark browser chrome. It is also the Crossplane provider's icon on the Upbound
+Marketplace: `Scripts/CrossplaneProvider/extensions/icons/icon.svg` is a copy,
+and `Tests/Ops/CrossplanePackagePublishOnce.test.js` holds the two to the same
+bytes, so a rebrand changes both.
 
 `packages/Common/Tests/Server/Utils/VendorAssets.test.ts` asserts `oneuptime-logo.svg` is
 byte-identical to the copies under `packages/Common/UI` and `packages/Home/Static`, so a rebrand
