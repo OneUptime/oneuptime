@@ -1350,7 +1350,8 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/Common/Server/API/UserWebhookAPI.ts": 1,
         "packages/Common/Server/API/UserWhatsAppAPI.ts": 1,
         "packages/Common/Server/API/UserPushAPI.ts": 8,
-        "packages/Common/Server/API/UserNotificationMethodAdminAPI.ts": 3,
+        // #11911: replacing an existing notification method in place while keeping rules intact.
+        "packages/Common/Server/API/UserNotificationMethodAdminAPI.ts": 4,
         "packages/Common/Server/API/UserNotificationSettingAPI.ts": 1,
         "packages/Common/Server/API/ChannelVerificationResendRoute.ts": 1,
         "packages/Common/Server/API/ChannelVerificationStatusRoute.ts": 1,
@@ -1389,9 +1390,11 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
          * #9762: a master admin clearing one person's sign-in settings.
          * #10155: a person confirming it's them before they change how
          * they sign in, and the security key or passkey options for it.
+         * #11911: a master admin bulk-updating or creating user profiles from CSV.
          */
-        "packages/Common/Server/API/UserAPI.ts": 10,
+        "packages/Common/Server/API/UserAPI.ts": 11,
         "packages/Common/Server/API/WelcomeChecklistAPI.ts": 4,
+        "packages/Common/Server/API/MemberOnboardingAPI.ts": 3,
       },
     ),
     ...decided(
@@ -1524,7 +1527,7 @@ const CORE_FILES_DECIDED_WHOLE: Record<string, WholeFileDecision> =
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/IncomingEmail.ts": 1,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/Monitor.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkDeviceDiagnostic.ts": 2,
-        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkDevicePoll.ts": 2,
+        "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkDevicePoll.ts": 3,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/NetworkFlow.ts": 1,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackChecks.ts": 2,
         "packages/App/FeatureSet/Telemetry/API/ProbeIngest/OpenStackCollection.ts": 3,

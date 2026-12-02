@@ -6,6 +6,10 @@ Den fungerar också med Dell PowerStore (`dell.powerstore`), utifrån Dells seri
 
 Den fungerar också med Dell PowerScale (`dell.powerscale`), utifrån Dells serier `powerscale_*`.
 
+Den fungerar också med HPE 3PAR / Primera / Alletra (`hpe.3par`), utifrån OneUptimes serier `hpewsapi_*` lästa över HPE:s Web Services API.
+
+Den fungerar också med HPE Alletra 6000 / Nimble (`hpe.nimble`), utifrån OneUptimes serier `hpenimble_*` lästa över Nimble OS REST API.
+
 :::cards
 - [Skapa monitorn](#skapa-en-lagringsarray-monitor): Sex steg i instrumentpanelen.
 - [Mallar](#färdiga-larmmallar): Färdiga larm, en incident per volym, värd, appliance eller komponent.
@@ -17,7 +21,7 @@ Den fungerar också med Dell PowerScale (`dell.powerscale`), utifrån Dells seri
 
 OneUptime Storage Array Agent körs på en maskin som når arrayens administrationsgränssnitt. Den läser arrayens mätvärden med en skrivskyddad API-token (en PowerScales över SNMP, med en skrivskyddad community eller SNMPv3-användare), märker dem med arrayens namn, `storage.array.name`, och plattformen, `storage.system`, och skickar dem till OneUptime över OTLP. Första gången data kommer in registreras arrayen.
 
-En Dell PowerMax (`dell.powermax`) behöver ingen agent: en OneUptime-sond loggar in i Unisphere for PowerMax med ett skrivskyddat konto var 5:e minut och skickar varje array som den hanterar på samma sätt, med namn efter sitt Symmetrix ID tills du byter namn på den ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+En Dell PowerMax (`dell.powermax`) behöver ingen agent: en OneUptime-sond loggar in i Unisphere for PowerMax med ett skrivskyddat konto var 5:e minut och skickar varje array som den hanterar på samma sätt, med namn efter sitt Symmetrix ID tills du byter namn på den ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). HPE 3PAR / Primera / Alletra (`hpe.3par`) över WSAPI med en `browse`-användare ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)) och HPE Alletra 6000 / Nimble (`hpe.nimble`) över Nimble OS REST API med en `guest`-användare ([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) fungerar på samma sätt.
 
 En lagringsarray-monitor är kopplad till en array. Varje minut kör den sin fråga mot den arrayens mätvärden och jämför resultatet med sina kriterier.
 
@@ -39,7 +43,7 @@ flowchart TB
 
 - **Installera Storage Array Agent** någonstans där den når arrayen över HTTPS, med API-token för en användare som har arrayens roll **readonly**. [Guiden för Storage Array Agent](/docs/telemetry/storage-arrays) går igenom användaren, token och installationen, med `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME` och arrayens adress och token (`PURE_FA_ENDPOINT` och `PURE_FA_API_TOKEN`, eller `PURE_FB_ENDPOINT` och `PURE_FB_API_TOKEN`), eller för ONTAP klustrets adress och en skrivskyddad REST-användare (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` och `NETAPP_ONTAP_PASSWORD`).
 - **Kontrollera att arrayen är registrerad.** Den visas under **Produkter → Infrastruktur → Lagringsarrayer → Alla lagringsarrayer**, med namnet från agentens `STORAGE_ARRAY_NAME`, ungefär en minut efter den första avläsningen.
-- **För en Dell PowerMax** ansluter du i stället den Unisphere for PowerMax som hanterar den under **Produkter → Infrastruktur → Lagringsarrayer → Anslutningar**, som [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) förklarar.
+- **För en Dell PowerMax, HPE 3PAR / Primera / Alletra eller HPE Alletra 6000 / Nimble** ansluter du i stället servern eller arrayen under **Produkter → Infrastruktur → Lagringsarrayer → Anslutningar**, som [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax), [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) och [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble) förklarar.
 
 ## Skapa en lagringsarray-monitor
 
@@ -81,10 +85,10 @@ Klicka på **Skapa monitor**. OneUptime öppnar monitorns sida och utvärderar d
 | Fält | Flik | Vad det gör |
 | --- | --- | --- |
 | **Lagringsarray** | Alla | Krävs. Begränsar varje fråga till `resource.storage.array.name`, så två arrayer som båda har en volym som heter `vol-01` blandas aldrig ihop. |
-| **Volym** | Custom Metric, Avancerad | En volym: på en FlashArray via etiketten `name`, som `vol-db-01` (en volym i en podd eller en volymgrupp heter `pod::volume` eller `group/volume`); på ONTAP via etiketten `volume`, som två SVM:ar kan dela; på en PowerMax via etiketten `volume`, dess enhets-ID, som `00847`. |
-| **Värd** | Custom Metric, Avancerad | Bara FlashArray. En värd så som arrayen känner den, via etiketten `host`, som `esxi-01`. |
+| **Volym** | Custom Metric, Avancerad | En volym: på en FlashArray via etiketten `name`, som `vol-db-01` (en volym i en podd eller en volymgrupp heter `pod::volume` eller `group/volume`); på ONTAP via etiketten `volume`, som två SVM:ar kan dela; på en PowerMax via etiketten `volume`, dess enhets-ID, som `00847`; på HPE 3PAR / Primera / Alletra och HPE Alletra 6000 / Nimble via etiketten `volume`. |
+| **Värd** | Custom Metric, Avancerad | FlashArray, HPE 3PAR / Primera / Alletra och HPE Alletra 6000 / Nimble. En värd eller initiatorgrupp så som arrayen känner den, via etiketten `host`, som `esxi-01`. |
 | **Podd** | Custom Metric, Avancerad | Bara FlashArray. En ActiveCluster- eller ActiveDR-podd, via etiketten `name`, eller `local_pod` på serier för replikalänkar. |
-| **Maskinvarukomponent** | Custom Metric, Avancerad | En hårdvarukomponent, som `CH0.BAY1` eller `CT0`: etiketten `component_name` på en FlashArray, `name` på en FlashBlade, på ONTAP den etikett som dess serie namnger den med (`node`, `disk`, `shelf` eller `port`) och `component` på en PowerMax, en director som `FA-1D` eller en port som `FA-1D:4`. På en PowerScale en nod via etiketten `node`, som `ps-prod-2`. |
+| **Maskinvarukomponent** | Custom Metric, Avancerad | En hårdvarukomponent, som `CH0.BAY1` eller `CT0`: etiketten `component_name` på en FlashArray, `name` på en FlashBlade, på ONTAP den etikett som dess serie namnger den med (`node`, `disk`, `shelf` eller `port`) och `component` på en PowerMax (en director som `FA-1D` eller en port som `FA-1D:4`), HPE 3PAR / Primera / Alletra (en nod, en fysisk disk eller en `node:slot:port`-port) och HPE Alletra 6000 / Nimble (en styrenhet, fysisk disk, hylla eller port). På en PowerScale en nod via etiketten `node`, som `ps-prod-2`. |
 | **Filsystem** | Custom Metric, Avancerad | FlashBlade och PowerScale. Ett filsystem via etiketten `name` på en FlashBlade; en kvot via etiketten `quota` på en PowerScale, som `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Avancerad | Bara FlashBlade. En bucket för objektlagring, via etiketten `name`. |
 | **Storage Array Metric** | Custom Metric | Ett mätvärde från [katalogen](#insamlade-mätvärden). Formuläret lägger till etikettfiltret som ger det dess betydelse och grupperar det efter objektet det beskriver, så varje volym, värd eller komponent bedöms för sig. |
@@ -138,7 +142,7 @@ Ett tillstånd som är ett tal utlöser när varje avläsning i fönstret är un
 
 ## Färdiga larmmallar
 
-OneUptime levererar 93 mallar — 12 för FlashArray, 8 för FlashBlade, 16 för PowerStore, 31 för ONTAP, 13 för PowerMax och 13 för PowerScale — och listan under **Vad som ska larmas om** erbjuder dem för arrayens plattform. Var och en bygger en komplett monitor: mätvärdesfrågan, etikettfiltren, en gruppering på objektets egen etikett, ett kriterium som utlöser och ett som återhämtar. Tröskelvärdena är utgångspunkter som du kan redigera.
+OneUptime levererar 122 mallar — 12 för FlashArray, 8 för FlashBlade, 16 för PowerStore, 31 för ONTAP, 13 för PowerMax, 13 för PowerScale, 15 för 3PAR / Primera / Alletra och 14 för Alletra 6000 / Nimble — och listan under **Vad som ska larmas om** erbjuder dem för arrayens plattform. Var och en bygger en komplett monitor: mätvärdesfrågan, etikettfiltren, en gruppering på objektets egen etikett, ett kriterium som utlöser och ett som återhämtar. Tröskelvärdena är utgångspunkter som du kan redigera.
 
 Ett kriterium utlöser bara när villkoret gäller för **varje** värde i fönstret, utom i en EMS-mall för ONTAP: Harvest exporterar en händelse för en enda avläsning, så en avläsning räcker. En monitor som utlöstes på ett tröskelvärde för kapacitet, latens, eftersläpning eller kvot återhämtar sig först 10 % förbi det, så ett värde som pendlar kring tröskeln inte växlar fram och tillbaka. Mallarna för larm, hårdvara och anslutning utlöses när ett tillstånd har synts under hela deras fönster på 5 minuter, och återhämtar sig ungefär 5 minuter efter att det försvunnit.
 
@@ -275,6 +279,45 @@ En PowerStores egna larm kommer som loggar, så deras mallar är monitorer av ty
 | Quota Full | Kapacitet | Kritisk | `powerscale_quota_used_percent`, Max per `quota`, senaste 5 minuterna | ≥ 100 — skrivningar under kvotens sökväg misslyckas vid en hård gräns. En incident per kvot; återhämtar vid < 90 |
 | High Protocol Latency | Prestanda | Varning | `powerscale_protocol_latency_microseconds`, Max per `protocol`, senaste 10 minuterna | > 20000 µs (20 ms) på den långsammaste noden. En incident per protokoll; återhämtar vid ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Mall | Kategori | Allvarlighetsgrad | Bevakar | Utlöser när |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Tillgänglighet | Kritisk | `hpewsapi_array_info`, Count, senaste 10 minuterna | Inga data under hela fönstret — sonden har slutat samla in arrayen: dess anslutning misslyckas (dess sida under **Anslutningar** säger varför), sonden är frånkopplad eller WSAPI slutade svara; återhämtar när data kommer in igen |
+| Critical HPE Array Alert | Arrayhälsa | Kritisk | `hpewsapi_alert_open` filtrerat till `severity=critical`, Max per `description`, senaste 10 minuterna | > 0 — arrayen har ett öppet obekräftat larm på nivån Fatal, Critical eller Major. En incident per larm; återhämtar när larmet åtgärdas eller bekräftas |
+| Warning HPE Array Alert | Arrayhälsa | Varning | `hpewsapi_alert_open` filtrerat till `severity=warning`, Max per `description`, senaste 10 minuterna | > 0 — arrayen har ett öppet obekräftat larm på nivån Minor eller Degraded. En incident per larm; återhämtar när larmet åtgärdas eller bekräftas |
+| Controller Node Offline | Hårdvara | Kritisk | `hpewsapi_node_offline`, Max per `component`, senaste 10 minuterna | > 0 — en styrenhetsnod är offline, degraderad eller trasig, vilket tar bort cacheredundans och värdsökvägar på den noden. En incident per styrenhetsnod; återhämtar när noden är online igen |
+| Physical Drive Failed or Degraded | Hårdvara | Kritisk | `hpewsapi_disk_unhealthy`, Max per `component`, senaste 10 minuterna | > 0 — en fysisk disk är degraderad eller trasig. En incident per disk; återhämtar när disken återgår till normal |
+| Port Down | Hårdvara | Varning | `hpewsapi_port_offline`, Max per `component`, senaste 10 minuterna | > 0 — en konfigurerad värd-, disk- eller Remote Copy-port är inte redo. Lediga portar ignoreras. En incident per port; återhämtar när porten är redo igen |
+| CPG Degraded or Failed | Arrayhälsa | Kritisk | `hpewsapi_cpg_not_normal`, Max per `cpg`, senaste 10 minuterna | > 0 — en Common Provisioning Group är degraderad eller trasig. En incident per CPG; återhämtar när den rapporterar normal |
+| Array Capacity Above 80% | Kapacitet | Varning | `hpewsapi_array_capacity_used_percent`, Max, senaste 15 minuterna | > 80 — arrayen håller på att fyllas över sina disknivåer; återhämtar vid ≤ 72 |
+| Array Capacity Above 90% | Kapacitet | Kritisk | `hpewsapi_array_capacity_used_percent`, Max, senaste 15 minuterna | > 90 — thin-volymer slutar ta emot skrivningar när lediga chunklets tar slut; återhämtar vid ≤ 81 |
+| Failed Physical Capacity Detected | Hårdvara | Kritisk | `hpewsapi_array_capacity_failed_bytes`, Max, senaste 10 minuterna | > 0 — arrayen rapporterar otillgänglig kapacitet på grund av trasiga diskar eller chunklets; återhämtar vid ≤ 0 |
+| CPG Growth Limit Above 80% | Kapacitet | Varning | `hpewsapi_cpg_capacity_used_percent`, Max per `cpg`, senaste 15 minuterna | > 80 — en Common Provisioning Group har använt mer än 80 % av sin tillväxtgräns. En incident per CPG; återhämtar vid ≤ 72 |
+| Remote Copy Group Not Replicating | Replikering | Kritisk | `hpewsapi_rcg_not_healthy`, Max per `rcg`, senaste 10 minuterna | > 0 — en Remote Copy-grupp är stoppad, i failsafe, loggar, inte synkroniserad eller inaktuell. En incident per grupp; återhämtar när replikeringen är frisk |
+| High Read Latency | Prestanda | Varning | `hpewsapi_array_latency_usec` filtrerat till `operation=read`, Avg, senaste 15 minuterna | > 5000 µs (5 ms) — värdläsningar tar i genomsnitt mer än 5 ms över arrayen; återhämtar vid ≤ 4500 |
+| High Write Latency | Prestanda | Varning | `hpewsapi_array_latency_usec` filtrerat till `operation=write`, Avg, senaste 15 minuterna | > 5000 µs (5 ms) — värdskrivningar tar i genomsnitt mer än 5 ms över arrayen; återhämtar vid ≤ 4500 |
+| High Controller CPU Utilization | Prestanda | Varning | `hpewsapi_array_cpu_busy_percent`, Avg, senaste 15 minuterna | > 85 — den högsta CPU-belastningen på styrenhetsnoderna ligger kvar över 85 %; återhämtar vid ≤ 76.5 |
+
+### Alletra 6000 / Nimble
+
+| Mall | Kategori | Allvarlighetsgrad | Bevakar | Utlöser när |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Tillgänglighet | Kritisk | `hpenimble_array_info`, Count, senaste 10 minuterna | Inga data under hela fönstret — sonden har slutat samla in arraygruppen: dess anslutning misslyckas (dess sida under **Anslutningar** säger varför), sonden är frånkopplad eller port 5392 slutade svara; återhämtar när data kommer in igen |
+| Critical Nimble Alarm | Arrayhälsa | Kritisk | `hpenimble_alarm_open` filtrerat till `severity=critical`, Max per `description`, senaste 10 minuterna | > 0 — arraygruppen har ett öppet obekräftat kritiskt larm. En incident per larm; återhämtar när larmet bekräftas eller stängs |
+| Warning Nimble Alarm | Arrayhälsa | Varning | `hpenimble_alarm_open` filtrerat till `severity=warning`, Max per `description`, senaste 10 minuterna | > 0 — arraygruppen har ett öppet obekräftat varningslarm. En incident per larm; återhämtar när larmet bekräftas eller stängs |
+| Controller Unhealthy | Hårdvara | Kritisk | `hpenimble_controller_unhealthy`, Max per `component`, senaste 10 minuterna | > 0 — en styrenhet rapporterar ett degraderat eller trasigt tillstånd, problem med strömförsörjning, fläkt, temperatur eller NVDIMM. En incident per styrenhet; återhämtar när den är felfri igen |
+| Controller Temperature Above 65 °C | Hårdvara | Varning | `hpenimble_controller_temperature_celsius`, Max per `component`, senaste 10 minuterna | > 65 — en temperatursensor på en styrenhet ligger kvar över 65 °C; återhämtar vid ≤ 58.5 |
+| Physical Drive Failed or Degraded | Hårdvara | Kritisk | `hpenimble_disk_unhealthy`, Max per `component`, senaste 10 minuterna | > 0 — en fysisk SSD eller HDD är trasig, felaktig eller degraderad. En incident per disk; återhämtar när den byts ut eller blir felfri |
+| Drive Shelf Unhealthy | Hårdvara | Kritisk | `hpenimble_shelf_unhealthy`, Max per `component`, senaste 10 minuterna | > 0 — en huvud- eller expansionsdiskhylla rapporterar ett fel på nätaggregat, fläkt, temperatur eller kapsling. En incident per hylla; återhämtar när den är felfri |
+| Network or FC Port Down | Hårdvara | Varning | `hpenimble_port_offline`, Max per `component`, senaste 10 minuterna | > 0 — ett konfigurerat Ethernet-gränssnitt eller en Fibre Channel-port har tappat länken. Okonfigurerade portar ignoreras. En incident per port; återhämtar när länken är uppe |
+| Array Capacity Above 80% | Kapacitet | Varning | `hpenimble_array_capacity_used_percent`, Max, senaste 15 minuterna | > 80 — användbar lagringskapacitet över gruppen överstiger 80 %; återhämtar vid ≤ 72 |
+| Array Capacity Above 90% | Kapacitet | Kritisk | `hpenimble_array_capacity_used_percent`, Max, senaste 15 minuterna | > 90 — användbar lagringskapacitet över gruppen överstiger 90 %; återhämtar vid ≤ 81 |
+| Pool Capacity Above 85% | Kapacitet | Varning | `hpenimble_pool_capacity_used_percent`, Max per `pool`, senaste 15 minuterna | > 85 — en lagringspool överstiger 85 % användbar kapacitet. En incident per pool; återhämtar vid ≤ 76.5 |
+| Replication Partner Unhealthy | Replikering | Kritisk | `hpenimble_partner_unhealthy`, Max per `partner`, senaste 10 minuterna | > 0 — en replikeringspartner kan inte nås, är pausad eller rapporterar ett synkroniseringsfel. En incident per partner; återhämtar när den kan nås och synkroniserar |
+| High Read Latency | Prestanda | Varning | `hpenimble_array_latency_usec` filtrerat till `operation=read`, Avg, senaste 15 minuterna | > 10000 µs (10 ms) — arrayens läslatens ligger i genomsnitt över 10 ms under 15 minuter; återhämtar vid ≤ 9000 |
+| High Write Latency | Prestanda | Varning | `hpenimble_array_latency_usec` filtrerat till `operation=write`, Avg, senaste 15 minuterna | > 10000 µs (10 ms) — arrayens skrivlatens ligger i genomsnitt över 10 ms under 15 minuter; återhämtar vid ≤ 9000 |
+
 **Allvarlighetsgrad** är etiketten som väljaren visar. Incidenten och larmet som en mall skapar börjar på projektets allvarligaste incident- och larmnivå; ändra dem i kriteriet.
 
 - **Array Stopped Reporting** räknar plattformens identitetsserie (`purefa_info` eller `purefb_info`, som varje endpoint som agenten läser av exporterar vid varje avläsning, eller `powermax_array_info`, som varje PowerMax-insamling skriver); för en PowerScale är det `powerscale_cluster_health`, som agentens avfrågning av klustret skickar varje minut. När data upphör har de andra mallarna inget att jämföra och behåller sin senaste status, så det är den här mallen som säger till.
@@ -305,6 +348,10 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1 medan Unisphere samlar in 5-minuters prestandadata för arrayen, 0 medan det inte sker. När det är avstängt visar OneUptime fortfarande arrayens inventarie och larm, men ritar inga prestandadiagram. Slå på det i Unisphere under Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | Hälsan som OneFS rapporterar för klustret: 0 är OK, 1 kräver uppmärksamhet, 2 är nere och 3 är ogiltig. Ta maximum för att se varje förändring |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | Hur många av klustrets noder som är offline; etiketten `offline_nodes` listar deras logiska nodnummer |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | En serie per öppet obekräftat larm som arrayen rapporterar över WSAPI (värde 1), Minor eller värre, med etiketterna `severity`, `component`, `message_code` och `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1 när högupplösta prestandadata från System Reporter har lästs från arrayen, 0 när det är otillgängligt eller inte ger några stickprov |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | En serie per Common Provisioning Group vars tillstånd är degraderat eller trasigt (värde 1), efter dess etikett `cpg` |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | En serie per öppet obekräftat larm som rapporteras över Nimble OS REST API (värde 1), varning eller kritiskt, med etiketterna `severity`, `category`, `object_name` och `description` |
 
 ### Kapacitet
 
@@ -346,6 +393,27 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | Storleken på `/ifs` över hela klustret |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | Varje kvots användning som andel av dess hårda gräns, eller av dess mjuka gräns när den saknar en hård (etiketten `limit` anger vilken) — gruppera efter `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | Vad varje kvot rymmer, så som OneFS räknar det mot kvoten |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Andel av arrayens totala användbara kapacitet som för närvarande är allokerad, i procent |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Arrayens totala kapacitet över alla disknivåer, i byte |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Allokerad kapacitet över volymer, CPG:er och systemmetadata, i byte |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Oallokerad ledig kapacitet som återstår på arrayen, i byte |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Fysisk kapacitet som är otillgänglig på grund av trasiga diskar eller chunklets, i byte |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Kombinerad deduplicerings- och komprimeringskvot som arrayen rapporterar |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Kompakteringskvot från tunn allokering och nollidentifiering som arrayen rapporterar |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Andel av varje Common Provisioning Groups tillväxtgräns (eller allokerade poolstorlek) som för närvarande används, efter dess etikett `cpg` |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Använt utrymme i varje Common Provisioning Group över användar-, snapshot- och administratörsallokeringar, efter dess etikett `cpg` |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Totalt utrymme allokerat till varje Common Provisioning Group, efter dess etikett `cpg` |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Andel av den användbara kapaciteten som för närvarande förbrukas av komprimerade volymer och snapshots över gruppen, i procent |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Arraygruppens totala användbara lagringskapacitet, i byte |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Fysisk kapacitet som förbrukas av komprimerade volymer och snapshots över gruppen, i byte |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | Återstående användbar kapacitet tillgänglig för nya skrivningar över gruppen, i byte |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Komprimerad fysisk kapacitet som förbrukas av snapshots över gruppen, i byte |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Kombinerad datareduktionskvot för deduplicering och komprimering över gruppen |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | Inline-komprimeringskvot över gruppen |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | Inline-dedupliceringskvot över gruppen |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Andel av varje lagringspools användbara kapacitet som för närvarande förbrukas, efter dess etikett `pool` |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Total användbar kapacitet för varje lagringspool, efter dess etikett `pool` |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Fysisk kapacitet som förbrukas i varje lagringspool, efter dess etikett `pool` |
 
 ### Prestanda
 
@@ -413,6 +481,19 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Operationer per sekund per protokoll på varje nod; maximum är den mest belastade noden |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Byte per sekund som klienter skickar via varje protokoll till varje nod: skrivningar och förfrågningar |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Byte per sekund som varje nod skickar till klienter via varje protokoll: läsningar och svar |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | IOPS-viktad genomsnittlig tjänstetid för värdläsningar över arrayen, i mikrosekunder, från System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | IOPS-viktad genomsnittlig tjänstetid för värdskrivningar över arrayen, i mikrosekunder, från System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totalt antal läsoperationer per sekund från värdar över arrayen, från System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totalt antal skrivoperationer per sekund från värdar över arrayen, från System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som värdar läser från arrayen, från System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som värdar skriver till arrayen, från System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Högsta CPU-belastning bland styrenhetsnoderna över arrayen, i procent, från System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | IOPS-viktad genomsnittlig läslatens över arrayen under de senaste 5 minuterna, i mikrosekunder |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | IOPS-viktad genomsnittlig skrivlatens över arrayen under de senaste 5 minuterna, i mikrosekunder |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Totalt antal läs-I/O-operationer per sekund över arrayen under de senaste 5 minuterna |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Totalt antal skriv-I/O-operationer per sekund över arrayen under de senaste 5 minuterna |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Total läsbandbredd över arrayen under de senaste 5 minuterna, i byte per sekund |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Total skrivbandbredd över arrayen under de senaste 5 minuterna, i byte per sekund |
 
 ### Volymer
 
@@ -481,6 +562,23 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Genomsnittlig tid för en I/O för varje volym i mikrosekunder, efter dess etikett volume. Unisphere rapporterar den bara för volymer i lagringsgrupper som är registrerade för insamling i realtid |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | Värd-I/O:er per sekund för varje volym, efter dess etikett volume, för volymer i lagringsgrupper som är registrerade för insamling i realtid |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | Kapaciteten som varje volym använder, i byte, efter dess etikett volume |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Genomsnittlig tjänstetid för läsningar för varje virtuell volym, i mikrosekunder, efter dess etikett `volume` |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Genomsnittlig tjänstetid för skrivningar för varje virtuell volym, i mikrosekunder, efter dess etikett `volume` |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Läs-I/O per sekund för varje virtuell volym, efter dess etikett `volume` |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Skriv-I/O per sekund för varje virtuell volym, efter dess etikett `volume` |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som läses från varje virtuell volym, efter dess etikett `volume` |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som skrivs till varje virtuell volym, efter dess etikett `volume` |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Utrymme som används av varje virtuell volym över användar-, snapshot- och administratörsutrymme, efter dess etikett `volume` |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | Tilldelad storlek för varje volym, efter dess etikett `volume` |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Komprimerat fysiskt utrymme som förbrukas av varje volym och dess snapshots, efter dess etikett `volume` |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Komprimerat utrymme som förbrukas av snapshots för varje volym, efter dess etikett `volume` |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Effektiv datareduktionskvot för varje volym, efter dess etikett `volume` |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Genomsnittlig läslatens under 5 minuter för varje volym, i mikrosekunder, efter dess etikett `volume` |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Genomsnittlig skrivlatens under 5 minuter för varje volym, i mikrosekunder, efter dess etikett `volume` |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Genomsnittliga läs-IOPS under 5 minuter för varje volym, efter dess etikett `volume` |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Genomsnittliga skriv-IOPS under 5 minuter för varje volym, efter dess etikett `volume` |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Genomsnittlig läsbandbredd under 5 minuter för varje volym, i byte per sekund, efter dess etikett `volume` |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Genomsnittlig skrivbandbredd under 5 minuter för varje volym, i byte per sekund, efter dess etikett `volume` |
 
 ### Värdar
 
@@ -491,6 +589,8 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `purefa_host_performance_latency_usec` | `dimension=usec_per_write_op` | FlashArray | `µs` | Genomsnittlig skrivlatens som varje värd ser |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | Läsoperationer per sekund för varje värd |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | Skrivoperationer per sekund för varje värd |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Antal aktiva inloggade Fibre Channel- och iSCSI-initiatorsökvägar för varje värd, efter dess etikett `host` |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | Antal Fibre Channel- eller iSCSI-initiatorer registrerade i varje initiatorgrupp, efter dess etikett `host` |
 
 ### Replikering
 
@@ -511,6 +611,8 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | Hur långt efter fjärrkopian av varje asynkron SRDF-grupp ligger, i sekunder, efter dess etikett srdf_group. En failover nu skulle förlora skrivningarna från så lång tid |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Byte per sekund som varje SRDF-grupp skickar till sin fjärrarray, efter dess etikett srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Genomsnittlig tid innan en replikerad skrivning når fjärrarrayen, för varje SRDF-grupp i mikrosekunder, efter dess etikett srdf_group |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | En serie per Remote Copy-grupp vars tillstånd är stoppat, i failsafe eller loggar, eller vars synkroniseringsstatus är osynkroniserad eller inaktuell (värde 1), efter dess etikett `rcg` |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | En serie per replikeringspartner som inte kan nås, är pausad eller rapporterar ett synkroniseringsfel (värde 1), efter dess etikett `partner` |
 
 ### Hårdvara
 
@@ -580,6 +682,21 @@ Agenten skickar allt som arrayen exporterar, och en sond allt den läser från e
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | Varje temperatursensors avläsning på varje nod; maximum per nod är dess varmaste sensor |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | Varje fläkts hastighet på varje nod; minimum hittar en fläkt som saktar in |
 | `powerscale_interface_status` | — | PowerScale | — | Varje nodports tillstånd: 1 är uppe, 2 är nere, 7 är nere under porten (ingen länk); `admin_status` är 1 för en port som ska vara uppe |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | En serie per styrenhetsnod som är offline, degraderad eller trasig (värde 1), efter dess etikett `component` |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | CPU-belastning för varje styrenhetsnod, i procent, efter dess etikett `component` |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | En serie per fysisk disk vars tillstånd är degraderat eller trasigt (värde 1), efter dess etikett `component` |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Temperatur som rapporteras för varje fysisk disk, i grader Celsius, efter dess etikett `component` |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | En serie per konfigurerad värd-, disk- eller Remote Copy-port vars länkstatus inte är redo (värde 1), efter dess etikett `component` (lediga portar ignoreras) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Belastning för varje styrenhetsport, i procent, efter dess etikett `component` |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totalt antal I/O-operationer per sekund genom varje styrenhetsport, efter dess etikett `component` |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som läses genom varje styrenhetsport, efter dess etikett `component` |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Byte per sekund som skrivs genom varje styrenhetsport, efter dess etikett `component` |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | En serie per styrenhet vars tillstånd, strömförsörjning, fläkt, temperatur eller NVDIMM-batteristatus är degraderad eller trasig (värde 1), efter dess etikett `component` |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Högsta avläsning från temperatursensor på varje styrenhet, i grader Celsius, efter dess etikett `component` |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | En serie per fysisk SSD eller HDD vars tillstånd eller RAID-status är trasig, felaktig eller degraderad (värde 1), efter dess etikett `component` |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Temperatur som rapporteras för varje fysisk disk, i grader Celsius, efter dess etikett `component` |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | En serie per diskhylla vars kapsling, strömförsörjning, fläkt- eller temperaturstatus är degraderad eller trasig (värde 1), efter dess etikett `component` |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | En serie per konfigurerat Ethernet-gränssnitt eller Fibre Channel-port vars länk är nere (värde 1), efter dess etikett `component` (okonfigurerade portar ignoreras) |
 
 ### Filsystem
 

@@ -1,5 +1,13 @@
 import FieldError from "../Forms/Fields/FieldError";
+import type { DateTimePickerCloseReason } from "./DateTimePickerPopover";
+import type { WallClockDateTime } from "./DateTimePickerUtil";
+import {
+  DateTimePickerModule,
+  dateTimePickerModule,
+} from "./LazyDateTimePicker";
+import "./DateInput.css";
 // Tailwind
+import { LazyLibraryLoad, useLazyLibraryLoad } from "../../Utils/LazyLibrary";
 import { Logger } from "../../Utils/Logger";
 import joinAriaIds from "../../Utils/AriaIds";
 import useTranslateValue from "../../Utils/Translation";
@@ -17,6 +25,7 @@ import React, {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -251,6 +260,37 @@ export const NUMBER_AT_THE_PAGE_START_CLASS_NAME: string = "[text-align:right]";
 const TEXT_ALIGN_CLASS_NAME_PATTERN: RegExp =
   /(?:^|\s)(?:text-(?:left|center|right|start|end|justify)|\[text-align:[a-z-]+\])(?=\s|$)/;
 
+/*
+ * HTML datetime-local inputs normalize ":00" seconds out of input.value even
+ * when step="1" is set, while OneUptimeDate.toDateTimeLocalString keeps ":00".
+ * Treating those representations as equivalent avoids writing input.value back
+ * over an active segment edit and resetting the browser's multi-digit typing
+ * buffer.
+ */
+const isSameDateInputValue: (
+  domValue: string,
+  nextValue: string,
+  type: InputType | undefined,
+) => boolean = (
+  domValue: string,
+  nextValue: string,
+  type: InputType | undefined,
+): boolean => {
+  if (domValue === nextValue) {
+    return true;
+  }
+
+  if (
+    type === InputType.DATETIME_LOCAL &&
+    domValue.length === 16 &&
+    nextValue === `${domValue}:00`
+  ) {
+    return true;
+  }
+
+  return false;
+};
+
 const Input: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
@@ -263,32 +303,44 @@ const Input: FunctionComponent<ComponentProps> = (
    * required.".
    */
   const errorId: string = `input-error-${useId()}`;
+  const datePickerPopoverId: string = `input-date-picker-${useId()}`;
+  const isDateInput: boolean =
+    props.type === InputType.DATE || props.type === InputType.DATETIME_LOCAL;
+  const hasDatePicker: boolean =
+    isDateInput && !props.readOnly && !props.disabled;
   const hasPasswordToggle: boolean =
     props.type === InputType.PASSWORD && props.showPasswordToggle === true;
+  const hasTrailingButton: boolean = hasPasswordToggle || hasDatePicker;
   const [isPasswordVisible, setIsPasswordVisible] = useState<boolean>(false);
+  const [isDatePickerOpen, setIsDatePickerOpen] = useState<boolean>(false);
+  const [autoFocusDatePicker, setAutoFocusDatePicker] =
+    useState<boolean>(false);
+  const datePickerLoad: LazyLibraryLoad<DateTimePickerModule> =
+    useLazyLibraryLoad(dateTimePickerModule, hasDatePicker && isDatePickerOpen);
   let className: string = "";
 
   const endPaddingClass: string =
-    props.error && hasPasswordToggle
+    props.error && hasTrailingButton
       ? "pr-16"
-      : props.error || hasPasswordToggle
+      : props.error || hasTrailingButton
         ? "pr-10"
         : "pr-3";
 
   /*
-   * Room at the field's end for the error's icon and/or password visibility
-   * button: pr-10 (or pr-16 when both sit together) in place of pr-3.
-   * Written beside pr-3 it never applied - Tailwind's stylesheet puts pr-3
-   * after pr-10 - so a value ran under the icon; on a Persian page an
-   * English value starts at the left, where the icon is.
+   * Room at the field's end for the error's icon and/or trailing action button
+   * (password visibility or calendar picker): pr-10 (or pr-16 when both sit
+   * together) in place of pr-3. Written beside pr-3 it never applied -
+   * Tailwind's stylesheet puts pr-3 after pr-10 - so a value ran under the
+   * icon; on a Persian page an English value starts at the left, where the
+   * icon is.
    */
   if (!props.className) {
     className = `block w-full rounded-md border border-gray-300 bg-white py-2 pl-3 ${endPaddingClass} text-sm placeholder-gray-500 focus:border-indigo-500 focus:text-gray-900 focus:placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-indigo-500 sm:text-sm`;
   } else {
     className =
-      props.error && hasPasswordToggle
+      props.error && hasTrailingButton
         ? `${props.className} pr-16`
-        : props.error || hasPasswordToggle
+        : props.error || hasTrailingButton
           ? `${props.className} pr-10`
           : props.className;
   }
@@ -301,8 +353,15 @@ const Input: FunctionComponent<ComponentProps> = (
     className += " bg-gray-100 text-gray-500 cursor-not-allowed";
   }
 
-  const isDateInput: boolean =
-    props.type === InputType.DATE || props.type === InputType.DATETIME_LOCAL;
+  if (isDateInput) {
+    className += " oneuptime-date-input";
+    if (hasDatePicker) {
+      className += " oneuptime-date-input-has-picker";
+    }
+    if (props.error) {
+      className += " oneuptime-date-input-has-error";
+    }
+  }
 
   /*
    * What is typed reads the way it is written (TypedTextDirection): an
@@ -411,6 +470,21 @@ const Input: FunctionComponent<ComponentProps> = (
   );
   const ref: React.MutableRefObject<HTMLInputElement | null> =
     useRef<HTMLInputElement | null>(null);
+  const wrapperRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+  const datePickerTriggerRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+  const datePickerOpenedFromRef: React.MutableRefObject<
+    "input" | "trigger" | null
+  > = useRef<"input" | "trigger" | null>(null);
+  const isMountedRef: React.MutableRefObject<boolean> = useRef<boolean>(true);
+
+  useEffect((): (() => void) => {
+    isMountedRef.current = true;
+    return (): void => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isDateInput) {
@@ -424,7 +498,11 @@ const Input: FunctionComponent<ComponentProps> = (
     );
 
     if (nextDateDisplayValue !== undefined) {
-      setDateDisplayValue(nextDateDisplayValue);
+      setDateDisplayValue((current: string): string => {
+        return isSameDateInputValue(current, nextDateDisplayValue, props.type)
+          ? current
+          : nextDateDisplayValue;
+      });
     }
   }, [value, props.showSecondsForDateTime]);
 
@@ -463,12 +541,18 @@ const Input: FunctionComponent<ComponentProps> = (
     /*
      * Never write when it would not change anything: assigning to input.value
      * moves the caret to the end, so an unconditional write reorders text
-     * whenever someone edits in the middle of a field.
+     * whenever someone edits in the middle of a field — and on date/datetime
+     * inputs it resets the browser's multi-digit segment typing buffer.
      */
-    if (input && input.value !== displayValue) {
+    if (
+      input &&
+      (isDateInput
+        ? !isSameDateInputValue(input.value, displayValue, props.type)
+        : input.value !== displayValue)
+    ) {
       input.value = displayValue;
     }
-  }, [ref, displayValue]);
+  }, [ref, displayValue, isDateInput, props.type]);
 
   useEffect(() => {
     if (props.initialValue) {
@@ -480,9 +564,112 @@ const Input: FunctionComponent<ComponentProps> = (
     setValue(props.value ? props.value : props.initialValue || "");
   }, [props.value]);
 
+  useEffect((): void => {
+    if (!hasDatePicker && isDatePickerOpen) {
+      setIsDatePickerOpen(false);
+    }
+  }, [hasDatePicker, isDatePickerOpen]);
+
+  const loadedDatePicker: DateTimePickerModule | null =
+    datePickerLoad.library || dateTimePickerModule.getLoaded();
+
+  const selectedWallClock: WallClockDateTime | null =
+    useMemo((): WallClockDateTime | null => {
+      if (!isDateInput || !loadedDatePicker) {
+        return null;
+      }
+
+      return loadedDatePicker.parseWallClockFromDisplayValue(displayValue);
+    }, [isDateInput, displayValue, loadedDatePicker]);
+
+  const applyWallClockWithModule: (
+    pickerMod: DateTimePickerModule,
+    parts: WallClockDateTime,
+  ) => void = (
+    pickerMod: DateTimePickerModule,
+    parts: WallClockDateTime,
+  ): void => {
+    const includeTime: boolean = props.type === InputType.DATETIME_LOCAL;
+    const includeSeconds: boolean = Boolean(
+      includeTime && props.showSecondsForDateTime,
+    );
+    const localInputValue: string = pickerMod.formatWallClockForInput(parts, {
+      includeTime,
+      includeSeconds,
+    });
+    const isoValue: string = pickerMod.wallClockToIsoString(parts, {
+      includeTime,
+      includeSeconds,
+    });
+
+    setDateDisplayValue(localInputValue);
+    setValue(isoValue);
+    if (ref.current) {
+      ref.current.value = localInputValue;
+    }
+    if (props.onChange) {
+      props.onChange(isoValue);
+    }
+  };
+
+  const applyWallClockSelection: (parts: WallClockDateTime) => void = (
+    parts: WallClockDateTime,
+  ): void => {
+    if (!loadedDatePicker) {
+      return;
+    }
+
+    applyWallClockWithModule(loadedDatePicker, parts);
+  };
+
+  const handleClearDateSelection: () => void = (): void => {
+    setDateDisplayValue("");
+    setValue("");
+    if (ref.current) {
+      ref.current.value = "";
+    }
+    if (props.onChange) {
+      props.onChange("");
+    }
+  };
+
+  const handleCloseDatePicker: (reason?: DateTimePickerCloseReason) => void = (
+    reason?: DateTimePickerCloseReason,
+  ): void => {
+    const openedFrom: "input" | "trigger" | null =
+      datePickerOpenedFromRef.current;
+    datePickerOpenedFromRef.current = null;
+    setAutoFocusDatePicker(false);
+    setIsDatePickerOpen(false);
+
+    if (reason === "commit") {
+      if (openedFrom === "input") {
+        ref.current?.focus({ preventScroll: true });
+      } else {
+        datePickerTriggerRef.current?.focus({ preventScroll: true });
+      }
+    } else if (
+      openedFrom === "input" &&
+      document.activeElement === datePickerTriggerRef.current
+    ) {
+      ref.current?.focus({ preventScroll: true });
+    }
+  };
+
+  const preloadDatePicker: () => void = (): void => {
+    if (!hasDatePicker || dateTimePickerModule.getLoaded()) {
+      return;
+    }
+
+    void dateTimePickerModule.load().catch((): void => {
+      // Retried automatically if the user opens the picker or pastes later.
+    });
+  };
+
   return (
     <>
       <div
+        ref={wrapperRef}
         className={
           props.outerDivClassName ||
           `relative mt-2 mb-1 rounded-md shadow-sm w-full`
@@ -494,7 +681,14 @@ const Input: FunctionComponent<ComponentProps> = (
           ref={ref}
           id={props.id}
           dir={readsLeftToRight ? "ltr" : undefined}
-          onFocus={props.onFocus}
+          onFocus={
+            props.onFocus || hasDatePicker
+              ? (): void => {
+                  preloadDatePicker();
+                  props.onFocus?.();
+                }
+              : undefined
+          }
           onClick={props.onClick}
           data-testid={props.dataTestId}
           spellCheck={!props.disableSpellCheck}
@@ -527,24 +721,98 @@ const Input: FunctionComponent<ComponentProps> = (
               /*
                * The input hands back a bare wall-clock with no offset. Resolve
                * it in the user's configured timezone rather than letting the
-               * browser assume its own zone.
+               * browser assume its own zone, and update dateDisplayValue
+               * synchronously so fast multi-digit keyboard typing never races
+               * a stale layout-effect write.
                */
               const date: Date = OneUptimeDate.fromDateTimeLocalString(value);
               const dateString: string = OneUptimeDate.toString(date);
+              setDateDisplayValue(value);
               setValue(dateString);
               if (props.onChange) {
                 props.onChange(dateString);
               }
             } else {
+              if (isDateInput) {
+                setDateDisplayValue("");
+              }
               setValue(value);
               if (props.onChange) {
                 props.onChange(value);
               }
             }
           }}
+          onPaste={
+            hasDatePicker
+              ? (event: React.ClipboardEvent<HTMLInputElement>): void => {
+                  const pastedText: string =
+                    event.clipboardData?.getData("text") || "";
+                  if (!pastedText.trim()) {
+                    return;
+                  }
+
+                  if (loadedDatePicker) {
+                    const parsed: WallClockDateTime | null =
+                      loadedDatePicker.parsePastedDateInput(pastedText, {
+                        includeTime: props.type === InputType.DATETIME_LOCAL,
+                        includeSeconds: Boolean(props.showSecondsForDateTime),
+                        fallbackTime: selectedWallClock
+                          ? {
+                              hours: selectedWallClock.hours,
+                              minutes: selectedWallClock.minutes,
+                              seconds: selectedWallClock.seconds,
+                            }
+                          : null,
+                        language,
+                      });
+
+                    if (!parsed) {
+                      return;
+                    }
+
+                    event.preventDefault();
+                    applyWallClockWithModule(loadedDatePicker, parsed);
+                    return;
+                  }
+
+                  void dateTimePickerModule
+                    .load()
+                    .then((pickerMod: DateTimePickerModule): void => {
+                      if (!isMountedRef.current) {
+                        return;
+                      }
+
+                      const currentSelected: WallClockDateTime | null =
+                        pickerMod.parseWallClockFromDisplayValue(
+                          ref.current?.value || "",
+                        );
+                      const parsed: WallClockDateTime | null =
+                        pickerMod.parsePastedDateInput(pastedText, {
+                          includeTime: props.type === InputType.DATETIME_LOCAL,
+                          includeSeconds: Boolean(props.showSecondsForDateTime),
+                          fallbackTime: currentSelected
+                            ? {
+                                hours: currentSelected.hours,
+                                minutes: currentSelected.minutes,
+                                seconds: currentSelected.seconds,
+                              }
+                            : null,
+                          language,
+                        });
+
+                      if (parsed) {
+                        applyWallClockWithModule(pickerMod, parsed);
+                      }
+                    })
+                    .catch((): void => {
+                      // Native input behavior stays intact if chunk load fails.
+                    });
+                }
+              : undefined
+          }
           tabIndex={props.tabIndex}
           onKeyDown={
-            props.onEnterPress || props.onKeyDown
+            props.onEnterPress || props.onKeyDown || hasDatePicker
               ? (event: React.KeyboardEvent<HTMLInputElement>) => {
                   props.onKeyDown?.(event);
 
@@ -553,6 +821,18 @@ const Input: FunctionComponent<ComponentProps> = (
                    * on Enter, say - has already decided what it means.
                    */
                   if (event.defaultPrevented) {
+                    return;
+                  }
+
+                  if (
+                    hasDatePicker &&
+                    ((event.altKey && event.key === "ArrowDown") ||
+                      event.key === "F4")
+                  ) {
+                    event.preventDefault();
+                    datePickerOpenedFromRef.current = "input";
+                    setAutoFocusDatePicker(true);
+                    setIsDatePickerOpen(true);
                     return;
                   }
 
@@ -588,6 +868,73 @@ const Input: FunctionComponent<ComponentProps> = (
             }
           }}
         />
+
+        {hasDatePicker && (
+          <button
+            ref={datePickerTriggerRef}
+            type="button"
+            onMouseEnter={preloadDatePicker}
+            onFocus={preloadDatePicker}
+            onClick={(event: React.MouseEvent<HTMLButtonElement>): void => {
+              if (isDatePickerOpen) {
+                datePickerOpenedFromRef.current = null;
+                setAutoFocusDatePicker(false);
+                setIsDatePickerOpen(false);
+              } else {
+                datePickerOpenedFromRef.current = "trigger";
+                setAutoFocusDatePicker(event.detail === 0);
+                setIsDatePickerOpen(true);
+              }
+            }}
+            aria-label={translateString(
+              props.type === InputType.DATETIME_LOCAL
+                ? "Open date and time picker"
+                : "Open date picker",
+            )}
+            aria-haspopup="dialog"
+            aria-expanded={isDatePickerOpen}
+            aria-controls={
+              isDatePickerOpen && loadedDatePicker
+                ? datePickerPopoverId
+                : undefined
+            }
+            data-testid={
+              props.dataTestId
+                ? `${props.dataTestId}-picker-toggle`
+                : "date-picker-toggle"
+            }
+            className={`oneuptime-date-picker-trigger absolute inset-y-px ${
+              props.error ? "right-9 rounded-md" : "right-px rounded-r-md"
+            } flex items-center px-2.5 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
+              isDatePickerOpen
+                ? "oneuptime-date-picker-trigger-open bg-indigo-50 text-indigo-600"
+                : "bg-white text-gray-500 hover:bg-gray-50 hover:text-indigo-600"
+            }`}
+          >
+            <span aria-hidden="true">
+              <Icon icon={IconProp.Calendar} className="h-4 w-4" />
+            </span>
+          </button>
+        )}
+
+        {hasDatePicker && isDatePickerOpen && loadedDatePicker && (
+          <loadedDatePicker.DateTimePickerPopover
+            id={datePickerPopoverId}
+            anchorRef={datePickerTriggerRef}
+            ownerRef={wrapperRef}
+            includeTime={props.type === InputType.DATETIME_LOCAL}
+            includeSeconds={Boolean(
+              props.type === InputType.DATETIME_LOCAL &&
+                props.showSecondsForDateTime,
+            )}
+            selected={selectedWallClock}
+            onSelect={applyWallClockSelection}
+            onClear={handleClearDateSelection}
+            onClose={handleCloseDatePicker}
+            autoFocusCalendar={autoFocusDatePicker}
+            dataTestId={props.dataTestId}
+          />
+        )}
 
         {hasPasswordToggle && (
           <button

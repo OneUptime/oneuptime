@@ -159,6 +159,7 @@ De twee velden zijn **Groepsnaam** (`name`) en **Bovenliggende groep** (`parentS
   - **Groepsbeschrijving** (`description`): optionele markdown, onder de kop getoond. Een afbeelding erin wordt aan elke bezoeker getoond.
   - **Standaard uitvouwen op statuspagina** (`isExpandedByDefault`): standaard aan; bepaalt of de sectie voor bezoekers open of ingeklapt begint.
   - **Huidige groepsstatus weergeven** (`showCurrentStatus`): standaard aan. Toont een status naast de groepskop.
+  - **Statusaggregatie** (`statusAggregation`): standaard **Slechtste status**; bepaalt hoe de groep de statussen van zijn resources samenvoegt (**Slechtste status**, **Gedeeltelijke storing**, **Offline-drempel** of **Beste status**), met **Offline Threshold (%)** (`offlineThresholdPercent`) zodra **Offline-drempel** is gekozen.
   - **Uptime % weergeven** (`showUptimePercent`): standaard uit, met **Selecteer uptime-precisie** zodra het aan staat.
 
 Om een groep te wijzigen, gebruikt u **Groep bewerken** in de kop van het deelvenster, of **Edit group** in het rijmenu van de navigator: **Groep van statuspagina bewerken** opent, met een knop **Wijzigingen opslaan**. De kop van het deelvenster toont labels voor de instellingen die aan staan (**Raster**, **Standaard ingeklapt**, **Uptime %**), zodat u ziet hoe een groep is ingesteld zonder het formulier te openen.
@@ -277,6 +278,8 @@ Voer de import uit. Een tabel **Importresultaten** toont elke rij als **Aangemaa
 | `rowAxisValues` | De rijwaarden, voor een rastergroep. |
 | `columnAxisLabel` | De naam van de kolomdimensie, voor een rastergroep. |
 | `columnAxisValues` | De kolomwaarden, voor een rastergroep. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` of `Best Status`. |
+| `offlineThresholdPercent` | Offline-percentage (1 tot 100), wanneer `statusAggregation` gelijk is aan `Threshold`. |
 
 De import maakt groepen aan, geen resources: voeg daarna monitoren toe met **Monitor toevoegen**, **Meerdere toevoegen** of een monitorregel.
 

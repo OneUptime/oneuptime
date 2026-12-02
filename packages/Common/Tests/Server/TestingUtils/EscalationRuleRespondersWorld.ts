@@ -15,6 +15,7 @@ import OnCallDutyPolicyOwnerUserService from "../../../Server/Services/OnCallDut
 import OnCallDutyPolicyScheduleService from "../../../Server/Services/OnCallDutyPolicyScheduleService";
 import OnCallDutyPolicyService from "../../../Server/Services/OnCallDutyPolicyService";
 import OnCallDutyPolicyTimeLogService from "../../../Server/Services/OnCallDutyPolicyTimeLogService";
+import ProjectService from "../../../Server/Services/ProjectService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
 import TeamService from "../../../Server/Services/TeamService";
 import UserNotificationSettingService from "../../../Server/Services/UserNotificationSettingService";
@@ -160,6 +161,14 @@ export default class EscalationRuleRespondersWorld {
     this.installLogger();
 
     stubProjectDirectory({});
+
+    this.inMemory(ProjectService, [
+      {
+        _id: PROJECT_ID.toString(),
+        name: "Acme",
+        requireOnCallPolicyWhenDeclaringIncident: false,
+      },
+    ]);
 
     this.policies = this.inMemory(OnCallDutyPolicyService, [
       {

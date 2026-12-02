@@ -380,6 +380,7 @@ OneUptime은 케이스에 관한 일곱 가지 일을 사람들에게 알립니�
 | 봉쇄 | End the user's Okta sessions | 케이스가 다루는 사용자를 Okta에서 로그아웃시키고 토큰을 폐기 |
 | 봉쇄 | Contain the host in CrowdStrike | 케이스가 다루는 호스트를 CrowdStrike Falcon으로 네트워크에서 봉쇄 |
 | 봉쇄 | Isolate the device in Microsoft Defender | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint로 격리 |
+| 봉쇄 | Quarantine the container in NeuVector | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector에서 격리해 모든 네트워크 트래픽을 차단 |
 | 봉쇄 | Disable the user in Microsoft Entra ID | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 비활성화 |
 | 봉쇄 | Sign the user out of Microsoft Entra ID | 케이스가 다루는 사용자를 모든 곳에서 Microsoft Entra ID 로그아웃시키고 새로 고침 토큰을 취소 |
 | 봉쇄 | Suspend the user in Google Workspace | 케이스가 다루는 사용자를 Google Workspace에서 정지 |
@@ -387,6 +388,7 @@ OneUptime은 케이스에 관한 일곱 가지 일을 사람들에게 알립니�
 | 봉쇄 | Unsuspend the user in Okta | 케이스가 다루는 사용자의 Okta 일시 중지를 해제 |
 | 봉쇄 | Lift containment in CrowdStrike | 케이스가 다루는 호스트에 대한 CrowdStrike Falcon의 네트워크 봉쇄를 해제 |
 | 봉쇄 | Release the device in Microsoft Defender | 케이스가 다루는 호스트를 Microsoft Defender for Endpoint의 격리에서 해제 |
+| 봉쇄 | Release the container in NeuVector | 케이스가 다루는 컨테이너 또는 Kubernetes 파드를 NeuVector 격리에서 해제 |
 | 봉쇄 | Enable the user in Microsoft Entra ID | 케이스가 다루는 사용자의 계정을 Microsoft Entra ID에서 다시 활성화 |
 | 봉쇄 | Unsuspend the user in Google Workspace | 케이스가 다루는 사용자의 정지를 Google Workspace에서 해제 |
 | 봉쇄 | 데이터 저장소에 대한 공개 액세스 차단 | 케이스가 다루는 각 버킷이나 스토리지 계정에 대한 공개 액세스를 해당 클라우드 연결을 통해 차단 |
@@ -401,7 +403,7 @@ OneUptime은 케이스에 관한 일곱 가지 일을 사람들에게 알립니�
 
 플레이북에는 단계를 최대 25개까지 둘 수 있습니다. 단계는 순서대로, 앞 단계가 끝날 때마다 하나씩 실행됩니다. 모든 단계에서 다음도 설정할 수 있습니다.
 
-- **승인 필요**: 누군가 케이스에서 승인할 때까지 그 단계 앞에서 실행을 멈춥니다. 누군가를 차단하는 아홉 가지 단계에서는 보안 관리자가 끄지 않는 한 항상 켜져 있습니다. **Run a runbook**, **Post a status page announcement**, 그리고 두 가지 데이터 저장소 단계는 승인이 켜진 상태로 시작합니다. 이 단계들은 시스템에서 명령을 실행하거나, 고객에게 알리거나, 클라우드의 설정을 바꾸기 때문입니다. 단계를 추가한 사람이 끌 수 있습니다.
+- **승인 필요**: 누군가 케이스에서 승인할 때까지 그 단계 앞에서 실행을 멈춥니다. 누군가를 차단하는 열 가지 단계에서는 보안 관리자가 끄지 않는 한 항상 켜져 있습니다. **Run a runbook**, **Post a status page announcement**, 그리고 두 가지 데이터 저장소 단계는 승인이 켜진 상태로 시작합니다. 이 단계들은 시스템에서 명령을 실행하거나, 고객에게 알리거나, 클라우드의 설정을 바꾸기 때문입니다. 단계를 추가한 사람이 끌 수 있습니다.
 - **이 단계 실행**: **항상** 실행하거나, 앞선 단계들의 결과에 따라서만 실행합니다. 예를 들어 **위협 인텔리전스로 엔티티 확인** 이 알려진 악성 엔티티를 찾은 경우입니다. [단계의 결과로 분기하기](#단계의-결과로-분기하기) 를 참고하세요.
 - **실패해도 계속**: 이 단계가 실패해도 다음 단계를 실행합니다. 꺼져 있으면 실패한 단계에서 실행이 멈춥니다. 이 설정은 **이 단계 실행** 과 함께 **추가 필드** 에 있습니다.
 
@@ -445,6 +447,7 @@ OneUptime은 케이스에 관한 일곱 가지 일을 사람들에게 알립니�
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | 사용자 관리가 허용된 API 토큰 |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | Hosts 쓰기 범위가 있는 API 클라이언트 |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | Machine.Isolate 권한이 있는 앱 |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | 컨트롤러 URL과 워크로드 조회 및 격리 권한이 있는 API 키 또는 사용자 계정 |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | User.Read.All, User.EnableDisableAccount.All, User.RevokeSessions.All 애플리케이션 권한이 있는 앱 |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | admin.directory.user 및 admin.directory.user.security 범위가 있는 도메인 전체 위임. 그 사용자를 관리하는 관리자로 동작 |
 | 데이터 저장소에 대한 공개 액세스 차단, 데이터 저장소 공유 취소 | 저장소의 클라우드 연결 | **데이터 보안 대응** 을 켜고 설정 명령을 다시 실행 |
@@ -462,11 +465,11 @@ VPN에 대한 무차별 대입처럼 주소로 그룹화된 케이스는 어느 
 
 #### 보호된 엔티티
 
-메뉴의 **플레이북** 아래에 있는 **보호 대상 엔티티** 는 비상 접근 계정, 도메인 컨트롤러, VPN 게이트웨이, 사무실 주소, 자사 도메인, 자사 빌드처럼 어떤 플레이북도 봉쇄하지 않고 차단 목록이 절대 차단하지 않는 사용자, 호스트, IP 주소, 도메인, 파일을 나열합니다. 값은 대소문자와 관계없이 일치하며, `*` 는 임의의 문자열을 나타냅니다. `svc-*` 는 모든 서비스 계정을 보호합니다. 주소 항목은 `203.0.113.0/24` 같은 주소나 범위이며, 그 안의 모든 주소를 보호합니다. `status.acme.com` 같은 도메인 항목은 차단되지 않으며, 그것을 함께 차단하게 되는 상위 도메인도 차단되지 않습니다. 그 아래의 모든 이름도 보호하려면 `*.acme.com` 처럼 도메인 앞에 `*.` 를 붙입니다. MD5, SHA-1, SHA-256 파일 해시 항목은 그 파일을 보호합니다. 배포하는 소프트웨어의 해시를 등록하세요. 단계는 보호된 사용자나 호스트를 보호됨으로 보고하고 건드리지 않습니다. 이 목록은 보안 관리자가 관리합니다.
+메뉴의 **플레이북** 아래에 있는 **보호 대상 엔티티** 는 비상 접근 계정, 도메인 컨트롤러, VPN 게이트웨이, 사무실 주소, 자사 도메인, 자사 빌드처럼 어떤 플레이북도 봉쇄하지 않고 차단 목록이 절대 차단하지 않는 사용자, 호스트, 컨테이너, IP 주소, 도메인, 파일을 나열합니다. 값은 대소문자와 관계없이 일치하며, `*` 는 임의의 문자열을 나타냅니다. `svc-*` 는 모든 서비스 계정을 보호합니다. 주소 항목은 `203.0.113.0/24` 같은 주소나 범위이며, 그 안의 모든 주소를 보호합니다. `status.acme.com` 같은 도메인 항목은 차단되지 않으며, 그것을 함께 차단하게 되는 상위 도메인도 차단되지 않습니다. 그 아래의 모든 이름도 보호하려면 `*.acme.com` 처럼 도메인 앞에 `*.` 를 붙입니다. MD5, SHA-1, SHA-256 파일 해시 항목은 그 파일을 보호합니다. 배포하는 소프트웨어의 해시를 등록하세요. 단계는 보호된 사용자나 호스트를 보호됨으로 보고하고 건드리지 않습니다. 이 목록은 보안 관리자가 관리합니다.
 
 #### 승인
 
-누군가를 차단하는 아홉 가지 단계는 승인을 기다립니다. 그중 하나의 **승인 필요** 를 끌 수 있는 사람은 보안 관리자뿐이며, OneUptime은 누가 껐는지 기록합니다. 승인할 때는 단계가 동작할 사용자나 호스트가 **적용 대상** 아래에 모두 선택된 상태로 나열됩니다. 단계가 건드리지 말아야 할 대상은 선택을 해제하세요. 보호된 대상은 선택지에 나오지 않습니다. 실행을 시작한 사람은 그 실행의 단계를 승인할 수 없고 다른 사람이 승인하지만, 거부는 여전히 할 수 있습니다.
+누군가를 차단하는 열 가지 단계는 승인을 기다립니다. 그중 하나의 **승인 필요** 를 끌 수 있는 사람은 보안 관리자뿐이며, OneUptime은 누가 껐는지 기록합니다. 승인할 때는 단계가 동작할 사용자나 호스트가 **적용 대상** 아래에 모두 선택된 상태로 나열됩니다. 단계가 건드리지 말아야 할 대상은 선택을 해제하세요. 보호된 대상은 선택지에 나오지 않습니다. 실행을 시작한 사람은 그 실행의 단계를 승인할 수 없고 다른 사람이 승인하지만, 거부는 여전히 할 수 있습니다.
 
 #### Slack과 Microsoft Teams에서 승인하기
 
@@ -481,7 +484,7 @@ Mattermost에는 승인이 버튼 없이 텍스트로 전달됩니다.
 
 #### 되돌리기
 
-되돌리기 단계는 자신이 되돌리는 단계와 마찬가지로 케이스가 다루는 사용자나 호스트에 대해 동작합니다. 실행이 멈춘 뒤에는 봉쇄된 사용자나 호스트의 단계에 그 대상만의 버튼도 생깁니다. **정지 해제**, **봉쇄 해제**, **해제**, **활성화**, **차단 해제** 중 하나입니다. 로그아웃은 되돌릴 수 없습니다. 모든 되돌리기는 케이스의 타임라인과 프로젝트의 감사 로그에 남습니다. OneUptime On-Call 앱에서는 케이스에 그 플레이북이 봉쇄한 대상이 나열되며, 각각을 거기서 되돌릴 수 있습니다.
+되돌리기 단계는 자신이 되돌리는 단계와 마찬가지로 케이스가 다루는 사용자나 호스트에 대해 동작합니다. 실행이 멈춘 뒤에는 봉쇄된 사용자, 호스트 또는 컨테이너의 단계에 그 대상만의 버튼도 생깁니다. **정지 해제**, **봉쇄 해제**, **해제**, **활성화**, **차단 해제** 중 하나입니다. 로그아웃은 되돌릴 수 없습니다. 모든 되돌리기는 케이스의 타임라인과 프로젝트의 감사 로그에 남습니다. OneUptime On-Call 앱에서는 케이스에 그 플레이북이 봉쇄한 대상이 나열되며, 각각을 거기서 되돌릴 수 있습니다.
 
 ### 차단 목록
 

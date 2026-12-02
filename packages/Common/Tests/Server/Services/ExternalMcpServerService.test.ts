@@ -5,7 +5,7 @@ import ExternalMcpServerService, {
   ExternalMcpToolReadOnlyMarkRecord,
   Service as ExternalMcpServerServiceClass,
 } from "../../../Server/Services/ExternalMcpServerService";
-import { ExternalMcpToolMarkRefusalKind } from "../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
+import { ExternalMcpToolMarkCautionKind } from "../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import CreateLimit from "../../../Server/Types/Database/CreateLimit";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
@@ -602,7 +602,7 @@ describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
     ).toBe(true);
   });
 
-  test("a tool the server marks as change, a refused tool, or an un-fingerprinted tool skips mark lookup and returns true", async () => {
+  test("a tool the server marks as change or an un-fingerprinted tool skips mark lookup and returns true", async () => {
     const readMarks: jest.Mock<
       Promise<Array<ExternalMcpToolReadOnlyMarkRecord>>,
       [ObjectID]
@@ -610,10 +610,7 @@ describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
       async (
         _serverId: ObjectID,
       ): Promise<Array<ExternalMcpToolReadOnlyMarkRecord>> => {
-        return [
-          { toolName: "t1", toolFingerprint: FINGERPRINT_A },
-          { toolName: "delete_pod", toolFingerprint: FINGERPRINT_A },
-        ];
+        return [{ toolName: "t1", toolFingerprint: FINGERPRINT_A }];
       },
     );
 
@@ -624,17 +621,6 @@ describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
           readsOnly: false,
           serverMarksAsChange: true,
           fingerprint: FINGERPRINT_A,
-        },
-      ],
-      [
-        {
-          name: "delete_pod",
-          readsOnly: false,
-          fingerprint: FINGERPRINT_A,
-          markRefusal: {
-            kind: ExternalMcpToolMarkRefusalKind.NameSaysItChanges,
-            word: "delete",
-          },
         },
       ],
       [{ name: "t1", readsOnly: false }],
@@ -653,6 +639,40 @@ describe("ExternalMcpServerService.hasServersThatMayFix (#11356)", () => {
     }
 
     expect(readMarks).not.toHaveBeenCalled();
+  });
+
+  test("a server whose cautioned tools (like invoke_agent) are all marked read-only does not start a fix run (#11841)", async () => {
+    const serverId: string = "6c000000-0000-4000-8000-0000000000b9";
+
+    findBy.mockResolvedValue([
+      serverWithTools(serverId, [
+        { name: "list_agents", readsOnly: false, fingerprint: FINGERPRINT_A },
+        {
+          name: "invoke_agent",
+          readsOnly: false,
+          fingerprint: FINGERPRINT_B,
+          markCaution: {
+            kind: ExternalMcpToolMarkCautionKind.NameSaysItChanges,
+            word: "invoke",
+          },
+        },
+      ]),
+    ]);
+
+    expect(
+      await ExternalMcpServerService.hasServersThatMayFix({
+        projectId: PROJECT,
+        allowance: EVERY_EXTERNAL_MCP_SERVER,
+        readMarks: async (): Promise<
+          Array<ExternalMcpToolReadOnlyMarkRecord>
+        > => {
+          return [
+            { toolName: "list_agents", toolFingerprint: FINGERPRINT_A },
+            { toolName: "invoke_agent", toolFingerprint: FINGERPRINT_B },
+          ];
+        },
+      }),
+    ).toBe(false);
   });
 
   test("a second allowed server with an unmarked tool still starts a fix run when the first is all marked read-only", async () => {

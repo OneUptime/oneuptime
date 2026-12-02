@@ -25,6 +25,8 @@ flowchart TB
 
 - **Tre nivåer.** Instansens standard gjelder for alle prosjekter. Instansadministratoren kan i stedet gi ett prosjekt et eget budsjett, eller ingen grense i det hele tatt. En nøkkels budsjett er bare en underinndeling av prosjektets: det kan være mindre, aldri større.
 - **Fem signaler.** Logger, spor, målinger, profiler og sikkerhetshendelser har hvert sitt budsjett. Øktavspillinger har egne grenser: se [Øktavspilling](/docs/telemetry/session-replay).
+- **Valgfritt samlet budsjett.** En instansadministrator kan angi ett dagsbudsjett og én hastighetsgrense på tvers av alle signaler i **Standard samlet budsjett** eller **Samlet budsjett for dette prosjektet** (vises som raden **Alle signaler** og publiseres under `signal` `total`).
+- **Signalfordeling for prosjektadministratorer.** Prosjekteiere og Prosjektadministratorer kan begrense enkeltsignaler innenfor prosjektets dagsbudsjett under **Signalbudsjetter** på brukssiden, slik at ett støyende signal ikke bruker opp hele budsjettet.
 - **Bytene telles dekomprimert.** En forespørsel teller størrelsen på bodyen sin når den er dekomprimert, så komprimering endrer ikke hva den teller. En GB er 1024³ byte, og en MB 1024² byte.
 - **Det som kommer inn, telles, ikke det som lagres.** Telemetri som et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) fjerner senere, telles likevel, så et budsjett kan vise mer enn siden [Telemetriforbruk](/docs/telemetry/usage), som teller det som ble lagret.
 - **Den siste forespørselen lagres i sin helhet.** En forespørsel som kommer inn mens et budsjett fortsatt har plass, lagres fullt ut, så et oppbrukt budsjett kan vise litt over 100 %.

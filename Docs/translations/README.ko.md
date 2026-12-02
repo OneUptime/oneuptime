@@ -33,7 +33,7 @@ OneUptime은 오픈 소스 옵저버빌리티 플랫폼입니다. 웹사이트, 
 [OneUptime Cloud](https://oneuptime.com)에서 사용하거나 자체 서버에서 실행할 수 있습니다.
 
 <p align="center">
-  <img alt="인시던트 중의 OneUptime: 타임라인, 온콜 담당자, 상태 페이지, OneUptime AI의 조사" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="인시던트 중의 OneUptime: 주의가 필요한 항목, OneUptime AI가 찾은 근본 원인, AI가 연 수정 풀 리퀘스트" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## 하는 일

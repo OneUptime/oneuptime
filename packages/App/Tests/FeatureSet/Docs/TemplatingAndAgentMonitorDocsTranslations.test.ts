@@ -283,8 +283,8 @@ const PROSE_LEADS: Record<string, Array<string>> = {
   ],
   [STORAGE]: [
     "Install the Storage Array Agent",
-    // A PowerMax is connected through Unisphere instead (#11004).
-    "For a Dell PowerMax",
+    // A PowerMax or HPE array is connected through its probe integration instead (#11004, #11867).
+    "For a Dell PowerMax, HPE 3PAR / Primera / Alletra or HPE Alletra 6000 / Nimble",
     "Check the array is registered.",
     "one",
     "`dimension`",

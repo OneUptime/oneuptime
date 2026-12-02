@@ -22,6 +22,7 @@ import RequestOriginUtil, {
 import TeamMemberService from "./TeamMemberService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import UserNotificationSettingService from "./UserNotificationSettingService";
+import UserOnCallShiftReminderService from "./UserOnCallShiftReminderService";
 import UserSessionService from "./UserSessionService";
 import { SessionEndCause } from "../../Types/UserSession/SessionEndCause";
 import RealtimeAccessChanges, {
@@ -46,7 +47,13 @@ import EmailTemplateType from "../../Types/Email/EmailTemplateType";
 import HashedString from "../../Types/HashedString";
 import { JSONObject, JSONValue } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
+import Phone from "../../Types/Phone";
+import Dictionary from "../../Types/Dictionary";
 import Text from "../../Types/Text";
+import {
+  parseUserProfileImportCsv,
+  UserProfileCsvParseResult,
+} from "../../Utils/User/UserProfileCsv";
 import TeamMember from "../../Models/DatabaseModels/TeamMember";
 import Model from "../../Models/DatabaseModels/User";
 import OperatorSlackNotice from "../Utils/OperatorSlackNotice";
@@ -223,6 +230,19 @@ export const ACCOUNT_STANDING_CACHE_TTL_MS: number = 60_000;
 export interface UserTimeReader {
   timezone: Timezone | null;
   clockFormat: ClockFormat | null;
+}
+
+export interface BulkUserProfileImportFailure {
+  rowNumber: number;
+  email: string;
+  error: string;
+}
+
+export interface BulkUserProfileImportResult {
+  updatedCount: number;
+  createdCount: number;
+  skippedCount: number;
+  failed: Array<BulkUserProfileImportFailure>;
 }
 
 export class Service extends DatabaseService<Model> {
@@ -560,6 +580,26 @@ export class Service extends DatabaseService<Model> {
     return { createBy, carryForward: null };
   }
 
+  @CaptureSpan()
+  protected override async onCreatePermitted(
+    onCreate: OnCreate<Model>,
+  ): Promise<void> {
+    await super.onCreatePermitted(onCreate);
+
+    /*
+     * Track whether a phone number was entered by an administrator rather than
+     * the account holder. Written here (after column permissions run) because
+     * `isCompanyPhoneNumberAddedByAdmin` has `create: []`.
+     */
+    if (
+      onCreate.createBy.data.companyPhoneNumber &&
+      onCreate.createBy.props.isMasterAdmin &&
+      !onCreate.createBy.props.isRoot
+    ) {
+      onCreate.createBy.data.isCompanyPhoneNumberAddedByAdmin = true;
+    }
+  }
+
   /*
    * A person's language as it is stored (Types/UserLanguage): one of the
    * codes OneUptime writes in ("de-AT" is "de"), or none for an empty one.
@@ -835,12 +875,27 @@ export class Service extends DatabaseService<Model> {
 
     let carryForward: Array<Model> = [];
 
-    if (updateBy.data.password || updateBy.data.email) {
+    const isMasterAdminProfileUpdate: boolean = Boolean(
+      updateBy.props.isMasterAdmin &&
+        !updateBy.props.isRoot &&
+        (updateBy.data.name !== undefined ||
+          updateBy.data.companyPhoneNumber !== undefined ||
+          updateBy.data.timezone !== undefined ||
+          updateBy.data.language !== undefined),
+    );
+
+    if (
+      updateBy.data.password ||
+      updateBy.data.email ||
+      isMasterAdminProfileUpdate
+    ) {
       const users: Array<Model> = await this.findRowsAndHoldUpdateToThem(
         updateBy,
         {
           _id: true,
           email: true,
+          name: true,
+          companyPhoneNumber: true,
           // "Your password was changed" says when in the owner's own zone.
           timezone: true,
           // And on their own clock (#10304).
@@ -1181,6 +1236,39 @@ export class Service extends DatabaseService<Model> {
     await super.onUpdatePermitted(updateBy);
 
     this.writePendingEmailLinkExpiry(updateBy);
+
+    /*
+     * Track provenance for `companyPhoneNumber`: clearing it or editing it on
+     * your own account clears the admin-added flag; a master admin setting a
+     * phone number on another user's account marks it admin-added. Written
+     * here (after column permissions run) because the flag has `update: []`.
+     */
+    if (updateBy.data.companyPhoneNumber !== undefined) {
+      const rawPhone: unknown = updateBy.data.companyPhoneNumber;
+      const isCleared: boolean =
+        rawPhone === null ||
+        rawPhone === "" ||
+        (typeof rawPhone === "object" &&
+          rawPhone !== null &&
+          !rawPhone.toString().trim());
+
+      if (isCleared) {
+        updateBy.data.isCompanyPhoneNumberAddedByAdmin = false;
+      } else if (!updateBy.props.isRoot) {
+        const isEditingOwnAccount: boolean = Boolean(
+          updateBy.props.userId &&
+            OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser(
+              Model,
+              updateBy.query,
+              updateBy.props,
+            ),
+        );
+
+        updateBy.data.isCompanyPhoneNumberAddedByAdmin = Boolean(
+          updateBy.props.isMasterAdmin && !isEditingOwnAccount,
+        );
+      }
+    }
 
     /*
      * Any write of `password` (setting a new password or clearing it) clears
@@ -1784,6 +1872,11 @@ export class Service extends DatabaseService<Model> {
             user.id!,
             member.projectId!,
           );
+
+          await UserOnCallShiftReminderService.addDefaultReminderForUser(
+            user.id!,
+            member.projectId!,
+          );
         }
       }
     }
@@ -1896,7 +1989,201 @@ export class Service extends DatabaseService<Model> {
       this.tellPreviousAddressesOfChange(onUpdate, updatedItemIds);
     }
 
+    if (
+      onUpdate &&
+      onUpdate.updateBy.props.isMasterAdmin &&
+      !onUpdate.updateBy.props.isRoot &&
+      (onUpdate.updateBy.data.name !== undefined ||
+        onUpdate.updateBy.data.companyPhoneNumber !== undefined ||
+        onUpdate.updateBy.data.timezone !== undefined ||
+        onUpdate.updateBy.data.language !== undefined)
+    ) {
+      this.notifyUsersOfAdminProfileUpdate(onUpdate, updatedItemIds);
+    }
+
     return onUpdate;
+  }
+
+  /*
+   * When a master admin changes another user's profile fields (name, phone,
+   * timezone, or language), log the changed field names (never raw PII) and
+   * email the account holder so no profile change happens silently.
+   * Fire-and-forget: never blocks or fails the update.
+   */
+  private notifyUsersOfAdminProfileUpdate(
+    onUpdate: OnUpdate<Model>,
+    updatedItemIds: Array<ObjectID>,
+  ): void {
+    const props: DatabaseCommonInteractionProps = onUpdate.updateBy.props;
+    const actorUserId: ObjectID | undefined = props.userId;
+    const actorIdLower: string | null = actorUserId
+      ? actorUserId.toString().toLowerCase()
+      : null;
+
+    const written: Set<string> = new Set<string>(
+      updatedItemIds.map((id: ObjectID): string => {
+        return id.toString().toLowerCase();
+      }),
+    );
+
+    const rows: Array<Model> = Array.isArray(onUpdate.carryForward)
+      ? (onUpdate.carryForward as Array<Model>)
+      : [];
+
+    const data: Record<string, unknown> = onUpdate.updateBy
+      .data as unknown as Record<string, unknown>;
+
+    const normalizeValue: (value: unknown) => string = (
+      value: unknown,
+    ): string => {
+      if (value === null || value === undefined) {
+        return "";
+      }
+      return String(value).trim();
+    };
+
+    for (const row of rows) {
+      if (!row.id || !written.has(row.id.toString().toLowerCase())) {
+        continue;
+      }
+
+      if (actorIdLower && row.id.toString().toLowerCase() === actorIdLower) {
+        continue;
+      }
+
+      const changedFields: Array<string> = [];
+
+      if (
+        data["name"] !== undefined &&
+        normalizeValue(data["name"]) !== normalizeValue(row.name)
+      ) {
+        changedFields.push("Name");
+      }
+
+      if (
+        data["companyPhoneNumber"] !== undefined &&
+        normalizeValue(data["companyPhoneNumber"]) !==
+          normalizeValue(row.companyPhoneNumber)
+      ) {
+        changedFields.push("Phone Number");
+      }
+
+      if (
+        data["timezone"] !== undefined &&
+        normalizeValue(data["timezone"]) !== normalizeValue(row.timezone)
+      ) {
+        changedFields.push("Timezone");
+      }
+
+      if (
+        data["language"] !== undefined &&
+        normalizeValue(data["language"]) !== normalizeValue(row.language)
+      ) {
+        changedFields.push("Language");
+      }
+
+      if (changedFields.length === 0) {
+        continue;
+      }
+
+      logger.info(
+        `Master admin ${actorUserId?.toString() || "unknown"} updated profile fields (${changedFields.join(", ")}) for user ${row.id.toString()}.`,
+        {
+          userId: row.id.toString(),
+          actorUserId: actorUserId?.toString(),
+        } as LogAttributes,
+      );
+
+      if (row.email) {
+        void this.sendAdminProfileUpdatedEmail({
+          targetUserId: row.id,
+          targetEmail: row.email,
+          actorUserId: actorUserId,
+          changedFields: changedFields,
+        });
+      }
+    }
+  }
+
+  private async sendAdminProfileUpdatedEmail(data: {
+    targetUserId: ObjectID;
+    targetEmail: Email;
+    actorUserId: ObjectID | undefined;
+    changedFields: Array<string>;
+  }): Promise<void> {
+    try {
+      let actorDescription: string = "An administrator";
+
+      if (data.actorUserId) {
+        const actor: Model | null = await this.findOneById({
+          id: data.actorUserId,
+          select: { _id: true, name: true, email: true },
+          props: { isRoot: true },
+        });
+
+        actorDescription = actor
+          ? `${actor.name?.toString() || "An administrator"} (${
+              actor.email?.toString() || data.actorUserId.toString()
+            })`
+          : `An administrator (${data.actorUserId.toString()})`;
+      }
+
+      const dashboardUrl: URL = await DatabaseConfig.getDashboardUrl();
+      const profileLink: string = URL.fromString(dashboardUrl.toString())
+        .addRoute("/user-profile")
+        .toString();
+
+      const fieldsList: string = data.changedFields
+        .map((field: string): string => {
+          return this.escapeHtml(field);
+        })
+        .join(", ");
+
+      const phoneNote: string = data.changedFields.includes("Phone Number")
+        ? "<br/><br/>Any phone number entered by an administrator is marked as added by an administrator and is not automatically verified."
+        : "";
+
+      const subject: string = "Your profile was updated by an administrator";
+      const message: string = `${this.escapeHtml(
+        actorDescription,
+      )} updated the following profile fields on your account: <strong>${fieldsList}</strong>.${phoneNote}<br/><br/>If you were not expecting this change, review your profile or contact your administrator.<br/><br/><a href="${this.escapeHtml(
+        profileLink,
+      )}">Review your profile</a>`;
+
+      const vars: Dictionary<string> = {
+        subject: subject,
+        message: message,
+      };
+
+      await MailService.sendMail(
+        {
+          toEmail: data.targetEmail,
+          templateType: EmailTemplateType.SimpleMessage,
+          vars: vars,
+          subject: subject,
+          isSubjectLiteral: true,
+        },
+        {
+          userId: data.targetUserId,
+        },
+      );
+    } catch (err) {
+      logger.error(
+        err as Error,
+        {
+          userId: data.targetUserId.toString(),
+        } as LogAttributes,
+      );
+    }
+  }
+
+  private escapeHtml(value: string): string {
+    return value
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   }
 
   /*
@@ -2171,6 +2458,10 @@ export class Service extends DatabaseService<Model> {
   public async createByEmail(data: {
     email: Email;
     name: Name | undefined;
+    companyPhoneNumber?: Phone | undefined;
+    isCompanyPhoneNumberAddedByAdmin?: boolean | undefined;
+    timezone?: Timezone | undefined;
+    language?: string | undefined;
     isEmailVerified?: boolean;
     generateRandomPassword?: boolean;
     createdByUserId?: ObjectID | undefined;
@@ -2183,6 +2474,19 @@ export class Service extends DatabaseService<Model> {
     user.email = email;
     if (data.name) {
       user.name = data.name;
+    }
+    if (data.companyPhoneNumber) {
+      user.companyPhoneNumber = data.companyPhoneNumber;
+      if (data.isCompanyPhoneNumberAddedByAdmin !== undefined) {
+        user.isCompanyPhoneNumberAddedByAdmin =
+          data.isCompanyPhoneNumberAddedByAdmin;
+      }
+    }
+    if (data.timezone) {
+      user.timezone = data.timezone;
+    }
+    if (data.language) {
+      user.language = data.language;
     }
     user.isEmailVerified = data.isEmailVerified || false;
 
@@ -3118,6 +3422,220 @@ export class Service extends DatabaseService<Model> {
     }
 
     return user.timezone || null;
+  }
+
+  /**
+   * Bulk-updates (and optionally creates) user profiles from a CSV uploaded by
+   * a master admin in Admin Dashboard > Users.
+   *
+   * Phone numbers entered here are recorded on `User.companyPhoneNumber` with
+   * `isCompanyPhoneNumberAddedByAdmin = true` and are never marked verified.
+   * Every updated existing user is emailed with the changed field names, and a
+   * summary is logged without raw PII.
+   */
+  @CaptureSpan()
+  public async bulkUpdateOrCreateProfiles(data: {
+    csvText: string;
+    createMissingUsers: boolean;
+    actorUserId?: ObjectID | undefined;
+  }): Promise<BulkUserProfileImportResult> {
+    const parsed: UserProfileCsvParseResult = parseUserProfileImportCsv(
+      data.csvText,
+    );
+
+    if (parsed.fatalError) {
+      throw new BadDataException(parsed.fatalError);
+    }
+
+    const validTimezones: Set<string> = new Set<string>(
+      Object.values(Timezone),
+    );
+
+    const failed: Array<BulkUserProfileImportFailure> = parsed.errors.map(
+      (err: { rowNumber: number; email: string; message: string }) => {
+        return {
+          rowNumber: err.rowNumber,
+          email: err.email,
+          error: err.message,
+        };
+      },
+    );
+
+    let updatedCount: number = 0;
+    let createdCount: number = 0;
+    let skippedCount: number = 0;
+
+    for (const row of parsed.rows) {
+      try {
+        if (!Email.isValid(row.email)) {
+          failed.push({
+            rowNumber: row.rowNumber,
+            email: row.email,
+            error: "Invalid email address.",
+          });
+          continue;
+        }
+
+        const email: Email = new Email(row.email);
+        const name: Name | undefined = row.name
+          ? new Name(row.name)
+          : undefined;
+        const phone: Phone | undefined = row.phone
+          ? new Phone(row.phone)
+          : undefined;
+
+        let timezone: Timezone | undefined = undefined;
+        if (row.timezone) {
+          if (!validTimezones.has(row.timezone)) {
+            failed.push({
+              rowNumber: row.rowNumber,
+              email: row.email,
+              error: `Unsupported timezone "${row.timezone}". Use an IANA timezone such as "America/New_York" or "UTC".`,
+            });
+            continue;
+          }
+          timezone = row.timezone as Timezone;
+        }
+
+        let language: string | undefined = undefined;
+        if (row.language) {
+          const normalizedLanguage: string | null | undefined =
+            normalizeUserLanguageToStore(row.language);
+          if (!normalizedLanguage) {
+            failed.push({
+              rowNumber: row.rowNumber,
+              email: row.email,
+              error: UNSUPPORTED_USER_LANGUAGE_MESSAGE,
+            });
+            continue;
+          }
+          language = normalizedLanguage;
+        }
+
+        const existingUser: Model | null = await this.findOneBy({
+          query: { email: email },
+          select: {
+            _id: true,
+            email: true,
+            name: true,
+            companyPhoneNumber: true,
+            timezone: true,
+            language: true,
+          },
+          props: { isRoot: true },
+        });
+
+        if (existingUser && existingUser.id) {
+          const updateData: {
+            name?: Name;
+            companyPhoneNumber?: Phone;
+            isCompanyPhoneNumberAddedByAdmin?: boolean;
+            timezone?: Timezone;
+            language?: string;
+          } = {};
+          const changedFields: Array<string> = [];
+
+          if (
+            name &&
+            name.toString().trim() !== (existingUser.name?.toString() || "")
+          ) {
+            updateData.name = name;
+            changedFields.push("Name");
+          }
+
+          if (
+            phone &&
+            phone.toString().trim() !==
+              (existingUser.companyPhoneNumber?.toString() || "")
+          ) {
+            updateData.companyPhoneNumber = phone;
+            updateData.isCompanyPhoneNumberAddedByAdmin = true;
+            changedFields.push("Phone Number");
+          }
+
+          if (timezone && timezone !== existingUser.timezone) {
+            updateData.timezone = timezone;
+            changedFields.push("Timezone");
+          }
+
+          if (language && language !== (existingUser.language || "")) {
+            updateData.language = language;
+            changedFields.push("Language");
+          }
+
+          if (changedFields.length === 0) {
+            skippedCount++;
+            continue;
+          }
+
+          await this.updateOneById({
+            id: existingUser.id,
+            data: updateData,
+            props: { isRoot: true },
+          });
+
+          updatedCount++;
+
+          logger.info(
+            `Master admin ${data.actorUserId?.toString() || "unknown"} bulk-updated profile fields (${changedFields.join(", ")}) for user ${existingUser.id.toString()}.`,
+            {
+              userId: existingUser.id.toString(),
+              actorUserId: data.actorUserId?.toString(),
+            } as LogAttributes,
+          );
+
+          const isSelf: boolean = Boolean(
+            data.actorUserId &&
+              data.actorUserId.toString().toLowerCase() ===
+                existingUser.id.toString().toLowerCase(),
+          );
+
+          if (!isSelf && existingUser.email) {
+            void this.sendAdminProfileUpdatedEmail({
+              targetUserId: existingUser.id,
+              targetEmail: existingUser.email,
+              actorUserId: data.actorUserId,
+              changedFields: changedFields,
+            });
+          }
+        } else if (data.createMissingUsers) {
+          await this.createByEmail({
+            email: email,
+            name: name,
+            companyPhoneNumber: phone,
+            isCompanyPhoneNumberAddedByAdmin: Boolean(phone),
+            timezone: timezone,
+            language: language,
+            createdByUserId: data.actorUserId,
+            props: { isRoot: true },
+          });
+
+          createdCount++;
+        } else {
+          skippedCount++;
+        }
+      } catch (err) {
+        failed.push({
+          rowNumber: row.rowNumber,
+          email: row.email,
+          error: (err as Error)?.message || "Failed to update user profile.",
+        });
+      }
+    }
+
+    logger.info(
+      `Master admin ${data.actorUserId?.toString() || "unknown"} completed bulk user profile import: ${updatedCount} updated, ${createdCount} created, ${skippedCount} skipped, ${failed.length} failed.`,
+      {
+        actorUserId: data.actorUserId?.toString(),
+      } as LogAttributes,
+    );
+
+    return {
+      updatedCount,
+      createdCount,
+      skippedCount,
+      failed,
+    };
   }
 }
 

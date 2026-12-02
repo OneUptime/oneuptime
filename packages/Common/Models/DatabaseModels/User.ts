@@ -337,7 +337,12 @@ class User extends UserModel {
 
     update: [Permission.CurrentUser],
   })
-  @TableColumn({ type: TableColumnType.Phone })
+  @TableColumn({
+    title: "Phone Number",
+    description: "Contact phone number for this user.",
+    type: TableColumnType.Phone,
+    example: "+15551234567",
+  })
   @Column({
     type: ColumnType.Phone,
     length: ColumnLength.Phone,
@@ -346,6 +351,26 @@ class User extends UserModel {
     transformer: Phone.getDatabaseTransformer(),
   })
   public companyPhoneNumber?: Phone = undefined;
+
+  @ColumnAccessControl({
+    create: [],
+    read: [Permission.CurrentUser],
+    update: [],
+  })
+  @TableColumn({
+    title: "Phone Number Added by Admin",
+    description:
+      "Whether this user's contact phone number was set by an administrator rather than the user.",
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    defaultValue: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public isCompanyPhoneNumberAddedByAdmin?: boolean = undefined;
 
   @ColumnAccessControl({
     create: [],

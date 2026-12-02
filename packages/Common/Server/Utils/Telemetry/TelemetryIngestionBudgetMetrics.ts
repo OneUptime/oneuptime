@@ -15,6 +15,7 @@ import TelemetryIngestionBudgetCounter, {
 } from "./TelemetryIngestionBudgetCounter";
 import TelemetryIngestionBudgetSettings, {
   TelemetryIngestionBudgetInstanceSettings,
+  TelemetryIngestionBudgetProjectOverrides,
 } from "./TelemetryIngestionBudgetSettings";
 import { formatTelemetryIngestionBudgetResetsAt } from "./TelemetryIngestionBudget";
 import { MetricPointType } from "../../../Models/AnalyticsModels/Metric";
@@ -37,14 +38,18 @@ import {
   getTelemetryIngestionBudgetDay,
   getTelemetryIngestionBudgetSignalFromSlug,
   getTelemetryIngestionBudgetSignalWords,
+  getTighterTelemetryIngestionBudgetLimit,
   readTelemetryIngestionBudgetStoredSettings,
   resolveTelemetryIngestionBudget,
   resolveTelemetryIngestionTeamLabelBudget,
+  resolveTelemetryIngestionTotalBudget,
   TELEMETRY_INGESTION_BUDGET_COLUMN_NAMES,
   TELEMETRY_INGESTION_BUDGET_COLUMNS,
+  TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG,
   TELEMETRY_INGESTION_TEAM_LABEL_BUDGET_SIGNALS,
   TELEMETRY_INGESTION_BUDGET_PROJECT_LOCATION,
   TelemetryIngestionBudgetDay,
+  TelemetryIngestionBudgetLimitSource,
   TelemetryIngestionBudgetResolved,
   TelemetryIngestionBudgetResolvedScope,
   TelemetryIngestionBudgetScope,
@@ -139,7 +144,9 @@ export interface TelemetryIngestionBudgetSweepSummary {
 // One budgeted scope and signal as the sweep needs it.
 export interface TelemetryIngestionBudgetSweepScope {
   member: TelemetryIngestionBudgetActiveMember;
-  signal: TelemetryIngestionBudgetSignal;
+  // null for the project's total across-all-signals budget (isTotal: true, #11838).
+  signal: TelemetryIngestionBudgetSignal | null;
+  isTotal?: boolean | undefined;
   limits: TelemetryIngestionBudgetResolvedScope;
   ingestionKeyName: string | null;
   // A team's or a label's name (#6386); null for any other scope.
@@ -316,11 +323,20 @@ export default class TelemetryIngestionBudgetMetrics {
       return null;
     }
 
+    const projectName: string = data.projectName?.trim() || "your project";
+
+    if (data.scope.isTotal || !data.scope.signal) {
+      return this.getTotalNotice({
+        ...data,
+        dailyBudgetBytes: dailyBudgetBytes,
+        projectName: projectName,
+      });
+    }
+
     const words: string = getTelemetryIngestionBudgetSignalWords(
       data.scope.signal,
     );
     const capitalized: string = `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
-    const projectName: string = data.projectName?.trim() || "your project";
 
     // A team's or a label's budget says so, and what dropping means there.
     if (
@@ -329,6 +345,7 @@ export default class TelemetryIngestionBudgetMetrics {
     ) {
       return this.getTeamLabelNotice({
         ...data,
+        signal: data.scope.signal,
         dailyBudgetBytes: dailyBudgetBytes,
         projectName: projectName,
       });
@@ -336,6 +353,9 @@ export default class TelemetryIngestionBudgetMetrics {
 
     const isKey: boolean =
       data.scope.member.scope === TelemetryIngestionBudgetScope.IngestionKey;
+    const isProjectShare: boolean =
+      data.scope.limits.dailyBudget.source ===
+      TelemetryIngestionBudgetLimitSource.ProjectShare;
     const keyName: string =
       data.scope.ingestionKeyName?.trim() || data.scope.member.scopeId;
     const budget: string = formatTelemetryIngestionBudgetGB(dailyBudgetBytes);
@@ -366,7 +386,69 @@ export default class TelemetryIngestionBudgetMetrics {
       SafeHtml.escape(
         isKey
           ? "Anyone who can edit the ingestion key can change its budget, up to the project's own."
-          : "Only the instance admin can change the project's budget. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted.",
+          : isProjectShare
+            ? "Project Owners and Project Admins can change this signal's budget on the Usage page, up to the project's limit. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted."
+            : "Only the instance admin can change the project's budget. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted.",
+      ),
+    ];
+
+    const link: URL | null = this.getUsagePageLink(data.projectId);
+
+    paragraphs.push(
+      link
+        ? `${SafeHtml.escape(
+            `See today's budgets under ${TELEMETRY_INGESTION_BUDGET_PROJECT_LOCATION}:`,
+          )} <br/> <a href="${SafeHtml.escape(link.toString())}">${SafeHtml.escape(link.toString())}</a>`
+        : SafeHtml.escape(
+            `See today's budgets under ${TELEMETRY_INGESTION_BUDGET_PROJECT_LOCATION}.`,
+          ),
+    );
+
+    paragraphs.push(
+      SafeHtml.escape(
+        "Project Owners get this email once a day for each budget: when it crosses the warning threshold, and when it is used up.",
+      ),
+    );
+
+    return { subject: subject, html: paragraphs.join(" <br/> <br/> ") };
+  }
+
+  // The email a project's total across-all-signals budget sends (#11838).
+  private static getTotalNotice(data: {
+    kind: TelemetryIngestionBudgetNoticeKind;
+    projectId: string;
+    projectName: string;
+    counters: TelemetryIngestionBudgetDayCounters;
+    warningPercent: number;
+    resetsAt: Date;
+    dailyBudgetBytes: number;
+  }): { subject: string; html: string } {
+    const budget: string = formatTelemetryIngestionBudgetGB(
+      data.dailyBudgetBytes,
+    );
+    const resetsAt: string = formatTelemetryIngestionBudgetResetsAt(
+      data.resetsAt,
+    );
+    const isExhausted: boolean =
+      data.kind === TelemetryIngestionBudgetNoticeKind.Exhausted;
+    const percent: number =
+      computeTelemetryIngestionBudgetPercentUsed({
+        usedBytes: data.counters.usedBytes,
+        dailyBudgetBytes: data.dailyBudgetBytes,
+      }) || 0;
+
+    const subject: string = isExhausted
+      ? `Total ingestion budget used up in ${data.projectName}`
+      : `Total ingestion budget ${Math.floor(percent)}% used in ${data.projectName}`;
+
+    const paragraphs: Array<string> = [
+      SafeHtml.escape(
+        isExhausted
+          ? `${data.projectName} has used up its total daily ingestion budget of ${budget}. OneUptime is not storing telemetry from this project until the budget resets at ${resetsAt}. Senders are told why and do not retry.`
+          : `${data.projectName} has used ${Math.floor(percent)}% of its total daily ingestion budget of ${budget} (the warning is at ${data.warningPercent}%). Once it is used up, telemetry from this project is refused until the budget resets at ${resetsAt}.`,
+      ),
+      SafeHtml.escape(
+        "Only the instance admin can change the project's total budget. Project Owners and Project Admins can split it by signal on the Usage page so one noisy signal cannot use up the rest. Find what is sending the most on the Usage page, and send less of it: drop filters do not help here, as they remove telemetry after it is counted.",
       ),
     ];
 
@@ -401,15 +483,14 @@ export default class TelemetryIngestionBudgetMetrics {
     kind: TelemetryIngestionBudgetNoticeKind;
     projectId: string;
     projectName: string;
+    signal: TelemetryIngestionBudgetSignal;
     scope: TelemetryIngestionBudgetSweepScope;
     counters: TelemetryIngestionBudgetDayCounters;
     warningPercent: number;
     resetsAt: Date;
     dailyBudgetBytes: number;
   }): { subject: string; html: string } {
-    const words: string = getTelemetryIngestionBudgetSignalWords(
-      data.scope.signal,
-    );
+    const words: string = getTelemetryIngestionBudgetSignalWords(data.signal);
     const capitalized: string = `${words.charAt(0).toUpperCase()}${words.slice(1)}`;
     const isTeam: boolean =
       data.scope.member.scope === TelemetryIngestionBudgetScope.Team;
@@ -646,17 +727,39 @@ export default class TelemetryIngestionBudgetMetrics {
     const scopes: Array<TelemetryIngestionBudgetSweepScope> = [];
 
     for (const member of data.members) {
+      const project: TelemetryIngestionBudgetProjectOverrides | null =
+        await TelemetryIngestionBudgetSettings.getProjectOverrides(
+          new ObjectID(member.projectId),
+        );
+
+      // The project's total across-all-signals budget (#11838).
+      if (
+        member.signalSlug === TELEMETRY_INGESTION_BUDGET_TOTAL_SIGNAL_SLUG &&
+        member.scope === TelemetryIngestionBudgetScope.Project
+      ) {
+        const totalLimits: TelemetryIngestionBudgetResolvedScope =
+          resolveTelemetryIngestionTotalBudget({
+            instance: data.instance.total ?? null,
+            project: project?.total ?? null,
+          });
+
+        scopes.push({
+          member: member,
+          signal: null,
+          isTotal: true,
+          limits: totalLimits,
+          ingestionKeyName: null,
+        });
+
+        continue;
+      }
+
       const signal: TelemetryIngestionBudgetSignal | null =
         getTelemetryIngestionBudgetSignalFromSlug(member.signalSlug);
 
       if (!signal) {
         continue;
       }
-
-      const project: TelemetryIngestionBudgetStoredSettings | null =
-        await TelemetryIngestionBudgetSettings.getProjectOverrides(
-          new ObjectID(member.projectId),
-        );
 
       const isKey: boolean =
         member.scope === TelemetryIngestionBudgetScope.IngestionKey;
@@ -669,7 +772,7 @@ export default class TelemetryIngestionBudgetMetrics {
         continue;
       }
 
-      // A team's or a label's budget (#6386), held to the project's.
+      // A team's or a label's budget (#6386), held to the project's (and total).
       if (
         member.scope === TelemetryIngestionBudgetScope.Team ||
         member.scope === TelemetryIngestionBudgetScope.Label
@@ -691,6 +794,9 @@ export default class TelemetryIngestionBudgetMetrics {
             instance: data.instance.budgets,
             project: project,
             ingestionKey: null,
+            instanceTotal: data.instance.total ?? null,
+            projectTotal: project?.total ?? null,
+            projectSignalShares: project?.projectSignalShares ?? null,
           });
 
         scopes.push({
@@ -700,7 +806,13 @@ export default class TelemetryIngestionBudgetMetrics {
             dailyBudget: resolveTelemetryIngestionTeamLabelBudget({
               scope: member.scope,
               ownDailyBudgetInGB: owner.budgets[signal].dailyBudgetInGB,
-              projectDailyBudget: projectResolved.project.dailyBudget,
+              projectDailyBudget: getTighterTelemetryIngestionBudgetLimit(
+                projectResolved.project.dailyBudget,
+                projectResolved.projectTotal?.dailyBudget ?? {
+                  bytes: null,
+                  source: null,
+                },
+              ),
             }),
             rateLimit: { bytes: null, source: null },
           },
@@ -717,6 +829,9 @@ export default class TelemetryIngestionBudgetMetrics {
           instance: data.instance.budgets,
           project: project,
           ingestionKey: key ? key.budgets : null,
+          instanceTotal: data.instance.total ?? null,
+          projectTotal: project?.total ?? null,
+          projectSignalShares: project?.projectSignalShares ?? null,
         });
 
       const limits: TelemetryIngestionBudgetResolvedScope | null = isKey

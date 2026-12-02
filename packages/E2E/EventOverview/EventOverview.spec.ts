@@ -601,15 +601,9 @@ test.afterEach(async ({ page }: { page: Page }) => {
  * ---------------------------------------------------------------------------
  */
 
-type OverviewTabSlug =
-  | "overview-timeline"
-  | "telemetry-ai"
-  | "resources-runbooks";
+type OverviewTabSlug = "overview-timeline" | "telemetry-ai" | "runbooks";
 
-type OverviewTabName =
-  | "Overview & Timeline"
-  | "Telemetry & AI"
-  | "Resources & Runbooks";
+type OverviewTabName = "Overview & Timeline" | "Telemetry & AI" | "Runbooks";
 
 const HAS_TAB_QUERY: RegExp = /(?:^|&)tab=/;
 
@@ -13108,7 +13102,7 @@ test.describe("responsive", () => {
 
         let totalChecked: number = await checkVisibleCards();
         if (eventPage === INCIDENT_PAGE || eventPage === ALERT_PAGE) {
-          await selectOverviewTab(page, "Resources & Runbooks");
+          await selectOverviewTab(page, "Runbooks");
           await expect(card(page, "Runbooks")).toBeVisible();
           totalChecked += await checkVisibleCards();
         }

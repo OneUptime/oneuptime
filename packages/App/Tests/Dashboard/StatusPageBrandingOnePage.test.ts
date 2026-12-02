@@ -311,6 +311,15 @@ describe("the Branding page", () => {
     // Once: it is not folded away, nor drawn twice.
     expect(branding.split("<StatusPageThemeCard").length - 1).toBe(1);
     expect(advanced).not.toContain("<StatusPageThemeCard");
+
+    const visualTheme: number = main.indexOf(
+      "<StatusPageVisualThemeCard statusPageId={modelId}",
+    );
+
+    expect(visualTheme).toBeGreaterThan(theme);
+    expect(title).toBeGreaterThan(visualTheme);
+    expect(branding.split("<StatusPageVisualThemeCard").length - 1).toBe(1);
+    expect(advanced).not.toContain("<StatusPageVisualThemeCard");
   });
 
   /*
@@ -476,6 +485,11 @@ describe("one place for each branding setting", () => {
       "Components/StatusPage/StatusPageThemeCopy.ts",
       "Components/StatusPage/StatusPageThemePreview.tsx",
     ],
+    visualTheme: [
+      "Components/StatusPage/StatusPageVisualThemeCard.tsx",
+      "Components/StatusPage/StatusPageVisualThemeCopy.ts",
+      "Components/StatusPage/StatusPageVisualThemePreview.tsx",
+    ],
   };
 
   /*
@@ -487,6 +501,7 @@ describe("one place for each branding setting", () => {
   const SAID_IN_WORDS: Record<string, Array<string>> = {
     theme: [
       "Components/StatusPage/StatusPageCustomCodeCopy.ts",
+      "Components/StatusPage/StatusPageVisualThemeCopy.ts",
       "Pages/StatusPages/View/Branding.tsx",
     ],
   };
@@ -513,6 +528,7 @@ describe("one place for each branding setting", () => {
     copyrightText: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     defaultBarColor: ["Components/StatusPage/StatusPageLivePreview.tsx"],
     theme: ["Components/StatusPage/StatusPageLivePreview.tsx"],
+    visualTheme: ["Components/StatusPage/StatusPageLivePreview.tsx"],
   };
 
   const statusPageSources: Array<string> = [

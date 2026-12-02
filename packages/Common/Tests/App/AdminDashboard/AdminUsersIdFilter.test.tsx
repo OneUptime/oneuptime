@@ -231,6 +231,7 @@ describe("Admin > Users page", () => {
         "User ID",
         "Full Name",
         "Email",
+        "Phone",
         "Email Verified",
         "Last Active At",
       ]);

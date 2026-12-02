@@ -121,6 +121,11 @@ const ALLOWED: Record<string, Allowed> = {
     reason:
       "Asks whether the query names the caller's own user (OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser): what the query says, not what a row holds.",
   },
+  "packages/Common/Server/Services/UserService.ts::onUpdatePermitted": {
+    mentions: 1,
+    reason:
+      "Asks whether the query names the caller's own user (OwnerOnlyColumnPermission.isQueryPinnedToCurrentUser) to distinguish an admin setting another user's phone number from editing their own: what the query says, not what a row holds.",
+  },
   "packages/Common/Server/Services/DomainService.ts::onBeforeUpdate": {
     mentions: 1,
     reason:

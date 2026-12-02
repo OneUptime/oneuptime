@@ -27,6 +27,7 @@ import React from "react";
 import NotificationSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings";
 import ConnectedWorkspaces from "../../../../App/FeatureSet/Dashboard/src/Utils/Workspace/ConnectedWorkspaces";
 import UserNotificationSetting from "../../../Models/DatabaseModels/UserNotificationSetting";
+import UserOnCallShiftReminder from "../../../Models/DatabaseModels/UserOnCallShiftReminder";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
@@ -96,9 +97,11 @@ const INCIDENTS_CARD: Array<NotificationSettingEventType> = [
 ];
 
 let rows: Array<UserNotificationSetting>;
+let shiftReminders: Array<UserOnCallShiftReminder>;
 let getList: SpyInstance<typeof ModelAPI.getList>;
 let updateById: SpyInstance<typeof ModelAPI.updateById>;
 let create: SpyInstance<typeof ModelAPI.create>;
+let deleteItem: SpyInstance<typeof ModelAPI.deleteItem>;
 let readiness: StubbedNotificationChannelReadiness;
 let nextId: number;
 
@@ -156,6 +159,14 @@ beforeEach(() => {
     },
   );
 
+  const defaultShiftReminder: UserOnCallShiftReminder =
+    new UserOnCallShiftReminder();
+  defaultShiftReminder._id = "55555555-5555-4555-8555-000000001440";
+  defaultShiftReminder.projectId = PROJECT_ID;
+  defaultShiftReminder.userId = USER_ID;
+  defaultShiftReminder.minutesBeforeShift = 1440;
+  shiftReminders = [defaultShiftReminder];
+
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
   jest.spyOn(User, "getUserId").mockReturnValue(USER_ID);
   stubDashboardSecurityCaseValues();
@@ -172,8 +183,13 @@ beforeEach(() => {
         : "Request failed";
     });
   getList = jest.spyOn(ModelAPI, "getList").mockImplementation((async (data: {
+    modelType?: unknown;
     query: Query<UserNotificationSetting>;
   }): Promise<unknown> => {
+    if (data.modelType === UserOnCallShiftReminder) {
+      return { data: [...shiftReminders], count: shiftReminders.length };
+    }
+
     const eventTypes: Array<string> = (data.query.eventType as Includes)
       .values as Array<string>;
     const settings: Array<UserNotificationSetting> = rows.filter(
@@ -190,16 +206,43 @@ beforeEach(() => {
     typeof ModelAPI.updateById
   >;
   // The server answers a create with the new row's id.
-  create = jest
-    .spyOn(ModelAPI, "create")
-    .mockImplementation((async (): Promise<unknown> => {
-      nextId++;
-      return new HTTPResponse<JSONObject>(
-        200,
-        { _id: `44444444-4444-4444-8444-${String(nextId).padStart(12, "0")}` },
-        {},
-      );
-    }) as never) as unknown as SpyInstance<typeof ModelAPI.create>;
+  create = jest.spyOn(ModelAPI, "create").mockImplementation((async (data: {
+    modelType?: unknown;
+    model?: UserOnCallShiftReminder;
+  }): Promise<unknown> => {
+    nextId++;
+    const createdId: string = `44444444-4444-4444-8444-${String(nextId).padStart(12, "0")}`;
+
+    if (data?.modelType === UserOnCallShiftReminder && data.model) {
+      const createdReminder: UserOnCallShiftReminder =
+        new UserOnCallShiftReminder();
+      createdReminder._id = createdId;
+      createdReminder.projectId = PROJECT_ID;
+      createdReminder.userId = USER_ID;
+      if (data.model.minutesBeforeShift !== undefined) {
+        createdReminder.minutesBeforeShift = data.model.minutesBeforeShift;
+      }
+      shiftReminders = [...shiftReminders, createdReminder];
+    }
+
+    return new HTTPResponse<JSONObject>(200, { _id: createdId }, {});
+  }) as never) as unknown as SpyInstance<typeof ModelAPI.create>;
+  deleteItem = jest
+    .spyOn(ModelAPI, "deleteItem")
+    .mockImplementation((async (data: {
+      modelType?: unknown;
+      id?: ObjectID;
+    }): Promise<unknown> => {
+      if (data?.modelType === UserOnCallShiftReminder && data.id) {
+        shiftReminders = shiftReminders.filter(
+          (item: UserOnCallShiftReminder): boolean => {
+            return item.id?.toString() !== data.id!.toString();
+          },
+        );
+      }
+
+      return {};
+    }) as never) as unknown as SpyInstance<typeof ModelAPI.deleteItem>;
 });
 
 afterEach(async () => {
@@ -1214,5 +1257,81 @@ describe("writes to one event wait for each other", () => {
     expect(
       screen.queryByTestId("notification-tab-summary"),
     ).not.toBeInTheDocument();
+  });
+
+  test("On-Call tab shows inline shift reminder lead chips under 'Before my on-call shift starts' and toggles them", async () => {
+    await renderPage();
+
+    fireEvent.click(screen.getByRole("tab", { name: "On-Call" }));
+
+    const row: HTMLElement = await findEventRow(
+      "Before my on-call shift starts",
+    );
+    const oneDayChip: HTMLElement = await within(row).findByTestId(
+      "shift-reminder-chip-1440",
+    );
+    const oneHourChip: HTMLElement = within(row).getByTestId(
+      "shift-reminder-chip-60",
+    );
+
+    expect(oneDayChip).toHaveAttribute("aria-pressed", "true");
+    expect(oneHourChip).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(row).queryByTestId("shift-reminder-no-leads-hint"),
+    ).not.toBeInTheDocument();
+
+    // Turning on 1 hour creates a UserOnCallShiftReminder row.
+    fireEvent.click(oneHourChip);
+
+    await waitFor(() => {
+      expect(within(row).getByTestId("shift-reminder-chip-60")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
+
+    // Turning off both lead times shows the quiet hint while channels are on.
+    fireEvent.click(within(row).getByTestId("shift-reminder-chip-1440"));
+    await waitFor(() => {
+      expect(
+        within(row).getByTestId("shift-reminder-chip-1440"),
+      ).toHaveAttribute("aria-pressed", "false");
+    });
+
+    fireEvent.click(within(row).getByTestId("shift-reminder-chip-60"));
+    await waitFor(() => {
+      expect(deleteItem).toHaveBeenCalledTimes(2);
+      expect(
+        within(row).getByTestId("shift-reminder-no-leads-hint"),
+      ).toHaveTextContent(
+        "Pick at least one lead time above to receive reminders.",
+      );
+    });
+  });
+
+  test("On-Call tab lets a user add a custom shift reminder lead time inline", async () => {
+    await renderPage();
+
+    fireEvent.click(screen.getByRole("tab", { name: "On-Call" }));
+
+    const row: HTMLElement = await findEventRow(
+      "Before my on-call shift starts",
+    );
+    fireEvent.click(
+      await within(row).findByTestId("shift-reminder-chip-custom"),
+    );
+
+    const input: HTMLElement = await screen.findByTestId(
+      "shift-reminder-custom-minutes",
+    );
+    fireEvent.change(input, { target: { value: "90" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add reminder" }));
+
+    await waitFor(() => {
+      expect(within(row).getByTestId("shift-reminder-chip-90")).toHaveAttribute(
+        "aria-pressed",
+        "true",
+      );
+    });
   });
 });

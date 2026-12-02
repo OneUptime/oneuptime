@@ -1344,7 +1344,8 @@ describe("the Storage Array page against the form and the agent", () => {
      */
     for (const [title, offeredOn, onlyOn] of [
       ["Volume", [flashArray, ontap], ""],
-      ["Host", [flashArray], "FlashArray only."],
+      // HPE 3PAR / Primera / Alletra (#11857) and HPE Alletra 6000 / Nimble (#11867) offer Host too, so it is not FlashArray's only.
+      ["Host", [flashArray], ""],
       ["Pod", [flashArray], "FlashArray only."],
       ["Hardware Component", [flashArray, flashBlade, ontap], ""],
       // A PowerScale's quotas take it too, so it is not FlashBlade's only.

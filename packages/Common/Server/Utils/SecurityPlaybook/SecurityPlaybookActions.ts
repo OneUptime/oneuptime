@@ -312,6 +312,7 @@ export default class SecurityPlaybookActions {
       case SecurityPlaybookActionType.EndOktaSessions:
       case SecurityPlaybookActionType.ContainCrowdStrikeHost:
       case SecurityPlaybookActionType.IsolateDefenderDevice:
+      case SecurityPlaybookActionType.QuarantineNeuVectorWorkload:
       case SecurityPlaybookActionType.DisableEntraIdUser:
       case SecurityPlaybookActionType.SignOutEntraIdUser:
       case SecurityPlaybookActionType.SuspendGoogleWorkspaceUser:
@@ -319,6 +320,7 @@ export default class SecurityPlaybookActions {
       case SecurityPlaybookActionType.UnsuspendOktaUser:
       case SecurityPlaybookActionType.LiftCrowdStrikeContainment:
       case SecurityPlaybookActionType.ReleaseDefenderDevice:
+      case SecurityPlaybookActionType.UnquarantineNeuVectorWorkload:
       case SecurityPlaybookActionType.EnableEntraIdUser:
       case SecurityPlaybookActionType.UnsuspendGoogleWorkspaceUser:
         return await this.contain(context);

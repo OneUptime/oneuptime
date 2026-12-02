@@ -380,6 +380,7 @@ En inaktiverad playbook körs varken av sig själv eller manuellt.
 | Begränsning | End the user's Okta sessions | Loggar ut användaren som ärendet handlar om från Okta och återkallar användarens tokens |
 | Begränsning | Contain the host in CrowdStrike | Isolerar värden som ärendet handlar om från nätverket med CrowdStrike Falcon |
 | Begränsning | Isolate the device in Microsoft Defender | Isolerar värden som ärendet handlar om med Microsoft Defender for Endpoint |
+| Begränsning | Quarantine the container in NeuVector | Sätter containern eller Kubernetes-podden som ärendet handlar om i karantän i NeuVector och blockerar all nätverkstrafik |
 | Begränsning | Disable the user in Microsoft Entra ID | Inaktiverar i Microsoft Entra ID kontot för användaren som ärendet handlar om |
 | Begränsning | Sign the user out of Microsoft Entra ID | Loggar ut användaren som ärendet handlar om från Microsoft Entra ID överallt och återkallar användarens uppdateringstoken |
 | Begränsning | Suspend the user in Google Workspace | Stänger av användaren som ärendet handlar om i Google Workspace |
@@ -387,6 +388,7 @@ En inaktiverad playbook körs varken av sig själv eller manuellt.
 | Begränsning | Unsuspend the user in Okta | Återaktiverar användaren som ärendet handlar om i Okta |
 | Begränsning | Lift containment in CrowdStrike | Häver CrowdStrike Falcons nätverksisolering av värden som ärendet handlar om |
 | Begränsning | Release the device in Microsoft Defender | Frigör värden som ärendet handlar om från isoleringen i Microsoft Defender for Endpoint |
+| Begränsning | Release the container in NeuVector | Släpper containern eller Kubernetes-podden som ärendet handlar om ur karantän i NeuVector |
 | Begränsning | Enable the user in Microsoft Entra ID | Aktiverar kontot för användaren som ärendet handlar om i Microsoft Entra ID igen |
 | Begränsning | Unsuspend the user in Google Workspace | Häver i Google Workspace avstängningen av användaren som ärendet handlar om |
 | Begränsning | Blockera offentlig åtkomst till datalager | Blockerar offentlig åtkomst till varje bucket eller lagringskonto som ärendet handlar om, via dess molnanslutning |
@@ -401,7 +403,7 @@ En inaktiverad playbook körs varken av sig själv eller manuellt.
 
 En playbook har högst 25 steg. De körs i ordning, vart och ett när det föregående är klart. Varje steg har också de här inställningarna:
 
-- **Kräver godkännande**: stoppar körningen före steget tills någon godkänner det i ärendet. För de nio stegen som stänger ute någon är den alltid påslagen, om inte en Säkerhetsadministratör slår av den. **Run a runbook**, **Post a status page announcement** och de två datalagerstegen börjar med godkännande påslaget, eftersom de kör kommandon på era system, vänder sig till era kunder eller ändrar ett molns inställningar; den som lägger till steget kan slå av det.
+- **Kräver godkännande**: stoppar körningen före steget tills någon godkänner det i ärendet. För de tio stegen som stänger ute någon är den alltid påslagen, om inte en Säkerhetsadministratör slår av den. **Run a runbook**, **Post a status page announcement** och de två datalagerstegen börjar med godkännande påslaget, eftersom de kör kommandon på era system, vänder sig till era kunder eller ändrar ett molns inställningar; den som lägger till steget kan slå av det.
 - **Kör det här steget**: **Alltid**, eller bara efter resultat av steg före det, till exempel att **Kontrollera entiteter mot hotinformation** hittar en känd skadlig entitet; se [Förgrena efter ett stegs resultat](#förgrena-efter-ett-stegs-resultat).
 - **Fortsätt om det misslyckas**: kör nästa steg även om det här misslyckas. Är den avstängd stoppar ett misslyckat steg körningen. Den finns under **Fler fält**, tillsammans med **Kör det här steget**.
 
@@ -445,6 +447,7 @@ Begränsningsstegen agerar via en anslutning som behöver mer än läsbehörighe
 | Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | En API-token som får hantera användare |
 | Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skrivbehörighet i scopet Hosts |
 | Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med behörigheten Machine.Isolate |
+| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En controller-URL och en API-nyckel eller ett användarkonto med behörighet att visa och sätta arbetslaster i karantän |
 | Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programbehörigheterna User.Read.All, User.EnableDisableAccount.All och User.RevokeSessions.All |
 | Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domänomfattande delegering med omfången admin.directory.user och admin.directory.user.security, för en administratör som hanterar användaren |
 | Blockera offentlig åtkomst till datalager, Återkalla delning av datalager | Datalagrets molnanslutning | **Datasäkerhetsrespons** påslaget, och dess installationskommando kört igen |
@@ -462,11 +465,11 @@ De två datalagerstegen agerar på de datalager som ärendet handlar om, högst 
 
 #### Skyddade entiteter
 
-**Skyddade entiteter**, under **Playbooks** i menyn, listar de användare, värdar, IP-adresser, domäner och filer som ingen playbook begränsar och blocklistan aldrig blockerar, till exempel konton för nödåtkomst, domänkontrollanter, VPN-gatewayer, kontorsadresser, dina domäner och dina byggen. Ett värde matchar oavsett skiftläge, och `*` står för en valfri följd av tecken: `svc-*` skyddar alla tjänstkonton. En adresspost är en adress eller ett intervall, till exempel `203.0.113.0/24`, som skyddar varje adress i det. En domänpost, till exempel `status.acme.com`, blockeras aldrig, och det gör inte heller en domän ovanför den, vars blockering skulle blockera den också; skriv `*.` före en domän, till exempel `*.acme.com`, för att också skydda varje namn under den. En filhashpost, MD5, SHA-1 eller SHA-256, skyddar den filen: Lista hasharna för programvaran du levererar. Ett steg rapporterar en skyddad användare eller värd som skyddad och lämnar den i fred. Listan sköts av användare med rollen Säkerhetsadministratör.
+**Skyddade entiteter**, under **Playbooks** i menyn, listar de användare, värdar, containrar, IP-adresser, domäner och filer som ingen playbook begränsar och blocklistan aldrig blockerar, till exempel konton för nödåtkomst, domänkontrollanter, VPN-gatewayer, kontorsadresser, dina domäner och dina byggen. Ett värde matchar oavsett skiftläge, och `*` står för en valfri följd av tecken: `svc-*` skyddar alla tjänstkonton. En adresspost är en adress eller ett intervall, till exempel `203.0.113.0/24`, som skyddar varje adress i det. En domänpost, till exempel `status.acme.com`, blockeras aldrig, och det gör inte heller en domän ovanför den, vars blockering skulle blockera den också; skriv `*.` före en domän, till exempel `*.acme.com`, för att också skydda varje namn under den. En filhashpost, MD5, SHA-1 eller SHA-256, skyddar den filen: Lista hasharna för programvaran du levererar. Ett steg rapporterar en skyddad användare eller värd som skyddad och lämnar den i fred. Listan sköts av användare med rollen Säkerhetsadministratör.
 
 #### Godkännande
 
-De nio stegen som stänger ute någon väntar på godkännande. Bara en Säkerhetsadministratör kan slå av **Kräver godkännande** för ett av dem, och OneUptime registrerar vem som gjorde det. Godkännandet listar användarna eller värdarna som steget skulle agera på under **Agera på**, alla förbockade: avmarkera dem som steget ska lämna i fred. Skyddade finns inte med bland alternativen. Den som startade en körning kan inte godkänna dess steg: det gör någon annan, men den som startade körningen kan fortfarande avvisa steget.
+De tio stegen som stänger ute någon väntar på godkännande. Bara en Säkerhetsadministratör kan slå av **Kräver godkännande** för ett av dem, och OneUptime registrerar vem som gjorde det. Godkännandet listar användarna eller värdarna som steget skulle agera på under **Agera på**, alla förbockade: avmarkera dem som steget ska lämna i fred. Skyddade finns inte med bland alternativen. Den som startade en körning kan inte godkänna dess steg: det gör någon annan, men den som startade körningen kan fortfarande avvisa steget.
 
 #### Godkänn från Slack och Microsoft Teams
 
@@ -481,7 +484,7 @@ Mattermost får godkännandet som text, utan knappar.
 
 #### Ångra
 
-Ångringsstegen agerar på de användare eller värdar som ärendet handlar om, precis som stegen de ångrar. När körningen har stannat har en begränsad användare eller värd också en egen knapp på sitt steg: **Häv avstängning**, **Häv begränsning**, **Frigör**, **Aktivera** eller **Häv**. En utloggning kan inte ångras. Varje ångring sparas på ärendets tidslinje och i projektets granskningslogg. I appen OneUptime On-Call listar ärendet vad dess playbooks har begränsat, och vart och ett kan ångras därifrån.
+Ångringsstegen agerar på de användare eller värdar som ärendet handlar om, precis som stegen de ångrar. När körningen har stannat har en begränsad användare, värd eller container också en egen knapp på sitt steg: **Häv avstängning**, **Häv begränsning**, **Frigör**, **Aktivera** eller **Häv**. En utloggning kan inte ångras. Varje ångring sparas på ärendets tidslinje och i projektets granskningslogg. I appen OneUptime On-Call listar ärendet vad dess playbooks har begränsat, och vart och ett kan ångras därifrån.
 
 ### Blocklista
 

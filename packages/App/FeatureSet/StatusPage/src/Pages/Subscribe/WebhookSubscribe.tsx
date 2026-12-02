@@ -292,6 +292,7 @@ const SubscribePage: FunctionComponent<ComponentProps> = (
                 >
                   <Tabs
                     label={t("subscribe.webhook.title")}
+                    wrap={true}
                     tabs={[
                       {
                         name: t("subscribe.newSubscription"),

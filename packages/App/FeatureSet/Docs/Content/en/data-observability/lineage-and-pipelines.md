@@ -10,7 +10,7 @@ Lineage says which tables each table is built from, and which pipelines write it
 | **dbt** | What each model is built from, each build as a run, and each test's result |
 | **Fivetran and Airbyte** | Each sync as a run of its connector, and the raw tables it loads |
 | **Jobs in your traces** | A Kubernetes CronJob or a scheduled function, its runs, and the tables its database calls read and wrote |
-| **Views** | A view is built from the tables it is defined on (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, ClickHouse materialized views, Databricks, MongoDB) |
+| **Views** | A view is built from the tables it is defined on (PostgreSQL, Redshift, MySQL 8, SQL Server, Oracle, Snowflake, BigQuery, Athena, ClickHouse views and materialized views, Databricks, MongoDB) |
 | **Query history** | A query that read one table and wrote another (Snowflake's access history, BigQuery's jobs, Redshift's query log, ClickHouse's query log, Databricks' lineage table) |
 
 A table's **Lineage** tab shows the tables it is built from, the pipelines that write it with their latest run, and the tables built from it. Each edge says where it was seen.
@@ -32,13 +32,13 @@ Every lineage view - a table's **Lineage** tab, a pipeline's, an alert's, the **
 - **Services** writing and reading tables, from the database spans in your traces: a span that names its table (`db.collection.name`, or the older `db.sql.table`) and its statement (`db.operation.name`), such as an `INSERT` or a `SELECT`.
 - **Tables** built from other tables, from every source above.
 - **Pipelines** that load a table from data OneUptime does not watch, such as a Fivetran sync. A pipeline that moves data between two watched tables is named on the arrow between them.
-- **Dashboards** and reverse ETL syncs in your BI tools, reading the tables they are built on, even when nothing else touches those tables. A Power BI report built on no table OneUptime watches is drawn with the datasets it charts and the data sources they load from; when none of a BI tool's dashboards is on a watched table, the map says why ([Power BI lineage](#power-bi-lineage)).
+- **Dashboards** and reverse ETL syncs in your BI tools, reading the tables they are built on, even when nothing else touches those tables. Dashboards and syncs built on no table OneUptime watches are drawn with the datasets, explores, models and data sources their BI tool reports; when none of a BI tool's dashboards is on a watched table, the map says why ([Power BI lineage](#power-bi-lineage)).
 
 Every arrow is something OneUptime recorded, never a guess. Cards sit left to right as data flows, and say how they are as on a table's diagram: red for a late table, an open alert or a failed run. An arrow is teal where a service's traces saw it.
 
 Search for a table, service, pipeline or dashboard to keep what matches and everything upstream and downstream of it. Select a card to highlight its whole lineage, see what it comes from and what it goes to, and open its page; **Show Only Its Lineage** leaves only that on the map. The switches beside the search leave services, pipelines or dashboards off. **List** shows every arrow as a line, and is what a phone opens on.
 
-One map draws up to 400 cards, the most recently seen flows first; when your project has more, the map says so. The same map is served by `POST /api/data-observability/lineage/map`, for anyone who may read data assets and their API keys. A map with more says how many tables it left out, each counted once, and can start somewhere else: pick a database to map the flows of its tables, the dashboards built on them and the cards they join, or type a name and choose **Search Whole Project** to map the flows of every table, pipeline, service, dashboard, dataset and data source whose name holds it, however old they are. **Show Whole Map** goes back. To start the API's map somewhere, send `{ "dataStoreId": "<database ID>" }` or `{ "search": "orders" }`.
+One map draws up to 400 cards, the most recently seen flows first; when your project has more, the map says so. The same map is served by `POST /api/data-observability/lineage/map`, for anyone who may read data assets and their API keys. A map with more says how many tables it left out, each counted once, and can start somewhere else: pick a database to map the flows of its tables, pick a BI tool to map its dashboards and sources, or type a name and choose **Search Whole Project** to map the flows of every table, pipeline, service, dashboard, dataset and data source whose name holds it, however old they are. **Show Whole Map** goes back. To start the API's map somewhere, send `{ "dataStoreId": "<database ID>" }`, `{ "dataBiConnectionId": "<BI tool ID>" }`, or `{ "search": "orders" }`.
 
 ## OpenLineage
 

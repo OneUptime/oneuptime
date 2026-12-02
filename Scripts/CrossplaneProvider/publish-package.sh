@@ -7,6 +7,19 @@
 #     --repository ghcr.io/oneuptime/provider-oneuptime \
 #     --repository docker.io/oneuptime/provider-oneuptime [--sign] [--input <dir>]
 #
+# With --from, it pushes none of this run's packages: it copies the package a
+# registry has published already, by digest, to each --repository that lacks
+# it. The release's Upbound Marketplace job uses it (#6618), so the
+# marketplace gets the bytes GHCR and Docker Hub hold, never another build of
+# the version:
+#
+#   bash Scripts/CrossplaneProvider/publish-package.sh --version 14.0.105 \
+#     --from ghcr.io/oneuptime/provider-oneuptime \
+#     --repository xpkg.upbound.io/oneuptime/provider-oneuptime [--sign]
+#
+# A --from registry is only read: nothing is pushed or signed there. When no
+# --from registry has the version, nothing is pushed anywhere.
+#
 # The tag is v<version>: Crossplane resolves a package's versions, and the
 # dependencies of a Configuration on it, as semantic versions with a v. The
 # registries must be logged in to already (docker login); the crossplane CLI
@@ -47,12 +60,15 @@ source "${ROOT}/Scripts/GHA/retry.sh"
 VERSION=""
 INPUT="${ROOT}/Crossplane/packages"
 REPOSITORIES=()
+# The registries given with --from: read for the package to copy, never written.
+SOURCES=()
 SIGN=false
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --version) VERSION="$2"; shift 2 ;;
     --repository) REPOSITORIES+=("$2"); shift 2 ;;
+    --from) SOURCES+=("$2"); shift 2 ;;
     --input) INPUT="$2"; shift 2 ;;
     --sign) SIGN=true; shift ;;
     *) echo "Unknown option: $1" >&2; exit 2 ;;
@@ -68,7 +84,20 @@ if [[ ${#REPOSITORIES[@]} -eq 0 ]]; then
   echo "Give at least one --repository." >&2
   exit 2
 fi
-tools=(crossplane docker python3)
+for source in "${SOURCES[@]}"; do
+  for repository in "${REPOSITORIES[@]}"; do
+    if [[ "$source" == "$repository" ]]; then
+      echo "${source} is given with both --from and --repository: a --from registry is only read." >&2
+      exit 2
+    fi
+  done
+done
+# With --from, only a published package is copied: nothing is pushed with
+# the crossplane CLI, and this run's packages are not read.
+tools=(docker python3)
+if [[ ${#SOURCES[@]} -eq 0 ]]; then
+  tools+=(crossplane)
+fi
 if [[ "$SIGN" == true ]]; then
   tools+=(cosign)
 fi
@@ -76,13 +105,16 @@ for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || { echo "$tool is not on PATH." >&2; exit 1; }
 done
 
-shopt -s nullglob
-files=("${INPUT}"/provider-oneuptime-*.xpkg)
-if [[ ${#files[@]} -eq 0 ]]; then
-  echo "No packages in ${INPUT}: run build-package.sh first." >&2
-  exit 1
+package_files=""
+if [[ ${#SOURCES[@]} -eq 0 ]]; then
+  shopt -s nullglob
+  files=("${INPUT}"/provider-oneuptime-*.xpkg)
+  if [[ ${#files[@]} -eq 0 ]]; then
+    echo "No packages in ${INPUT}: run build-package.sh first." >&2
+    exit 1
+  fi
+  package_files="$(IFS=','; echo "${files[*]}")"
 fi
-package_files="$(IFS=','; echo "${files[*]}")"
 
 WORK_DIR="$(mktemp -d)"
 trap 'rm -rf "$WORK_DIR"' EXIT
@@ -116,9 +148,24 @@ lookup() {
   exit 1
 }
 
-# What each registry has of the version, before anything is pushed.
+# What each registry has of the version, before anything is pushed. A --from
+# registry is asked first, and the first that has the version holds the
+# package copied: the registries given with --repository are held to it.
 declare -A published=()
 source_ref=""
+for source in "${SOURCES[@]}"; do
+  ref="${source}:v${VERSION}"
+  if lookup "$ref" "${WORK_DIR}/published"; then
+    source_ref="${source}@$(cat "${WORK_DIR}/published")"
+    echo "${ref} is ${source_ref##*@}: that package is copied to each registry that lacks it."
+    break
+  fi
+  echo "${ref} is not published."
+done
+if [[ ${#SOURCES[@]} -gt 0 && -z "$source_ref" ]]; then
+  echo "No --from registry has v${VERSION}, so nothing was pushed: with --from, only a published package is copied." >&2
+  exit 1
+fi
 for repository in "${REPOSITORIES[@]}"; do
   ref="${repository}:v${VERSION}"
   if lookup "$ref" "${WORK_DIR}/published"; then

@@ -43,7 +43,7 @@ Open **Gebruikersinstellingen**, rechts in de balk onder de bovenste balk. Het z
 
 | Sectie | Pagina's |
 | --- | --- |
-| **Aan de slag** | **Instellingschecklist**: wat er nog in te stellen is, in de volgorde die telt |
+| **Aan de slag** | **Begeleide onboarding**: een stapsgewijze rondleiding over hoe OneUptime je bereikt; **Instellingschecklist**: wat er nog in te stellen is, in de volgorde die telt |
 | **Waarschuwingen & meldingen** | **Meldingsmethoden**, **Hoe ik bereikbaar ben**, **Meldingsinstellingen** en **E-mailvoorkeuren**, waar je bepaalt hoeveel e-mails je nieuws oplevert |
 | **Oproepen en gesprekken** | **Bereikbaarheidslogboeken**: elke keer dat je in dit project werd opgeroepen, en wat er werd verzonden; **Inkomende telefoonnummers**: het nummer waarop een beleid voor inkomende gesprekken je belt |
 | **Profiel en agenda** | **Agendafeed**: je diensten in je agenda-app, en herinneringen voordat ze beginnen; **Aangepaste velden**: gegevens die je project aan zijn leden vraagt |

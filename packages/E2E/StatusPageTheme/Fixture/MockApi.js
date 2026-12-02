@@ -18,6 +18,7 @@ const params = new URLSearchParams(window.location.search);
 
 const fixture = buildFixture({
   theme: params.get("theme") || "Light",
+  visualTheme: params.get("visualTheme") || null,
   isPrivate: params.get("private") === "1",
   hasSso: params.get("sso") === "1",
   hasDarkLogo: params.get("darkLogo") === "1",

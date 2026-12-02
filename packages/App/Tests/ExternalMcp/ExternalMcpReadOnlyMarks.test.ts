@@ -303,8 +303,39 @@ describe("kAgent 0.3, which marks none of its tools (#11081)", () => {
       getExternalMcpToolReadOnlyStatus({
         tool: storedTool(server, "k8s_delete_resource"),
       }),
-    ).toBe(ExternalMcpToolReadOnlyStatus.CannotBeMarked);
+    ).toBe(ExternalMcpToolReadOnlyStatus.NotMarked);
+    expect(storedTool(server, "k8s_delete_resource").markCaution).toEqual({
+      kind: "NameSaysItChanges",
+      word: "delete",
+    });
     expect(kagent.calls).toEqual([]);
+  });
+
+  test("once a Project Admin marks a cautioned tool (like helm_repo_update), the investigation lists and calls it too (#11841)", async () => {
+    const kagent: LocalMcpServerProcess = await startKAgent({
+      version: "0.3.2",
+    });
+    const server: ExternalMcpServer = await connect(kagent);
+    harness.setMarks([await markReadOnly(server, "helm_repo_update")]);
+
+    const outcomes: Array<ObservabilityAssistantToolOutcome> =
+      await investigate([
+        LIST,
+        reply("read-caution-1", CALL_MCP_TOOL_TOOL_NAME, {
+          server: SERVER_NAME,
+          tool: "helm_repo_update",
+          arguments: {},
+        }),
+      ]);
+
+    expect(outcomes[0]!.textForLlm).toContain("helm_repo_update [reads only]");
+    expect(outcomes[1]!.success).toBe(true);
+    expect(kagent.calls).toEqual([
+      {
+        name: "helm_repo_update",
+        arguments: {},
+      },
+    ]);
   });
 
   test("before it is marked, an investigation can use none of kAgent's tools, and sends it nothing", async () => {

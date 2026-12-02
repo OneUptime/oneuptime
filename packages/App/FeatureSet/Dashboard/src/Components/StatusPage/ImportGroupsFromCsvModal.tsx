@@ -26,6 +26,7 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import { PromiseVoidFunction, VoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
+import StatusPageGroupStatusAggregation from "Common/Types/StatusPage/StatusPageGroupStatusAggregation";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
@@ -192,6 +193,17 @@ const ImportGroupsFromCsvModal: FunctionComponent<ComponentProps> = (
         if (row.columnAxisValues !== "") {
           group.columnAxisValues = row.columnAxisValues;
         }
+      }
+
+      if (row.statusAggregation !== undefined) {
+        group.statusAggregation = row.statusAggregation;
+      }
+
+      if (
+        row.statusAggregation === StatusPageGroupStatusAggregation.Threshold &&
+        row.offlineThresholdPercent !== undefined
+      ) {
+        group.offlineThresholdPercent = row.offlineThresholdPercent;
       }
 
       const response: HTTPResponse<

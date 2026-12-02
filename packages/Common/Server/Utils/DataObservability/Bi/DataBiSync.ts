@@ -438,7 +438,7 @@ export default class DataBiSync {
         owner: string | undefined;
         changedAt: Date | undefined;
         tableCount: number;
-        // What it is built on: written only where its tool says (Power BI).
+        // What it is built on: written where its tool reports datasets or data sources.
         upstream?: JSONObject | undefined;
       } = {
         name: dashboard.name,

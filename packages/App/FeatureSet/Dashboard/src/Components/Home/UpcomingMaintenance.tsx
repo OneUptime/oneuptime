@@ -248,7 +248,7 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
                   RouteMap[PageMap.SCHEDULED_MAINTENANCE_VIEW] as Route,
                   { modelId: id },
                 )}
-                className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
+                className="group flex items-center gap-3 px-5 py-3 transition-colors duration-150 ease-out hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 md:px-6"
               >
                 <span
                   data-testid="home-upcoming-row"
@@ -331,7 +331,7 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
                 </span>
                 <Icon
                   icon={IconProp.ChevronRight}
-                  className="h-4 w-4 flex-none text-gray-400"
+                  className="h-4 w-4 flex-none text-gray-400 transition-transform duration-150 ease-out motion-reduce:transition-none group-hover:translate-x-0.5 [&:dir(rtl)]:group-hover:-translate-x-0.5"
                 />
               </AppLink>
             </li>
@@ -342,7 +342,10 @@ const UpcomingMaintenance: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <div data-testid="home-upcoming-maintenance">
+    <div
+      data-testid="home-upcoming-maintenance"
+      className="ou-animate-panel-in"
+    >
       {/*
        * The last card of Home's side column: it runs down to the end of the
        * row, level with Needs attention, with any room under its rows.

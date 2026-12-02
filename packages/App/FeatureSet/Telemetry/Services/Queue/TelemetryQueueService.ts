@@ -1,5 +1,8 @@
 import { TelemetryRequest } from "Common/Server/Middleware/TelemetryIngest";
-import Queue, { QueueName } from "Common/Server/Infrastructure/Queue";
+import Queue, {
+  QueueBulkJobInput,
+  QueueName,
+} from "Common/Server/Infrastructure/Queue";
 import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import { JSONObject } from "Common/Types/JSON";
 import OneUptimeDate from "Common/Types/Date";
@@ -1671,6 +1674,151 @@ export default class TelemetryQueueService {
       logger.debug(`Added network device walk ingestion job: ${jobId}`);
     } catch (error) {
       logger.error(`Error adding network device walk ingestion job:`);
+      logger.error(error);
+      throw error;
+    }
+  }
+
+  /*
+   * Queues a bounded batch of device polls from one authenticated probe
+   * (POST /probe/network-device/response/ingest-batch, #11922).
+   *
+   * Preserves per-device coalescing (NetworkDevicePollLatestStore + BullMQ
+   * deduplication with keepLastIfActive) while reducing N sequential Redis
+   * writes and N BullMQ enqueues to one Redis pipeline plus one BullMQ bulk
+   * pipeline. If the same (probeId, networkDeviceId) appears multiple times
+   * in one batch, the last report wins (matching sequential store order) and
+   * only one deduplicated job is enqueued for that device.
+   */
+  public static async addNetworkDeviceWalkJobBatch(data: {
+    probeId: ObjectID;
+    walkRequestBodies: Array<JSONObject>;
+    receivedAt?: Date | undefined;
+  }): Promise<void> {
+    if (data.walkRequestBodies.length === 0) {
+      return;
+    }
+
+    try {
+      const receivedAt: Date =
+        data.receivedAt || OneUptimeDate.getCurrentDate();
+      const queuedAt: Date = OneUptimeDate.getCurrentDate();
+      const baseNano: number = OneUptimeDate.getCurrentDateAsUnixNano();
+      const authenticatedProbeId: string = data.probeId.toString();
+
+      interface CoalescedPollEntry {
+        probeId: string;
+        networkDeviceId: string;
+        pollId: string;
+        payload: ProbeIngestJobData;
+      }
+
+      const coalescedByKey: Map<string, CoalescedPollEntry> = new Map<
+        string,
+        CoalescedPollEntry
+      >();
+      const nonCoalescedPayloads: Array<ProbeIngestJobData> = [];
+
+      for (const walkRequestBody of data.walkRequestBodies) {
+        const boundWalkRequestBody: JSONObject = {
+          ...walkRequestBody,
+          probeId: authenticatedProbeId,
+        };
+        const probeData: ProbeIngestJobData = {
+          jobType: "network-device-walk",
+          networkDeviceWalk: boundWalkRequestBody,
+          ingestionTimestamp: receivedAt,
+        };
+
+        const networkDeviceId: unknown =
+          boundWalkRequestBody["networkDeviceId"];
+
+        const canCoalesce: boolean =
+          typeof networkDeviceId === "string" &&
+          ObjectID.isValidUUID(authenticatedProbeId) &&
+          ObjectID.isValidUUID(networkDeviceId);
+
+        if (canCoalesce) {
+          const deviceIdStr: string = networkDeviceId as string;
+          const dedupKey: string = `${authenticatedProbeId}:${deviceIdStr}`;
+
+          coalescedByKey.set(dedupKey, {
+            probeId: authenticatedProbeId,
+            networkDeviceId: deviceIdStr,
+            pollId: ObjectID.generate().toString(),
+            payload: probeData,
+          });
+        } else {
+          nonCoalescedPayloads.push(probeData);
+        }
+      }
+
+      const coalescedEntries: Array<CoalescedPollEntry> = Array.from(
+        coalescedByKey.values(),
+      );
+
+      if (coalescedEntries.length > 0) {
+        // Stored BEFORE any job is added: every job that runs finds its newest poll.
+        await NetworkDevicePollLatestStore.storeMany(coalescedEntries);
+      }
+
+      const bulkJobs: Array<QueueBulkJobInput> = [];
+
+      for (const entry of coalescedEntries) {
+        const jobData: TelemetryIngestJobData = {
+          type: TelemetryType.ProbeIngest,
+          ingestionTimestamp: queuedAt,
+          probeIngest: {
+            jobType: "network-device-poll",
+            ingestionTimestamp: entry.payload.ingestionTimestamp,
+            networkDevicePoll: {
+              probeId: entry.probeId,
+              networkDeviceId: entry.networkDeviceId,
+              pollId: entry.pollId,
+            },
+          },
+        };
+
+        bulkJobs.push({
+          jobId: `probe-network-device-walk-${baseNano}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: jobData as unknown as JSONObject,
+          options: {
+            deduplication: {
+              id: TelemetryQueueService.getNetworkDevicePollDeduplicationId({
+                probeId: entry.probeId,
+                networkDeviceId: entry.networkDeviceId,
+              }),
+              keepLastIfActive: true,
+            },
+          },
+        });
+      }
+
+      for (const probeData of nonCoalescedPayloads) {
+        const jobData: TelemetryIngestJobData = {
+          type: TelemetryType.ProbeIngest,
+          ingestionTimestamp: queuedAt,
+          probeIngest: probeData,
+        };
+
+        bulkJobs.push({
+          jobId: `probe-network-device-walk-${baseNano}-${ObjectID.generate().toString()}`,
+          jobName: "ProcessTelemetry",
+          data: jobData as unknown as JSONObject,
+        });
+      }
+
+      await Queue.addJobs(
+        getQueueNameForTelemetryType(TelemetryType.ProbeIngest),
+        bulkJobs,
+      );
+
+      logger.debug(
+        `Added ${bulkJobs.length} network device walk ingestion job(s) from batch of ${data.walkRequestBodies.length} poll(s)`,
+      );
+    } catch (error) {
+      logger.error(`Error adding network device walk batch ingestion jobs:`);
       logger.error(error);
       throw error;
     }

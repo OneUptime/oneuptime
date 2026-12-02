@@ -6,6 +6,10 @@ Também funciona com o Dell PowerStore (`dell.powerstore`), a partir das séries
 
 Também funciona com o Dell PowerScale (`dell.powerscale`), a partir das séries `powerscale_*` da Dell.
 
+Também funciona com o HPE 3PAR / Primera / Alletra (`hpe.3par`), a partir das séries `hpewsapi_*` do OneUptime lidas pela Web Services API da HPE.
+
+Também funciona com o HPE Alletra 6000 / Nimble (`hpe.nimble`), a partir das séries `hpenimble_*` do OneUptime lidas pela API REST do Nimble OS.
+
 :::cards
 - [Criar o monitor](#criar-um-monitor-de-array-de-armazenamento): Seis passos no painel.
 - [Modelos](#modelos-de-alerta-prontos): Alertas prontos, um incidente por volume, host, appliance ou componente.
@@ -17,7 +21,7 @@ Também funciona com o Dell PowerScale (`dell.powerscale`), a partir das séries
 
 O OneUptime Storage Array Agent roda em uma máquina que alcança a interface de gerenciamento do array. Ele lê as métricas do array com um token de API somente leitura (as de um PowerScale via SNMP, com uma community somente leitura ou um usuário SNMPv3), rotula-as com o nome do array, `storage.array.name`, e a sua plataforma, `storage.system`, e as envia ao OneUptime via OTLP. Os primeiros dados registram o array.
 
-Um Dell PowerMax (`dell.powermax`) não precisa de agente: uma sonda do OneUptime faz login no Unisphere for PowerMax com uma conta somente leitura a cada 5 minutos e envia do mesmo jeito cada array que ele gerencia, com o nome do seu Symmetrix ID até que você o renomeie ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+Um Dell PowerMax (`dell.powermax`) não precisa de agente: uma sonda do OneUptime faz login no Unisphere for PowerMax com uma conta somente leitura a cada 5 minutos e envia do mesmo jeito cada array que ele gerencia, com o nome do seu Symmetrix ID até que você o renomeie ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). HPE 3PAR / Primera / Alletra (`hpe.3par`) via WSAPI com um usuário `browse` ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)) e HPE Alletra 6000 / Nimble (`hpe.nimble`) via API REST do Nimble OS com um usuário `guest` ([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) funcionam da mesma forma.
 
 Um monitor de array de armazenamento fica vinculado a um array. A cada minuto ele executa a sua consulta sobre as métricas desse array e compara o resultado com os seus critérios.
 
@@ -39,7 +43,7 @@ flowchart TB
 
 - **Instale o Storage Array Agent** onde ele alcance o array via HTTPS, com o token de API de um usuário que tenha o papel **readonly** do array. O [guia do Storage Array Agent](/docs/telemetry/storage-arrays) cobre o usuário, o token e a instalação, por meio de `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, e o endereço e o token do array (`PURE_FA_ENDPOINT` e `PURE_FA_API_TOKEN`, ou `PURE_FB_ENDPOINT` e `PURE_FB_API_TOKEN`), ou, no ONTAP, o endereço do cluster e um usuário REST somente leitura (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` e `NETAPP_ONTAP_PASSWORD`).
 - **Verifique se o array está registrado.** Ele aparece em **Produtos → Infraestrutura → Arrays de armazenamento → Todos os arrays de armazenamento**, com o nome do `STORAGE_ARRAY_NAME` do agente, cerca de um minuto depois da primeira leitura.
-- **Para um Dell PowerMax**, conecte em vez disso o Unisphere for PowerMax que o gerencia em **Produtos → Infraestrutura → Arrays de armazenamento → Conexões**, como [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) explica.
+- **Para um Dell PowerMax, HPE 3PAR / Primera / Alletra ou HPE Alletra 6000 / Nimble**, conecte em vez disso o servidor ou o array em **Produtos → Infraestrutura → Arrays de armazenamento → Conexões**, como [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax), [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) e [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble) explicam.
 
 ## Criar um monitor de array de armazenamento
 
@@ -81,10 +85,10 @@ Clique em **Criar monitor**. O OneUptime abre a página do monitor e o avalia a 
 | Campo | Aba | O que faz |
 | --- | --- | --- |
 | **Array de armazenamento** | Todas | Obrigatório. Restringe cada consulta a `resource.storage.array.name`, então dois arrays que têm um volume chamado `vol-01` nunca se misturam. |
-| **Volume** | Custom Metric, Avançado | Um volume: em um FlashArray pelo rótulo `name`, como `vol-db-01` (um volume em um pod ou em um grupo de volumes se chama `pod::volume` ou `group/volume`); no ONTAP pelo rótulo `volume`, que dois SVMs podem compartilhar; em um PowerMax pelo rótulo `volume`, o seu ID de dispositivo, como `00847`. |
-| **Host** | Custom Metric, Avançado | Só FlashArray. Um host como o array o conhece, pelo rótulo `host`, como `esxi-01`. |
+| **Volume** | Custom Metric, Avançado | Um volume: em um FlashArray pelo rótulo `name`, como `vol-db-01` (um volume em um pod ou em um grupo de volumes se chama `pod::volume` ou `group/volume`); no ONTAP pelo rótulo `volume`, que dois SVMs podem compartilhar; em um PowerMax pelo rótulo `volume`, o seu ID de dispositivo, como `00847`; no HPE 3PAR / Primera / Alletra e no HPE Alletra 6000 / Nimble pelo rótulo `volume`. |
+| **Host** | Custom Metric, Avançado | FlashArray, HPE 3PAR / Primera / Alletra e HPE Alletra 6000 / Nimble. Um host ou grupo de iniciadores como o array o conhece, pelo rótulo `host`, como `esxi-01`. |
 | **Pod** | Custom Metric, Avançado | Só FlashArray. Um pod do ActiveCluster ou do ActiveDR, pelo rótulo `name`, ou `local_pod` nas séries de links de réplica. |
-| **Componente de hardware** | Custom Metric, Avançado | Um componente de hardware, como `CH0.BAY1` ou `CT0`: o rótulo `component_name` em um FlashArray, `name` em um FlashBlade, no ONTAP o rótulo pelo qual a série o identifica (`node`, `disk`, `shelf` ou `port`), e `component` em um PowerMax, um diretor como `FA-1D` ou uma porta como `FA-1D:4`. Em um PowerScale, um nó pelo rótulo `node`, como `ps-prod-2`. |
+| **Componente de hardware** | Custom Metric, Avançado | Um componente de hardware, como `CH0.BAY1` ou `CT0`: o rótulo `component_name` em um FlashArray, `name` em um FlashBlade, no ONTAP o rótulo pelo qual a série o identifica (`node`, `disk`, `shelf` ou `port`), e `component` em um PowerMax (um diretor como `FA-1D` ou uma porta como `FA-1D:4`), no HPE 3PAR / Primera / Alletra (um nó, uma unidade física ou uma porta `node:slot:port`) e no HPE Alletra 6000 / Nimble (um controlador, uma unidade física, uma gaveta ou uma porta). Em um PowerScale, um nó pelo rótulo `node`, como `ps-prod-2`. |
 | **Sistema de arquivos** | Custom Metric, Avançado | FlashBlade e PowerScale. Um sistema de arquivos pelo rótulo `name` em um FlashBlade; uma cota pelo rótulo `quota` em um PowerScale, como `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Avançado | Só FlashBlade. Um bucket de armazenamento de objetos, pelo rótulo `name`. |
 | **Storage Array Metric** | Custom Metric | Uma métrica do [catálogo](#métricas-coletadas). O formulário adiciona o filtro de rótulo que lhe dá significado, e a agrupa pelo objeto que ela descreve, então cada volume, host ou componente é avaliado separadamente. |
@@ -138,7 +142,7 @@ Um estado em forma de número dispara quando todas as leituras da janela estão 
 
 ## Modelos de alerta prontos
 
-O OneUptime traz 93 modelos — 12 para FlashArray, 8 para FlashBlade, 16 para PowerStore, 31 para ONTAP, 13 para PowerMax e 13 para PowerScale — e a lista de **Sobre o que alertar** oferece os da plataforma do array. Cada um monta um monitor completo: a consulta da métrica, os seus filtros de rótulos, um agrupamento pelo rótulo do próprio objeto, um critério que dispara e outro que recupera. Os limites são pontos de partida que você pode editar.
+O OneUptime traz 122 modelos — 12 para FlashArray, 8 para FlashBlade, 16 para PowerStore, 31 para ONTAP, 13 para PowerMax, 13 para PowerScale, 15 para 3PAR / Primera / Alletra e 14 para Alletra 6000 / Nimble — e a lista de **Sobre o que alertar** oferece os da plataforma do array. Cada um monta um monitor completo: a consulta da métrica, os seus filtros de rótulos, um agrupamento pelo rótulo do próprio objeto, um critério que dispara e outro que recupera. Os limites são pontos de partida que você pode editar.
 
 Um critério só dispara quando a condição vale para **cada** valor da sua janela, exceto no caso de um modelo EMS do ONTAP: o Harvest exporta um evento durante uma única consulta, então basta uma leitura. Um monitor que disparou por um limite de capacidade, latência, atraso ou proporção só se recupera 10 % além dele, então um valor que oscila em torno do limite não fica alternando. Os modelos de alertas, hardware e conectividade disparam quando um estado aparece durante toda a sua janela de 5 minutos, e se recuperam cerca de 5 minutos depois que ele desaparece.
 
@@ -275,6 +279,45 @@ Os próprios alertas de um PowerStore chegam como registros, então os seus mode
 | Quota Full | Capacidade | Crítico | `powerscale_quota_used_percent`, Max por `quota`, últimos 5 minutos | ≥ 100 — as escritas sob o caminho da cota falham em um limite rígido. Um incidente por cota; recupera em < 90 |
 | High Protocol Latency | Desempenho | Aviso | `powerscale_protocol_latency_microseconds`, Max por `protocol`, últimos 10 minutos | > 20000 µs (20 ms) no nó mais lento. Um incidente por protocolo; recupera em ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Modelo | Categoria | Gravidade | Observa | Dispara quando |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Disponibilidade | Crítico | `hpewsapi_array_info`, Count, últimos 10 minutos | Nenhum dado durante toda a janela — a sonda parou de coletar o array: a conexão dele falha (a página dela em **Conexões** diz por quê), a sonda está desconectada, ou a WSAPI parou de responder; recupera quando os dados voltam a chegar |
+| Critical HPE Array Alert | Saúde do array | Crítico | `hpewsapi_alert_open` filtrada para `severity=critical`, Max por `description`, últimos 10 minutos | > 0 — o array tem um alerta aberto e não confirmado de severidade Fatal, Critical ou Major. Um incidente por alerta; recupera quando o alerta é corrigido ou confirmado |
+| Warning HPE Array Alert | Saúde do array | Aviso | `hpewsapi_alert_open` filtrada para `severity=warning`, Max por `description`, últimos 10 minutos | > 0 — o array tem um alerta aberto e não confirmado de severidade Minor ou Degraded. Um incidente por alerta; recupera quando o alerta é corrigido ou confirmado |
+| Controller Node Offline | Hardware | Crítico | `hpewsapi_node_offline`, Max por `component`, últimos 10 minutos | > 0 — um nó controlador está offline, degradado ou com falha, removendo a redundância de cache e os caminhos de host nesse nó. Um incidente por nó controlador; recupera quando o nó volta a ficar online |
+| Physical Drive Failed or Degraded | Hardware | Crítico | `hpewsapi_disk_unhealthy`, Max por `component`, últimos 10 minutos | > 0 — uma unidade física está degradada ou com falha. Um incidente por unidade; recupera quando a unidade volta ao normal |
+| Port Down | Hardware | Aviso | `hpewsapi_port_offline`, Max por `component`, últimos 10 minutos | > 0 — uma porta configurada de host, disco ou Remote Copy não está pronta. Portas livres são ignoradas. Um incidente por porta; recupera quando a porta volta a ficar pronta |
+| CPG Degraded or Failed | Saúde do array | Crítico | `hpewsapi_cpg_not_normal`, Max por `cpg`, últimos 10 minutos | > 0 — um Common Provisioning Group está degradado ou com falha. Um incidente por CPG; recupera quando informa estado normal |
+| Array Capacity Above 80% | Capacidade | Aviso | `hpewsapi_array_capacity_used_percent`, Max, últimos 15 minutos | > 80 — o array está enchendo em todas as suas camadas de discos; recupera em ≤ 72 |
+| Array Capacity Above 90% | Capacidade | Crítico | `hpewsapi_array_capacity_used_percent`, Max, últimos 15 minutos | > 90 — volumes thin deixam de aceitar escritas quando os chunklets livres acabam; recupera em ≤ 81 |
+| Failed Physical Capacity Detected | Hardware | Crítico | `hpewsapi_array_capacity_failed_bytes`, Max, últimos 10 minutos | > 0 — o array informa capacidade indisponível por unidades ou chunklets com falha; recupera em ≤ 0 |
+| CPG Growth Limit Above 80% | Capacidade | Aviso | `hpewsapi_cpg_capacity_used_percent`, Max por `cpg`, últimos 15 minutos | > 80 — um Common Provisioning Group usou mais de 80% do seu limite de crescimento. Um incidente por CPG; recupera em ≤ 72 |
+| Remote Copy Group Not Replicating | Replicação | Crítico | `hpewsapi_rcg_not_healthy`, Max por `rcg`, últimos 10 minutos | > 0 — um grupo Remote Copy está parado, em failsafe, em logging, fora de sincronia ou desatualizado. Um incidente por grupo; recupera quando a replicação está íntegra |
+| High Read Latency | Desempenho | Aviso | `hpewsapi_array_latency_usec` filtrada para `operation=read`, Avg, últimos 15 minutos | > 5000 µs (5 ms) — as leituras de host têm média acima de 5 ms em todo o array; recupera em ≤ 4500 |
+| High Write Latency | Desempenho | Aviso | `hpewsapi_array_latency_usec` filtrada para `operation=write`, Avg, últimos 15 minutos | > 5000 µs (5 ms) — as escritas de host têm média acima de 5 ms em todo o array; recupera em ≤ 4500 |
+| High Controller CPU Utilization | Desempenho | Aviso | `hpewsapi_array_cpu_busy_percent`, Avg, últimos 15 minutos | > 85 — o pico de utilização de CPU dos nós controladores permanece acima de 85% ocupado; recupera em ≤ 76.5 |
+
+### Alletra 6000 / Nimble
+
+| Modelo | Categoria | Gravidade | Observa | Dispara quando |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Disponibilidade | Crítico | `hpenimble_array_info`, Count, últimos 10 minutos | Nenhum dado durante toda a janela — a sonda parou de coletar o grupo de arrays: a conexão dele falha (a página dela em **Conexões** diz por quê), a sonda está desconectada, ou a porta 5392 parou de responder; recupera quando os dados voltam a chegar |
+| Critical Nimble Alarm | Saúde do array | Crítico | `hpenimble_alarm_open` filtrada para `severity=critical`, Max por `description`, últimos 10 minutos | > 0 — o grupo de arrays tem um alarme crítico aberto e não confirmado. Um incidente por alarme; recupera quando o alarme é confirmado ou fechado |
+| Warning Nimble Alarm | Saúde do array | Aviso | `hpenimble_alarm_open` filtrada para `severity=warning`, Max por `description`, últimos 10 minutos | > 0 — o grupo de arrays tem um alarme de aviso aberto e não confirmado. Um incidente por alarme; recupera quando o alarme é confirmado ou fechado |
+| Controller Unhealthy | Hardware | Crítico | `hpenimble_controller_unhealthy`, Max por `component`, últimos 10 minutos | > 0 — um controlador informa estado degradado ou com falha, ou problema de fonte de alimentação, ventilador, temperatura ou NVDIMM. Um incidente por controlador; recupera quando volta a ficar íntegro |
+| Controller Temperature Above 65 °C | Hardware | Aviso | `hpenimble_controller_temperature_celsius`, Max por `component`, últimos 10 minutos | > 65 — um sensor de temperatura de controlador permanece acima de 65 °C; recupera em ≤ 58.5 |
+| Physical Drive Failed or Degraded | Hardware | Crítico | `hpenimble_disk_unhealthy`, Max por `component`, últimos 10 minutos | > 0 — um SSD ou HDD físico está com falha, defeituoso ou degradado. Um incidente por unidade; recupera quando é substituída ou volta a ficar íntegra |
+| Drive Shelf Unhealthy | Hardware | Crítico | `hpenimble_shelf_unhealthy`, Max por `component`, últimos 10 minutos | > 0 — uma gaveta principal ou de expansão de discos informa falha de PSU, ventilador, temperatura ou gabinete. Um incidente por gaveta; recupera quando volta a ficar íntegra |
+| Network or FC Port Down | Hardware | Aviso | `hpenimble_port_offline`, Max por `component`, últimos 10 minutos | > 0 — uma interface Ethernet configurada ou porta Fibre Channel perdeu o link. Portas não configuradas são ignoradas. Um incidente por porta; recupera quando o link é restabelecido |
+| Array Capacity Above 80% | Capacidade | Aviso | `hpenimble_array_capacity_used_percent`, Max, últimos 15 minutos | > 80 — a capacidade de armazenamento utilizável em todo o grupo excede 80%; recupera em ≤ 72 |
+| Array Capacity Above 90% | Capacidade | Crítico | `hpenimble_array_capacity_used_percent`, Max, últimos 15 minutos | > 90 — a capacidade de armazenamento utilizável em todo o grupo excede 90%; recupera em ≤ 81 |
+| Pool Capacity Above 85% | Capacidade | Aviso | `hpenimble_pool_capacity_used_percent`, Max por `pool`, últimos 15 minutos | > 85 — um pool de armazenamento excede 85% da capacidade utilizável. Um incidente por pool; recupera em ≤ 76.5 |
+| Replication Partner Unhealthy | Replicação | Crítico | `hpenimble_partner_unhealthy`, Max por `partner`, últimos 10 minutos | > 0 — um parceiro de replicação está inacessível, pausado ou informando um erro de sincronização. Um incidente por parceiro; recupera quando fica acessível e sincronizando |
+| High Read Latency | Desempenho | Aviso | `hpenimble_array_latency_usec` filtrada para `operation=read`, Avg, últimos 15 minutos | > 10000 µs (10 ms) — a latência de leitura do array tem média acima de 10 ms em 15 minutos; recupera em ≤ 9000 |
+| High Write Latency | Desempenho | Aviso | `hpenimble_array_latency_usec` filtrada para `operation=write`, Avg, últimos 15 minutos | > 10000 µs (10 ms) — a latência de escrita do array tem média acima de 10 ms em 15 minutos; recupera em ≤ 9000 |
+
 **Gravidade** é o rótulo que o seletor mostra. O incidente e o alerta que um modelo cria começam na gravidade de incidente e de alerta mais alta do seu projeto; altere-as no critério.
 
 - **Array Stopped Reporting** conta a série de identidade da plataforma (`purefa_info` ou `purefb_info`, que cada endpoint lido pelo agente exporta em toda leitura, ou `powermax_array_info`, que toda coleta do PowerMax grava); a de um PowerScale é `powerscale_cluster_health`, que a consulta do agente ao cluster envia a cada minuto. Quando os dados param, os outros modelos não têm nada para comparar e mantêm o último status, então é este que avisa você.
@@ -305,6 +348,10 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1 enquanto o Unisphere coleta os dados de desempenho de 5 minutos do array, 0 enquanto não coleta. Com ela desativada, o OneUptime ainda lista o inventário e os alertas do array, mas não exibe gráficos de desempenho. Ative-a no Unisphere em Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | A saúde que o OneFS informa para o cluster: 0 é OK, 1 precisa de atenção, 2 está fora do ar e 3 é inválido. Use o máximo para ver qualquer mudança |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | Quantos nós do cluster estão offline; o rótulo `offline_nodes` lista os seus números lógicos de nó |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | Uma série por alerta aberto e não confirmado que o array informa pela WSAPI (valor 1), Minor ou pior, com os rótulos `severity`, `component`, `message_code` e `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1 quando dados de desempenho de alta resolução do System Reporter foram lidos do array, 0 quando indisponíveis ou sem amostras |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | Uma série por Common Provisioning Group cujo estado está degradado ou com falha (valor 1), pelo seu rótulo `cpg` |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | Uma série por alarme aberto e não confirmado informado pela API REST do Nimble OS (valor 1), de aviso ou crítico, com os rótulos `severity`, `category`, `object_name` e `description` |
 
 ### Capacidade
 
@@ -346,6 +393,27 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | O tamanho do `/ifs` em todo o cluster |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | O uso de cada cota como parcela do seu limite rígido, ou do seu limite flexível quando ela não tem um rígido (o rótulo `limit` diz qual) — agrupe por `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | O que cada cota contém, como o OneFS o contabiliza na cota |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Parcela da capacidade utilizável total do array atualmente alocada, em porcentagem |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacidade total do array em todas as camadas de discos, em bytes |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacidade alocada entre volumes, CPGs e metadados do sistema, em bytes |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacidade livre não alocada restante no array, em bytes |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Capacidade física indisponível devido a unidades ou chunklets com falha, em bytes |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Taxa combinada de desduplicação e compressão informada pelo array |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Taxa de compactação por thin provisioning e detecção de zeros informada pelo array |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Parcela do limite de crescimento (ou tamanho de pool alocado) de cada Common Provisioning Group atualmente em uso, pelo seu rótulo `cpg` |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Espaço usado em cada Common Provisioning Group entre alocações de usuário, snapshot e administração, pelo seu rótulo `cpg` |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Espaço total alocado a cada Common Provisioning Group, pelo seu rótulo `cpg` |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Parcela da capacidade utilizável atualmente consumida por volumes comprimidos e snapshots em todo o grupo, em porcentagem |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Capacidade de armazenamento utilizável total do grupo de arrays, em bytes |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Capacidade física consumida por volumes comprimidos e snapshots em todo o grupo, em bytes |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | Capacidade utilizável restante disponível para novas escritas em todo o grupo, em bytes |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Capacidade física comprimida consumida por snapshots em todo o grupo, em bytes |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Taxa combinada de redução de dados por desduplicação e compressão em todo o grupo |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | Taxa de compressão inline em todo o grupo |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | Taxa de desduplicação inline em todo o grupo |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Parcela da capacidade utilizável de cada pool de armazenamento atualmente consumida, pelo seu rótulo `pool` |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Capacidade utilizável total de cada pool de armazenamento, pelo seu rótulo `pool` |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Capacidade física consumida em cada pool de armazenamento, pelo seu rótulo `pool` |
 
 ### Desempenho
 
@@ -413,6 +481,19 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Operações por segundo por protocolo em cada nó; o máximo é o nó mais ocupado |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Bytes por segundo que os clientes enviam por cada protocolo a cada nó: escritas e solicitações |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Bytes por segundo enviados aos clientes por cada protocolo a partir de cada nó: leituras e respostas |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | Tempo médio de serviço de leitura de host ponderado por IOPS em todo o array, em microssegundos, do System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | Tempo médio de serviço de escrita de host ponderado por IOPS em todo o array, em microssegundos, do System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Total de operações de leitura de host por segundo em todo o array, do System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Total de operações de escrita de host por segundo em todo o array, do System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes por segundo que os hosts leem do array, do System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes por segundo que os hosts escrevem no array, do System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Pico de utilização de CPU dos nós controladores em todo o array, em porcentagem, do System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | Latência média de leitura ponderada por IOPS em todo o array nos últimos 5 minutos, em microssegundos |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | Latência média de escrita ponderada por IOPS em todo o array nos últimos 5 minutos, em microssegundos |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Total de operações de I/O de leitura por segundo em todo o array nos últimos 5 minutos |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Total de operações de I/O de escrita por segundo em todo o array nos últimos 5 minutos |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Largura de banda total de leitura em todo o array nos últimos 5 minutos, em bytes por segundo |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Largura de banda total de escrita em todo o array nos últimos 5 minutos, em bytes por segundo |
 
 ### Volumes
 
@@ -481,6 +562,23 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Tempo médio de uma I/O em cada volume, em microssegundos, pelo seu rótulo volume. O Unisphere só o informa para volumes de grupos de armazenamento registrados para a coleta em tempo real |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | I/O do host por segundo em cada volume, pelo seu rótulo volume, para volumes de grupos de armazenamento registrados para a coleta em tempo real |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | A capacidade que cada volume usa, em bytes, pelo seu rótulo volume |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Tempo médio de serviço de leitura para cada volume virtual, em microssegundos, pelo seu rótulo `volume` |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Tempo médio de serviço de escrita para cada volume virtual, em microssegundos, pelo seu rótulo `volume` |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | I/Os de leitura por segundo para cada volume virtual, pelo seu rótulo `volume` |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | I/Os de escrita por segundo para cada volume virtual, pelo seu rótulo `volume` |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes por segundo lidos de cada volume virtual, pelo seu rótulo `volume` |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes por segundo escritos em cada volume virtual, pelo seu rótulo `volume` |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Espaço usado por cada volume virtual entre espaço de usuário, snapshot e administração, pelo seu rótulo `volume` |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | Tamanho provisionado de cada volume, pelo seu rótulo `volume` |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Espaço físico comprimido consumido por cada volume e seus snapshots, pelo seu rótulo `volume` |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Espaço comprimido consumido por snapshots para cada volume, pelo seu rótulo `volume` |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Taxa efetiva de redução de dados para cada volume, pelo seu rótulo `volume` |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Latência média de leitura em 5 minutos para cada volume, em microssegundos, pelo seu rótulo `volume` |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Latência média de escrita em 5 minutos para cada volume, em microssegundos, pelo seu rótulo `volume` |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | IOPS médios de leitura em 5 minutos para cada volume, pelo seu rótulo `volume` |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | IOPS médios de escrita em 5 minutos para cada volume, pelo seu rótulo `volume` |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Largura de banda média de leitura em 5 minutos para cada volume, em bytes por segundo, pelo seu rótulo `volume` |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Largura de banda média de escrita em 5 minutos para cada volume, em bytes por segundo, pelo seu rótulo `volume` |
 
 ### Hosts
 
@@ -491,6 +589,8 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `purefa_host_performance_latency_usec`    | `dimension=usec_per_write_op` | FlashArray | `µs`    | Latência média de escrita que cada host vê                                                                                                     |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec`     | FlashArray | `ops/s` | Operações de leitura por segundo de cada host                                                                                                  |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec`    | FlashArray | `ops/s` | Operações de escrita por segundo de cada host                                                                                                  |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Número de caminhos ativos de iniciador Fibre Channel e iSCSI conectados para cada host, pelo seu rótulo `host` |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | Número de iniciadores Fibre Channel ou iSCSI registrados em cada grupo de iniciadores, pelo seu rótulo `host` |
 
 ### Replicação
 
@@ -511,6 +611,8 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | O quanto a cópia remota de cada grupo SRDF assíncrono está atrasada, em segundos, pelo seu rótulo srdf_group. Um failover agora perderia as escritas desse período |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Bytes por segundo que cada grupo SRDF envia ao seu array remoto, pelo seu rótulo srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Tempo médio que uma escrita replicada leva para chegar ao array remoto em cada grupo SRDF, em microssegundos, pelo seu rótulo srdf_group |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | Uma série por grupo Remote Copy cujo estado está parado, em failsafe ou em logging, ou cujo status de sincronização está fora de sincronia ou desatualizado (valor 1), pelo seu rótulo `rcg` |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | Uma série por parceiro de replicação inacessível, pausado ou informando um erro de sincronização (valor 1), pelo seu rótulo `partner` |
 
 ### Hardware
 
@@ -580,6 +682,21 @@ O agente envia tudo o que o array exporta, e uma sonda tudo o que lê de um Powe
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | A leitura de cada sensor de temperatura em cada nó; o máximo por nó é o seu sensor mais quente |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | A velocidade de cada ventilador em cada nó; o mínimo encontra um ventilador que está desacelerando |
 | `powerscale_interface_status` | — | PowerScale | — | O estado de cada porta de nó: 1 é ativa, 2 é inativa, 7 é inativa abaixo da porta (sem link); `admin_status` é 1 para uma porta que deveria estar ativa |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | Uma série por nó controlador que está offline, degradado ou com falha (valor 1), pelo seu rótulo `component` |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Utilização de ocupação de CPU para cada nó controlador, em porcentagem, pelo seu rótulo `component` |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | Uma série por unidade física cujo estado está degradado ou com falha (valor 1), pelo seu rótulo `component` |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Temperatura informada para cada unidade física, em graus Celsius, pelo seu rótulo `component` |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | Uma série por porta configurada de host, disco ou Remote Copy cujo estado de link não está pronto (valor 1), pelo seu rótulo `component` (portas livres ignoradas) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Utilização de ocupação para cada porta do controlador, em porcentagem, pelo seu rótulo `component` |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Total de operações de I/O por segundo através de cada porta do controlador, pelo seu rótulo `component` |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes por segundo lidos através de cada porta do controlador, pelo seu rótulo `component` |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes por segundo escritos através de cada porta do controlador, pelo seu rótulo `component` |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | Uma série por controlador cujo estado, energia, ventilador, temperatura ou bateria NVDIMM está degradado ou com falha (valor 1), pelo seu rótulo `component` |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Maior leitura de sensor de temperatura em cada controlador, em graus Celsius, pelo seu rótulo `component` |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | Uma série por SSD ou HDD físico cujo estado ou status RAID está com falha, defeituoso ou degradado (valor 1), pelo seu rótulo `component` |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Temperatura informada para cada unidade física, em graus Celsius, pelo seu rótulo `component` |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | Uma série por gaveta de discos cujo status de gabinete, energia, ventilador ou temperatura está degradado ou com falha (valor 1), pelo seu rótulo `component` |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | Uma série por interface Ethernet configurada ou porta Fibre Channel cujo link está inativo (valor 1), pelo seu rótulo `component` (portas não configuradas ignoradas) |
 
 ### Sistemas de arquivos
 

@@ -19,3 +19,55 @@
   visibility: hidden;
   pointer-events: none;
 }
+
+/*
+ * Subtle directional entrance for menus and panels on the tooltip layer.
+ * Animate the portalled child rather than `.layered-popover` itself so Popper's
+ * inline `transform: translate3d(...)` positioning is untouched, and omit
+ * `forwards` so no transform lingers once the 140ms entrance settles.
+ * Keep the entrance purely vertical (`translateY`) so horizontal width and
+ * trigger-aligned left/right edges stay exact from frame 0 (important for
+ * right-aligned panels like the time range picker and width-matched combobox
+ * suggestion lists).
+ */
+@keyframes ou-popover-enter-down {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes ou-popover-enter-up {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .layered-popover[data-popper-placement^="bottom"] > :first-child {
+    animation: ou-popover-enter-down var(--ou-duration-fast, 140ms)
+      var(--ou-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+
+  .layered-popover[data-popper-placement^="top"] > :first-child {
+    animation: ou-popover-enter-up var(--ou-duration-fast, 140ms)
+      var(--ou-ease-out, cubic-bezier(0.16, 1, 0.3, 1));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tippy-box {
+    transition-duration: 0ms !important;
+  }
+}

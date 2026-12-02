@@ -367,6 +367,9 @@ Grensene en syntetisk overvåker kjører innenfor (hvor mange samtidig, minnet o
 | `PROBE_INGEST_BATCH_SIZE` | `50` | Maksimalt antall kontrollresultater sonden samler i én batchforespørsel til OneUptime, fra 1 til 200. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | Maksimal ventetid i millisekunder før sonden sender en delvis batch med kontrollresultater, fra 0 til 10000. |
 | `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | Maksimalt antall usendte kontrollresultater lagret i minnet på sonden mens OneUptime er opptatt, fra 1 til 50000. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | Maksimalt antall polleresultater for nettverksenheter sonden samler i én batchforespørsel til OneUptime, fra 1 til 100. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | Maksimal ventetid i millisekunder før sonden sender en delvis batch med polleresultater for nettverksenheter, fra 0 til 10000. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | Maksimalt antall usendte polleresultater for nettverksenheter lagret i minnet på sonden mens OneUptime er opptatt, fra 1 til 20000. |
 
 ### Nettverks-discovery
 

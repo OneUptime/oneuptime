@@ -3,7 +3,6 @@ import ExternalMcpToolReadOnlyMarkService, {
   EXTERNAL_MCP_TOOL_MARK_SERVER_NOT_FOUND_MESSAGE,
   EXTERNAL_MCP_TOOL_MARK_SERVER_REQUIRED_MESSAGE,
   EXTERNAL_MCP_TOOL_MARK_TOOL_REQUIRED_MESSAGE,
-  describeExternalMcpToolMarkRefusal,
   getExternalMcpToolNotFingerprintedMessage,
   getExternalMcpToolNotReadMessage,
   getExternalMcpToolReadsOnlyMessage,
@@ -22,7 +21,6 @@ import logger from "../../../Server/Utils/Logger";
 import ExternalMcpServer from "../../../Models/DatabaseModels/ExternalMcpServer";
 import ExternalMcpToolReadOnlyMark from "../../../Models/DatabaseModels/ExternalMcpToolReadOnlyMark";
 import { ExternalMcpServerTool } from "../../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
-import { ExternalMcpToolMarkRefusalKind } from "../../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
@@ -325,37 +323,51 @@ describe("what can never be marked", () => {
   });
 
   test.each([
-    [
-      "k8s_delete_resource",
-      `k8s_delete_resource cannot be marked read-only: "delete" in its name says it changes something.`,
-    ],
-    [
-      "cilium_fqdn_cache",
-      "cilium_fqdn_cache cannot be marked read-only: it runs what it is given in its command argument.",
-    ],
-    [
-      "argo_verify_gateway_plugin",
-      "argo_verify_gateway_plugin cannot be marked read-only: its should_install argument can make it change something.",
-    ],
-    [
-      "k8s_rollout",
-      "k8s_rollout cannot be marked read-only: its action argument can make it change something.",
-    ],
-    [
-      "shell",
-      `shell cannot be marked read-only: "shell" in its name says it changes something.`,
-    ],
+    "k8s_delete_resource",
+    "cilium_fqdn_cache",
+    "argo_verify_gateway_plugin",
+    "k8s_rollout",
+    "shell",
   ])(
-    "kAgent 0.3's %s, whose name or arguments say it changes something",
-    async (toolName: string, message: string) => {
-      expect(
-        await refusal(
-          service.onBeforeCreate(createBy({ toolName })),
-          BadDataException,
-        ),
-      ).toBe(message);
+    "kAgent 0.3's %s can now be marked at the admin's discretion (#11841)",
+    async (toolName: string) => {
+      const expectedFingerprint: string = storedToolsOf("0.3.2").find(
+        (tool: ExternalMcpServerTool): boolean => {
+          return tool.name === toolName;
+        },
+      )!.fingerprint!;
+
+      const result: OnCreate<ExternalMcpToolReadOnlyMark> =
+        await service.onBeforeCreate(createBy({ toolName }));
+
+      expect(result.createBy.data.toolName).toBe(toolName);
+      expect(result.createBy.data.toolFingerprint).toBe(expectedFingerprint);
     },
   );
+
+  test("a tool stored by an earlier build with legacy markRefusal (like kAgent's invoke_agent) can be marked without re-testing (#11841)", async () => {
+    const fingerprint: string = "f".repeat(64);
+    findServer.mockResolvedValue(
+      storedServer([
+        {
+          name: "invoke_agent",
+          description: "Invoke a kAgent agent.",
+          readsOnly: false,
+          fingerprint,
+          markRefusal: {
+            kind: "NameSaysItChanges",
+            word: "invoke",
+          },
+        } as unknown as ExternalMcpServerTool,
+      ]),
+    );
+
+    const result: OnCreate<ExternalMcpToolReadOnlyMark> =
+      await service.onBeforeCreate(createBy({ toolName: "invoke_agent" }));
+
+    expect(result.createBy.data.toolName).toBe("invoke_agent");
+    expect(result.createBy.data.toolFingerprint).toBe(fingerprint);
+  });
 
   test("a tool OneUptime has not read on the server", async () => {
     expect(
@@ -455,21 +467,6 @@ describe("what can never be marked", () => {
         BadDataException,
       ),
     ).toBe(getExternalMcpToolNotReadMessage(name));
-  });
-
-  test("every refusal kind says why in its own words", () => {
-    expect(
-      describeExternalMcpToolMarkRefusal({
-        toolName: "kubernetes",
-        refusal: {
-          kind: ExternalMcpToolMarkRefusalKind.ArgumentCanChange,
-          word: "delete",
-          argument: "operation",
-        },
-      }),
-    ).toBe(
-      `kubernetes cannot be marked read-only: its operation argument can ask it to "delete".`,
-    );
   });
 });
 

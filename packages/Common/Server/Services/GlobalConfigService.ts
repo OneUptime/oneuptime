@@ -73,6 +73,17 @@ import TelemetryIngestionBudgetSettings from "../Utils/Telemetry/TelemetryIngest
 import TelemetryIngestionBudgetValidation, {
   isTelemetryIngestionBudgetInstanceSettingTouched,
 } from "../Utils/Telemetry/TelemetryIngestionBudgetValidation";
+import TelemetryRetentionLimits, {
+  isTelemetryRetentionServerLimitTouched,
+} from "../Utils/Telemetry/TelemetryRetentionLimits";
+import {
+  GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN,
+  GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN,
+  getTelemetryRetentionDefaultProblem,
+  getTelemetryRetentionLimitProblem,
+  normalizeTelemetryRetentionLimitValue,
+  readTelemetryRetentionLimitDays,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 import ServerChannelSetup from "../Utils/ServerSending/ServerChannelSetup";
 import ServerSendingStatusUtil, {
   ServerSendingChannel,
@@ -98,6 +109,7 @@ import OneUptimeDate from "../../Types/Date";
 import crypto from "crypto";
 import Reauthentication from "../Utils/Reauthentication/Reauthentication";
 import { ReauthenticationPurpose } from "../../Types/Accounts/Reauthentication";
+import { ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 
 // The server's two limits for each kind of resolved record (issue #6941).
 export interface ResolvedRecordRetentionLimitColumns {
@@ -427,6 +439,14 @@ export class Service extends DatabaseService<Model> {
     new InMemoryTTLCache(1);
   // As pushNotificationsTurnedOffGeneration, for sign-in links.
   private magicLinkLoginTurnedOffGeneration: number = 0;
+  /*
+   * This server's copy of whether unverified admin-added phone numbers may
+   * receive SMS/call alerts on a self-hosted install
+   * (GlobalConfig.allowUnverifiedAdminPhoneNotifications). Dropped on update.
+   */
+  private unverifiedAdminPhoneNotificationsCache: InMemoryTTLCache<boolean> =
+    new InMemoryTTLCache(1);
+  private unverifiedAdminPhoneNotificationsGeneration: number = 0;
 
   public constructor() {
     super(Model);
@@ -538,6 +558,51 @@ export class Service extends DatabaseService<Model> {
   public forgetPushNotificationsTurnedOff(): void {
     this.pushNotificationsTurnedOffGeneration++;
     this.pushNotificationsTurnedOffCache.clear();
+  }
+
+  /*
+   * Whether SMS and call notifications may be sent to unverified phone numbers
+   * added by an administrator (issue #11265). Always false on OneUptime Cloud
+   * (IsBillingEnabled), regardless of any value stored in GlobalConfig.
+   */
+  @CaptureSpan()
+  public async getAllowUnverifiedAdminPhoneNotifications(
+    isBillingEnabled: boolean = IsBillingEnabled,
+  ): Promise<boolean> {
+    if (isBillingEnabled) {
+      return false;
+    }
+
+    const key: string = "global";
+    const cached: boolean | undefined =
+      this.unverifiedAdminPhoneNotificationsCache.get(key);
+
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const generation: number = this.unverifiedAdminPhoneNotificationsGeneration;
+
+    const config: Model | null = await this.findOneBy({
+      query: {},
+      select: { allowUnverifiedAdminPhoneNotifications: true },
+      props: { isRoot: true },
+    });
+
+    const value: boolean = Boolean(
+      config?.allowUnverifiedAdminPhoneNotifications,
+    );
+
+    if (generation === this.unverifiedAdminPhoneNotificationsGeneration) {
+      this.unverifiedAdminPhoneNotificationsCache.set(key, value, 10_000);
+    }
+
+    return value;
+  }
+
+  public forgetAllowUnverifiedAdminPhoneNotifications(): void {
+    this.unverifiedAdminPhoneNotificationsGeneration++;
+    this.unverifiedAdminPhoneNotificationsCache.clear();
   }
 
   /*
@@ -678,6 +743,114 @@ export class Service extends DatabaseService<Model> {
     }
 
     Service.applyResolvedRecordRetentionLimitRules(data, stored);
+  }
+
+  /*
+   * The server's limits on how long projects keep telemetry data (issue
+   * #11838): maxTelemetryRetentionInDays and defaultTelemetryRetentionInDays,
+   * each a whole number of days (1..3650) or empty (null = no limit / 15-day
+   * product default). A default longer than the maximum is refused; lowering
+   * the maximum below the stored default brings the default down with it.
+   */
+  public static applyTelemetryRetentionLimitRules(
+    data: Record<string, unknown>,
+    stored: Record<string, unknown>,
+  ): void {
+    const writesMax: boolean =
+      data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN] !== undefined;
+    const writesDefault: boolean =
+      data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN] !== undefined;
+
+    if (!writesMax && !writesDefault) {
+      return;
+    }
+
+    if (writesMax) {
+      const problem: string | null = getTelemetryRetentionLimitProblem({
+        value: data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN],
+        allowZero: false,
+        label: "Maximum Telemetry Retention (Days)",
+      });
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN] =
+        normalizeTelemetryRetentionLimitValue(
+          data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN],
+        );
+    }
+
+    const effectiveMax: number | null = readTelemetryRetentionLimitDays(
+      writesMax
+        ? data[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN]
+        : stored[GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN],
+    );
+
+    if (writesDefault) {
+      const problem: string | null = getTelemetryRetentionDefaultProblem({
+        value: data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN],
+        maxInDays: effectiveMax,
+      });
+
+      if (problem) {
+        throw new BadDataException(problem);
+      }
+
+      data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN] =
+        normalizeTelemetryRetentionLimitValue(
+          data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN],
+        );
+
+      return;
+    }
+
+    if (writesMax && effectiveMax !== null) {
+      const storedDefault: number | null = readTelemetryRetentionLimitDays(
+        stored[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN],
+      );
+
+      if (storedDefault !== null && storedDefault > effectiveMax) {
+        data[GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN] = effectiveMax;
+      }
+    }
+  }
+
+  private async applyTelemetryRetentionLimitRulesOnUpdate(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!isTelemetryRetentionServerLimitTouched(data)) {
+      return;
+    }
+
+    const current: Model | null = await this.findOneById({
+      id: ObjectID.getZeroObjectID(),
+      select: {
+        maxTelemetryRetentionInDays: true,
+        defaultTelemetryRetentionInDays: true,
+      },
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const stored: Record<string, unknown> = {
+      [GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN]: current?.getColumnValue(
+        GLOBAL_CONFIG_MAX_TELEMETRY_RETENTION_COLUMN,
+      ),
+      [GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN]:
+        current?.getColumnValue(
+          GLOBAL_CONFIG_DEFAULT_TELEMETRY_RETENTION_COLUMN,
+        ),
+    };
+
+    Service.applyTelemetryRetentionLimitRules(data, stored);
   }
 
   /*
@@ -1976,6 +2149,24 @@ export class Service extends DatabaseService<Model> {
   }
 
   /*
+   * Allowing SMS and voice call delivery to unverified admin-added phone
+   * numbers is only offered on self-hosted installations (never OneUptime
+   * Cloud with shared Twilio gateways).
+   */
+  private assertUnverifiedAdminPhoneNotificationsOffered(
+    data: CreateBy<Model>["data"] | UpdateBy<Model>["data"],
+    isBillingEnabled: boolean = IsBillingEnabled,
+  ): void {
+    const value: unknown = (
+      data as { allowUnverifiedAdminPhoneNotifications?: unknown }
+    ).allowUnverifiedAdminPhoneNotifications;
+
+    if (value === true && isBillingEnabled) {
+      throw new BadDataException(ADMIN_UNVERIFIED_PHONE_NOT_ON_CLOUD_MESSAGE);
+    }
+  }
+
+  /*
    * What the server's Twilio account is used for (calls and SMS, SMS only
    * or calls only - Types/CallAndSMS/TwilioConfigUse) must be one of the
    * uses.
@@ -2254,10 +2445,15 @@ export class Service extends DatabaseService<Model> {
     this.assertTwilioUseIsValid(createBy.data);
     this.assertTwilioCallVoiceIsValid(createBy.data);
     this.assertProjectCallVoicesAreOffered(createBy.data);
+    this.assertUnverifiedAdminPhoneNotificationsOffered(createBy.data);
     this.assertCallAndSmsProviderIsValid(createBy.data);
     Service.assertSessionLengthsAreValid(createBy.data);
     Service.applyTelemetryIngestionBudgetRules(
       createBy.data as unknown as Record<string, unknown>,
+    );
+    Service.applyTelemetryRetentionLimitRules(
+      createBy.data as unknown as Record<string, unknown>,
+      {},
     );
     Service.applyAmazonSesAuthenticationRules(
       createBy.data as unknown as Record<string, unknown>,
@@ -2309,6 +2505,7 @@ export class Service extends DatabaseService<Model> {
     this.assertTwilioUseIsValid(updateBy.data);
     this.assertTwilioCallVoiceIsValid(updateBy.data);
     this.assertProjectCallVoicesAreOffered(updateBy.data);
+    this.assertUnverifiedAdminPhoneNotificationsOffered(updateBy.data);
     await this.assertTwilioNumbersKeptForUse(updateBy);
     this.assertCallAndSmsProviderIsValid(updateBy.data);
     Service.assertSessionLengthsAreValid(updateBy.data);
@@ -2319,6 +2516,7 @@ export class Service extends DatabaseService<Model> {
       updateBy.data as unknown as Record<string, unknown>,
     );
     await this.applyResolvedRecordRetentionLimitRulesOnUpdate(updateBy);
+    await this.applyTelemetryRetentionLimitRulesOnUpdate(updateBy);
     await this.prepareCallAndSmsGateway(updateBy);
 
     if (updateBy.data.telegramWebhookSecretToken !== undefined) {
@@ -2587,6 +2785,14 @@ export class Service extends DatabaseService<Model> {
       TelemetryIngestionBudgetSettings.clearInstanceCache();
     }
 
+    if (
+      isTelemetryRetentionServerLimitTouched(
+        onUpdate.updateBy.data as unknown as Record<string, unknown>,
+      )
+    ) {
+      TelemetryRetentionLimits.clearServerCache();
+    }
+
     // Turned on or off: this server's next push reads the switch again.
     if (
       (onUpdate.updateBy.data as { disablePushNotifications?: unknown })
@@ -2601,6 +2807,28 @@ export class Service extends DatabaseService<Model> {
         .disableMagicLinkLogin !== undefined
     ) {
       this.forgetMagicLinkLoginTurnedOff();
+    }
+
+    if (
+      (
+        onUpdate.updateBy.data as {
+          allowUnverifiedAdminPhoneNotifications?: unknown;
+        }
+      ).allowUnverifiedAdminPhoneNotifications !== undefined
+    ) {
+      this.forgetAllowUnverifiedAdminPhoneNotifications();
+      const isAllowed: boolean = Boolean(
+        (
+          onUpdate.updateBy.data as {
+            allowUnverifiedAdminPhoneNotifications?: unknown;
+          }
+        ).allowUnverifiedAdminPhoneNotifications,
+      );
+      logger.info(
+        `GlobalConfig.allowUnverifiedAdminPhoneNotifications set to ${isAllowed} by ${
+          onUpdate.updateBy.props.userId?.toString() || "system"
+        }.`,
+      );
     }
 
     /*

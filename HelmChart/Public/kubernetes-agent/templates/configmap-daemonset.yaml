@@ -1013,6 +1013,16 @@ data:
             {{- if eq (include "kubernetes-agent.openshift" .) "true" }}
             {{- include "kubernetes-agent.deploymentConfigPodLabel" . | nindent 12 }}
             {{- end }}
+          {{- if $wantLogs }}
+          # A pod that sends its own logs over OTLP opts out of pod log
+          # collection with the annotation oneuptime.com/pod-logs: "false";
+          # filter/pod-logs-opt-out drops its records, and transform removes
+          # this attribute from everything else.
+          annotations:
+            - tag_name: oneuptime.k8s.pod_logs
+              key: oneuptime.com/pod-logs
+              from: pod
+          {{- end }}
         pod_association:
           - sources:
               - from: resource_attribute
@@ -1073,12 +1083,35 @@ data:
               - set(attributes["service.name"], attributes["k8s.deployment.name"]) where attributes["k8s.deployment.name"] != nil and attributes["k8s.deployment.name"] != ""
               - set(attributes["service.name"], attributes["k8s.statefulset.name"]) where attributes["k8s.statefulset.name"] != nil and attributes["k8s.statefulset.name"] != "" and attributes["k8s.deployment.name"] == nil
               - set(attributes["service.name"], attributes["k8s.daemonset.name"]) where attributes["k8s.daemonset.name"] != nil and attributes["k8s.daemonset.name"] != "" and attributes["k8s.deployment.name"] == nil and attributes["k8s.statefulset.name"] == nil
+              {{- if $wantLogs }}
+              - delete_key(attributes, "oneuptime.k8s.pod_logs")
+              {{- end }}
         metric_statements:
           - context: resource
             statements:
               - set(attributes["service.name"], attributes["k8s.deployment.name"]) where attributes["k8s.deployment.name"] != nil and attributes["k8s.deployment.name"] != ""
               - set(attributes["service.name"], attributes["k8s.statefulset.name"]) where attributes["k8s.statefulset.name"] != nil and attributes["k8s.statefulset.name"] != "" and attributes["k8s.deployment.name"] == nil
               - set(attributes["service.name"], attributes["k8s.daemonset.name"]) where attributes["k8s.daemonset.name"] != nil and attributes["k8s.daemonset.name"] != "" and attributes["k8s.deployment.name"] == nil and attributes["k8s.statefulset.name"] == nil
+              {{- if $wantLogs }}
+              - delete_key(attributes, "oneuptime.k8s.pod_logs")
+              {{- end }}
+
+      {{- if $wantLogs }}
+
+      # Pod log collection is opt-out per pod: a pod annotated
+      # oneuptime.com/pod-logs: "false" (read by the k8s attributes processor
+      # above) sends its own logs over OTLP, so its stdout and stderr would
+      # arrive twice - once without the trace, severity and attributes its own
+      # copy carries.
+      # Its records are dropped here, before batch, so they never leave the
+      # node. Only pod logs match: this collector receives no OTLP, and the
+      # audit logs it reads belong to no pod.
+      filter/pod-logs-opt-out:
+        error_mode: ignore
+        logs:
+          log_record:
+            - 'resource.attributes["oneuptime.k8s.pod_logs"] == "false"'
+      {{- end }}
 
       {{- if or (eq (include "kubernetes-agent.logFiltersEnabled" .) "true") (eq (include "kubernetes-agent.metricFiltersEnabled" .) "true") }}
       {{- include "kubernetes-agent.filterProcessor" (dict "root" . "signals" (list "logs" "metrics")) | nindent 6 }}
@@ -1178,6 +1211,9 @@ data:
           processors:
             - memory_limiter
             - {{ $k8sAttributes }}
+            # Right after the k8s attributes processor, which reads the
+            # annotation this filter matches.
+            - filter/pod-logs-opt-out
             {{- if eq (include "kubernetes-agent.logFiltersEnabled" .) "true" }}
             # Severity is set by the receiver's operator chain above, so the
             # filter sees a real severity_number by the time it runs here.

@@ -2382,6 +2382,27 @@ async function openSettled(page: Page, query: string): Promise<void> {
   );
   // Skeletons: the health card's, the strip's, the list's and the cards'.
   await expect(page.locator('[data-testid$="-loading"]')).toHaveCount(0);
+  /*
+   * One-shot entrance animations (ou-animate-fade-in / ou-animate-panel-in,
+   * #11899) briefly translate newly revealed cards by up to 3px; wait for
+   * finite animations to finish before measuring resting frame geometry.
+   */
+  await page.evaluate(async (): Promise<void> => {
+    const animations: Array<Animation> = document
+      .getAnimations()
+      .filter((animation: Animation): boolean => {
+        const timing: ComputedEffectTiming | undefined =
+          animation.effect?.getComputedTiming();
+
+        return Boolean(timing && Number.isFinite(timing.iterations));
+      });
+
+    await Promise.allSettled(
+      animations.map((animation: Animation): Promise<Animation> => {
+        return animation.finished;
+      }),
+    );
+  });
 }
 
 async function rowBoxes(page: Page): Promise<RowBoxes> {

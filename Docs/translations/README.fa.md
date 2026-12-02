@@ -33,7 +33,7 @@
 می‌توانید از [OneUptime Cloud](https://oneuptime.com) استفاده کنید یا آن را روی سرورهای خودتان اجرا کنید.
 
 <p align="center">
-  <img alt="OneUptime در جریان یک حادثه: خط زمانی آن، کسی که آنکال است، صفحه وضعیت و بررسی OneUptime AI" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime در جریان یک حادثه: آنچه به توجه نیاز دارد، علت ریشه‌ای که OneUptime AI پیدا کرد و Pull Request اصلاحی که باز کرد" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## کارهایی که OneUptime انجام می‌دهد

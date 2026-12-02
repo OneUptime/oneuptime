@@ -126,6 +126,7 @@ export function getAiVerdictTerm(
 export type SecurityEntityType =
   | "User"
   | "Host"
+  | "Container"
   | "IP Address"
   | "Domain"
   | "URL"
@@ -143,6 +144,7 @@ export interface SecurityEntityTerm {
 export const SECURITY_ENTITY_TERMS: ReadonlyArray<SecurityEntityTerm> = [
   { type: "User", label: "User", icon: "person-outline" },
   { type: "Host", label: "Host", icon: "desktop-outline" },
+  { type: "Container", label: "Container", icon: "cube-outline" },
   { type: "IP Address", label: "IP address", icon: "globe-outline" },
   { type: "Domain", label: "Domain", icon: "at-outline" },
   { type: "URL", label: "URL", icon: "link-outline" },

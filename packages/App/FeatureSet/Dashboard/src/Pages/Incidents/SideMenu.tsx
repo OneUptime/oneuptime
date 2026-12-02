@@ -376,6 +376,9 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
             RouteUtil.populateRouteParams(
               RouteMap[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP] as Route,
             ),
+            RouteUtil.populateRouteParams(
+              RouteMap[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY] as Route,
+            ),
           ],
           icon: IconProp.TableCells,
         },

@@ -16,8 +16,8 @@
  *    repository root, so it lands in the same place from Docs/translations/,
  *    and every path names a file or directory that is there;
  *  - the top reads well in both of GitHub's themes and at any width: the
- *    logo has a dark-mode version, and the language switcher never splits a
- *    name or starts a line with its dot;
+ *    logo and the product screenshot have dark-mode versions, and the
+ *    language switcher never splits a name or starts a line with its dot;
  *  - each README says what OneUptime is in the docs' own Getting Started
  *    paragraph, in its language, and the chart's README in the same words;
  *  - the sentences beside the Docker Compose commands say what the commands
@@ -41,6 +41,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const zlib = require("zlib");
 const yaml = require("js-yaml");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -83,6 +84,18 @@ const LIGHT_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-light.svg";
 const DARK_LOGO = "packages/App/FeatureSet/Docs/Static/images/logo-dark.svg";
 const LOGO_LINE = `  <a href="https://oneuptime.com"><picture><source media="(prefers-color-scheme: dark)" srcset="/${DARK_LOGO}"><img alt="OneUptime" width="42%" src="/${LIGHT_LOGO}"></picture></a>`;
 const SVG_FILL = /fill="#([0-9a-fA-F]{6})"/g;
+
+/*
+ * The product under the intro: the home page's hero window
+ * (packages/Home/Views/Partials/home-mocks/mock-hero.ejs) on the home page's
+ * stage, once on GitHub's white page and once on its dark one, so neither
+ * theme shows it as a box of the other's colour. Its alt text is translated.
+ */
+const LIGHT_SCREENSHOT = "packages/Home/Static/img/readme/hero.png";
+const DARK_SCREENSHOT = "packages/Home/Static/img/readme/hero-dark.png";
+const SCREENSHOT_LINE = `  <picture><source media="(prefers-color-scheme: dark)" srcset="/${DARK_SCREENSHOT}"><img alt="" width="100%" src="/${LIGHT_SCREENSHOT}"></picture>`;
+const GITHUB_LIGHT_PAGE = "#ffffff";
+const GITHUB_DARK_PAGE = "#0d1117";
 
 // The language switcher: <a href="...">name</a>&nbsp;· on each line.
 const SWITCHER_OPEN = '<p align="center">';
@@ -401,6 +414,43 @@ function luminanceOf(hex) {
 
 function fillsOf(svg) {
   return [...new Set(matchesOf(svg, SVG_FILL))];
+}
+
+/*
+ * An 8-bit RGB or RGBA PNG's size and the colour of its top-left pixel: the
+ * page a screenshot is drawn on. Every row filter predicts that pixel from
+ * nothing, so its bytes follow the first row's filter byte as they are.
+ */
+function pngOf(relativePath) {
+  const data = fs.readFileSync(path.join(REPO_ROOT, relativePath));
+  const compressed = [];
+  let header = null;
+
+  for (let offset = 8; offset < data.length; ) {
+    const length = data.readUInt32BE(offset);
+    const type = data.toString("latin1", offset + 4, offset + 8);
+    const body = data.subarray(offset + 8, offset + 8 + length);
+
+    if (type === "IHDR") {
+      header = body;
+    }
+
+    if (type === "IDAT") {
+      compressed.push(body);
+    }
+
+    offset += length + 12;
+  }
+
+  const pixels = zlib.inflateSync(Buffer.concat(compressed));
+
+  return {
+    width: header.readUInt32BE(0),
+    height: header.readUInt32BE(4),
+    bitDepth: header[8],
+    colourType: header[9],
+    page: `#${pixels.subarray(1, 4).toString("hex")}`,
+  };
 }
 
 /*
@@ -1128,6 +1178,34 @@ describe("the top of the README", () => {
       expect(readme.text.split("\n")).toContain(LOGO_LINE);
     },
   );
+
+  test.each(byLanguage)(
+    "%s shows the product on GitHub's own page, light or dark, and says in words what it shows",
+    (_language, readme) => {
+      const line = readme.text.split("\n").find((text) => {
+        return text.replace(ALT_TEXT, 'alt=""') === SCREENSHOT_LINE;
+      });
+
+      expect(line).toBeDefined();
+      expect(line.match(ALT_TEXT)[0]).toContain("OneUptime AI");
+    },
+  );
+
+  test("the dark screenshot is the light one's size, drawn on GitHub's dark page instead of its white one", () => {
+    const light = pngOf(LIGHT_SCREENSHOT);
+    const dark = pngOf(DARK_SCREENSHOT);
+
+    for (const screenshot of [light, dark]) {
+      expect(screenshot.bitDepth).toBe(8);
+      expect([2, 6]).toContain(screenshot.colourType);
+    }
+    expect({ width: dark.width, height: dark.height }).toEqual({
+      width: light.width,
+      height: light.height,
+    });
+    expect(light.page).toBe(GITHUB_LIGHT_PAGE);
+    expect(dark.page).toBe(GITHUB_DARK_PAGE);
+  });
 
   test("the dark logo is the light one drawn in a light colour, the pair the docs' header shows", () => {
     const light = read(LIGHT_LOGO);

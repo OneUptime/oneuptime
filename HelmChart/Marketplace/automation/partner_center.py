@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
 The Microsoft Marketplace offer, through Partner Center's Product Ingestion API
-(https://graph.microsoft.com/rp/product-ingestion):
+(https://graph.microsoft.com/rp/product-ingestion), at its generally available version for
+containers, 2026-11-01:
 
     partner_center.py plan --tag X.Y.Z --digest sha256:... --out configure.json
-        the configure request that points the plan's technical configuration at the bundle
-        (offline: product and plan named by their offer and plan IDs)
+        the configure request that adds the bundle to the plan's technical configuration
+        (offline: product and plan named by their offer and plan IDs, and without the bundles
+        the offer has published, which the real request keeps)
     partner_center.py shipped --tag X.Y.Z
         whether the offer's preview already has that bundle; writes shipped=true|false for the
         next steps, so a release is never published twice
     partner_center.py update-bundle --tag X.Y.Z --digest sha256:... [--wait-minutes 20]
-        sets it on the draft, and waits for Partner Center to take it
+        adds it to the plan's bundles on the draft, keeping every bundle the offer has
+        published, and waits for Partner Center to take it
     partner_center.py publish --target preview [--wait-minutes 60]
-        publishes the draft to preview (Microsoft validates the bundle and scans its images)
+        publishes the whole draft to preview, every module of the offer (Microsoft validates
+        the bundle and scans its images)
     partner_center.py publish --target live [--wait-minutes 60]
-        publishes the newest succeeded preview to live; minor and patch versions then reach
-        every buyer's cluster by themselves
+        publishes the newest succeeded preview to live, whole; minor and patch versions then
+        reach every buyer's cluster by themselves
 
 The offer, the plan and the cluster extension type come from editions.json (azure); the
 registry's tenant, subscription and resource group from AZURE_TENANT_ID and
@@ -32,7 +36,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from release_common import (
     ReleaseError,
@@ -44,16 +48,20 @@ from release_common import (
 )
 
 API = "https://graph.microsoft.com/rp/product-ingestion"
-# The configure, status and submission requests.
-API_VERSION = "2022-03-01-preview2"
-# Product and plan queries, and the newest schema a resource tree may answer with.
-QUERY_VERSION = "2022-03-01-preview3"
-TREE_VERSION = "2022-03-01-preview5"
+# Every request's $version and every schema a request names: the version Microsoft's container
+# guide documents as generally available (checked on 2026-12-01). A query's $version is also the
+# newest schema Partner Center answers each resource with, so the offer is read as it is written.
+API_VERSION = "2026-11-01"
 SCHEMA = "https://schema.mp.microsoft.com/schema"
 CONFIGURE_SCHEMA = f"{SCHEMA}/configure/{API_VERSION}"
 SUBMISSION_SCHEMA = f"{SCHEMA}/submission/{API_VERSION}"
-TECHNICAL_CONFIGURATION_SCHEMA = f"{SCHEMA}/container-plan-technical-configuration/2022-03-01-preview3"
+TECHNICAL_CONFIGURATION_SCHEMA = f"{SCHEMA}/container-plan-technical-configuration/{API_VERSION}"
 TECHNICAL_CONFIGURATION_TYPE = "container-plan-technical-configuration"
+# The modules a publish names (a submission's sources): every one a container offer has. The
+# technical configuration publishes with plans; resell is added for an offer that resells
+# through CSP partners.
+MODULES = ("property", "listing", "plans", "availability")
+RESELL = "resell"
 # What Partner Center says about a target (preview, live) the offer was never published to.
 NEVER_PUBLISHED = "has no published submission"
 
@@ -110,8 +118,9 @@ class PartnerCenter:
         return json.loads(text) if text.strip() else {}
 
     def product_id(self, offer_id: str) -> str:
+        # The query parameter is externalID, as the API's docs still spell it.
         found: Dict[str, Any] = self.request(
-            "GET", "product", {"externalID": offer_id, "$version": QUERY_VERSION}
+            "GET", "product", {"externalID": offer_id, "$version": API_VERSION}
         )
         values: List[Dict[str, Any]] = found.get("value", [])
 
@@ -122,10 +131,10 @@ class PartnerCenter:
 
     def resource_tree(self, product_id: str, target: str = "") -> List[Dict[str, Any]]:
         """The offer's resources: the draft, or the preview or live environment's."""
-        query: Dict[str, str] = {"$version": TREE_VERSION}
+        query: Dict[str, str] = {"$version": API_VERSION}
 
         if target:
-            query = {"targetType": target, "$version": TREE_VERSION}
+            query = {"targetType": target, "$version": API_VERSION}
 
         tree: Optional[Dict[str, Any]] = self.request(
             "GET", f"resource-tree/{product_id}", query, missing_ok=bool(target)
@@ -156,8 +165,8 @@ def is_type(resource: Dict[str, Any], kind: str) -> bool:
 
 
 def external_id(resource: Dict[str, Any]) -> str:
-    """A resource's own ID: externalId, as the schemas and the API spell it (the docs' examples
-    say externalID)."""
+    """A resource's own ID: externalId, as the schemas, the API and the 2026-11-01 docs spell it
+    (the docs' earlier examples said externalID)."""
     identity: Dict[str, Any] = resource.get("identity") or {}
     return str(identity.get("externalId") or identity.get("externalID") or "")
 
@@ -180,6 +189,12 @@ def find_technical_configuration(
     return None
 
 
+def bundle_tags(configuration: Optional[Dict[str, Any]]) -> List[str]:
+    """The tags of the bundles a technical configuration lists, in its order."""
+    references: List[Dict[str, Any]] = (configuration or {}).get("cnabReferences", []) or []
+    return [str(reference.get("tag", "")) for reference in references]
+
+
 def configured_tags(resources: List[Dict[str, Any]], plan_external_id: str) -> List[str]:
     """The bundle tags the plan's technical configuration names; empty with no such plan yet."""
     try:
@@ -187,9 +202,19 @@ def configured_tags(resources: List[Dict[str, Any]], plan_external_id: str) -> L
     except ReleaseError:
         return []
 
-    configuration: Optional[Dict[str, Any]] = find_technical_configuration(resources, plan_id)
-    references: List[Dict[str, Any]] = (configuration or {}).get("cnabReferences", []) or []
-    return [str(reference.get("tag", "")) for reference in references]
+    return bundle_tags(find_technical_configuration(resources, plan_id))
+
+
+def published_tags(center: PartnerCenter, product_id: str, plan_external_id: str) -> List[str]:
+    """The bundle tags the offer has published: the ones its preview and its live list."""
+    tags: List[str] = []
+
+    for target in ("preview", "live"):
+        for tag in configured_tags(center.resource_tree(product_id, target), plan_external_id):
+            if tag not in tags:
+                tags.append(tag)
+
+    return tags
 
 
 def cnab_reference(
@@ -204,8 +229,9 @@ def cnab_reference(
         if not (value or "").strip():
             raise ReleaseError(f"{name} is not set.")
 
-    # As container-plan-technical-configuration/2022-03-01-preview3 names them (the docs' examples
-    # say tenantID and subscriptionID, which Partner Center refuses).
+    # As container-plan-technical-configuration/2026-11-01 names them, every one required and no
+    # other allowed (the docs' examples before 2026-11-01 said tenantID and subscriptionID, which
+    # Partner Center refuses).
     return {
         "tenantId": tenant_id,
         "subscriptionId": subscription_id,
@@ -224,11 +250,22 @@ def technical_configuration(
     plan_id: str,
     cluster_extension_type: str,
     reference: Dict[str, str],
+    published: Sequence[str] = (),
 ) -> Dict[str, Any]:
     """
-    The plan's technical configuration with the new bundle: the one Partner Center has, so
-    every other field stays as it is, or a new one. The cluster extension type is permanent
-    once the plan reaches preview: a different one there is refused, never overwritten.
+    The plan's technical configuration with the new bundle, in the 2026-11-01 schema: the one
+    Partner Center has, so every other field stays as it is, or a new one. Without payloadType,
+    which the preview schemas required: the 2026-11-01 schema has none, and Microsoft's
+    container guide calls it obsolete. The cluster extension type is permanent once the plan
+    reaches preview: a different one there is refused, never overwritten.
+
+    Its cnabReferences are the plan's whole list of bundles, not an addition to it, and Partner
+    Center refuses a list without one the offer has published ("Previously published bundles
+    cannot be removed"). So the new bundle joins the ones the draft lists, in place of one with
+    its tag (a run again). Once the offer has published bundles (published: the tags its
+    preview and live list), a bundle only the draft lists is left out: an earlier run added it
+    and its publishing did not go through, and the new release takes its place rather than
+    Microsoft certifying it again.
     """
     resource: Dict[str, Any] = dict(existing) if existing else {
         "$schema": TECHNICAL_CONFIGURATION_SCHEMA,
@@ -243,17 +280,58 @@ def technical_configuration(
             "editions.json says. It cannot change: correct editions.json."
         )
 
-    resource["payloadType"] = "cnab"
+    kept: List[Dict[str, Any]] = [
+        dict(entry)
+        for entry in resource.get("cnabReferences", []) or []
+        if str(entry.get("tag", "")) != reference["tag"]
+        and (not published or str(entry.get("tag", "")) in published)
+    ]
+
+    resource["$schema"] = TECHNICAL_CONFIGURATION_SCHEMA
+    resource.pop("payloadType", None)
     resource["clusterExtensionType"] = cluster_extension_type
-    resource["cnabReferences"] = [reference]
+    resource["cnabReferences"] = kept + [reference]
     return resource
 
 
-def submission(product_id: str, target: str, submission_id: str = "") -> Dict[str, Any]:
+def has_reseller(resources: List[Dict[str, Any]]) -> bool:
+    """Whether the offer has a reseller resource set (all, some or no CSP partners may resell
+    it, or terminated): a publish then names the resell module too. One never set (notSet)
+    does not count."""
+    return any(
+        is_type(resource, "reseller") and resource.get("resellerChannelState", "notSet") != "notSet"
+        for resource in resources
+    )
+
+
+def publish_sources(resources: List[Dict[str, Any]]) -> List[Dict[str, str]]:
+    """
+    The modules a publish names, each from its main branch: all the offer has, so a publish
+    takes the whole draft to preview (as Review and publish in Partner Center does) and the
+    whole preview to live (live takes no single module). resources are the ones it publishes:
+    the draft's for preview, the preview's for live.
+    """
+    modules: List[str] = list(MODULES) + ([RESELL] if has_reseller(resources) else [])
+    return [{"module": module, "branch": "main"} for module in modules]
+
+
+def module_names(sources: Sequence[Dict[str, str]]) -> str:
+    return ", ".join(source["module"] for source in sources)
+
+
+def submission(
+    product_id: str, target: str, sources: Sequence[Dict[str, str]], submission_id: str = ""
+) -> Dict[str, Any]:
+    """A publish: to preview, of the draft; to live, of the preview submission submission_id.
+    2026-11-01 requires its sources, at least one."""
+    if not sources:
+        raise ReleaseError("A publish names the modules it publishes, and this one names none.")
+
     resource: Dict[str, Any] = {
         "$schema": SUBMISSION_SCHEMA,
         "product": product_id,
         "target": {"targetType": target},
+        "sources": [dict(source) for source in sources],
     }
 
     if submission_id:
@@ -384,7 +462,10 @@ def main(argv: Optional[List[str]] = None) -> int:
                 json.dumps({"$schema": CONFIGURE_SCHEMA, "resources": [resource]}, indent=2) + "\n",
                 encoding="utf-8",
             )
-            print(f"Wrote the configure request for bundle {arguments.tag} to {arguments.out}")
+            print(
+                f"Wrote the configure request for bundle {arguments.tag} to {arguments.out} (the real "
+                "request lists the bundles the offer has published too)"
+            )
             return 0
 
         center = PartnerCenter(os.environ.get("PARTNER_CENTER_TOKEN", ""))
@@ -404,8 +485,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if arguments.command == "update-bundle":
             resources: List[Dict[str, Any]] = center.resource_tree(product_id)
             plan_id: str = find_plan(resources, edition["planId"])
+            existing: Optional[Dict[str, Any]] = find_technical_configuration(resources, plan_id)
             resource = technical_configuration(
-                find_technical_configuration(resources, plan_id),
+                existing,
                 product_id=product_id,
                 plan_id=plan_id,
                 cluster_extension_type=edition["clusterExtensionType"],
@@ -416,6 +498,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                     tag=arguments.tag,
                     digest=arguments.digest,
                 ),
+                published=published_tags(center, product_id, edition["planId"]),
+            )
+            sent: List[str] = bundle_tags(resource)
+            left_out: List[str] = [tag for tag in bundle_tags(existing) if tag not in sent]
+            write_summary(
+                f"The {edition['planId']} plan's bundles, as sent to Partner Center: {', '.join(sent)}."
+                + (f" Left out, as the offer never published them: {', '.join(left_out)}." if left_out else "")
             )
             status, errors, job_id = follow(center, center.configure([resource]), arguments.wait_minutes)
             what: str = f"bundle {arguments.tag} for the {edition['planId']} plan"
@@ -424,9 +513,10 @@ def main(argv: Optional[List[str]] = None) -> int:
             )
 
         if arguments.target == "preview":
-            job: Dict[str, Any] = center.configure([submission(product_id, "preview")])
+            sources: List[Dict[str, str]] = publish_sources(center.resource_tree(product_id))
+            job: Dict[str, Any] = center.configure([submission(product_id, "preview", sources)])
             status, errors, job_id = follow(center, job, arguments.wait_minutes)
-            return report(status, errors, job_id, "the draft, published to preview")
+            return report(status, errors, job_id, f"the draft ({module_names(sources)}), published to preview")
 
         preview: Optional[Dict[str, Any]] = newest_succeeded(
             center.submissions(product_id, "preview"), "preview"
@@ -438,9 +528,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                 "pass Microsoft's checks, then run this again."
             )
 
-        job = center.configure([submission(product_id, "live", preview["id"])])
+        sources = publish_sources(center.resource_tree(product_id, "preview"))
+        job = center.configure([submission(product_id, "live", sources, preview["id"])])
         status, errors, job_id = follow(center, job, arguments.wait_minutes)
-        return report(status, errors, job_id, f"preview {preview['id']}, published to live")
+        return report(
+            status, errors, job_id, f"preview {preview['id']} ({module_names(sources)}), published to live"
+        )
     except ReleaseError as error:
         print(f"::error title=Microsoft Marketplace::{str(error).replace(chr(10), ' ')}")
         print(error, file=sys.stderr)

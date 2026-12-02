@@ -33,7 +33,7 @@ OneUptime est une plateforme d'observabilité open source. Elle vérifie que vos
 Vous pouvez l'utiliser sur [OneUptime Cloud](https://oneuptime.com) ou l'exécuter sur vos propres serveurs.
 
 <p align="center">
-  <img alt="OneUptime pendant un incident : sa chronologie, la personne d'astreinte, la page de statut et l'enquête de OneUptime AI" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime pendant un incident : ce qui demande votre attention, la cause racine trouvée par OneUptime AI et la pull request qu'il a ouverte avec le correctif" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## Ce que fait OneUptime

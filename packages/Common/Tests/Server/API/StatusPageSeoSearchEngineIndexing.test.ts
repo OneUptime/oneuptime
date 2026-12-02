@@ -188,6 +188,8 @@ describe("StatusPageAPI /seo search engine indexing flag", () => {
       enableSearchEngineIndexing: false,
       // The page's theme, Light for a page with none (StatusPageThemeRoutes).
       theme: "Light",
+      // The page's visual theme, Modern for a page with none.
+      visualTheme: "Modern",
     });
   });
 });

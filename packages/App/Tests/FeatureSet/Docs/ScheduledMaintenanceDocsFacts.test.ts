@@ -2468,17 +2468,34 @@ describe("starting from a resource or a template", () => {
     );
   });
 
-  it("picks, from an inventory item's tab, the host, service or Kubernetes cluster it points at", () => {
+  it("picks, from an inventory item's tab, the linked resource it points at", () => {
     expect(
       readDashboardSource("Components/Inventory/LinkedResource.ts"),
     ).toContain(
-      'export enum LinkedResourceKind {\n  Service = "Service",\n  Host = "Host",\n  KubernetesCluster = "KubernetesCluster",\n}',
+      [
+        "export enum LinkedResourceKind {",
+        '  Service = "Service",',
+        '  Host = "Host",',
+        '  KubernetesCluster = "KubernetesCluster",',
+        '  DockerHost = "DockerHost",',
+        '  PodmanHost = "PodmanHost",',
+        '  ProxmoxCluster = "ProxmoxCluster",',
+        '  OpenStackCloud = "OpenStackCloud",',
+        '  VMwareVCenter = "VMwareVCenter",',
+        '  XcpNgPool = "XcpNgPool",',
+        '  CephCluster = "CephCluster",',
+        '  StorageArray = "StorageArray",',
+        '  DockerSwarmCluster = "DockerSwarmCluster",',
+        '  DatabaseServer = "DatabaseServer",',
+        '  CloudResource = "CloudResource",',
+        "}",
+      ].join("\n"),
     );
     expect(
       readDashboardSource("Pages/Inventory/View/ScheduledMaintenance.tsx"),
     ).toContain("createFrom={getCreateFromRecordForLinkedResource(resource)}");
     expect(start).toContain(
-      "An inventory item's tab picks the host, service or Kubernetes cluster the item points at.",
+      "An inventory item's tab picks the linked resource the item points at — a service, host, Kubernetes, Proxmox, Ceph or Docker Swarm cluster, Docker or Podman host, vCenter, XCP-ng pool, OpenStack cloud, storage array, database or cloud resource.",
     );
   });
 

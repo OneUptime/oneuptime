@@ -25,7 +25,7 @@
 | `and the project requires unique names` | 改用同类其他记录都没有的名称，先重命名另一条记录，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
 | `There is already a team called`（标签、值班策略、值班计划） | 改用同类其他记录都没有的名称，或先重命名另一个：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
 | `with the same name already exists` | 改用同类其他记录都没有的名称，或导入占用该名称的记录：参阅[其他记录已在使用的名称](#其他记录已在使用的名称) |
-| 域名、主机名或登录 URL 的 `already exists` | 改用其他记录都没有的值，或导入占用该值的记录：参阅[其他记录已在使用的域名和标识符](#其他记录已在使用的域名和标识符) |
+| 域名或主机名的 `already exists` | 改用其他记录都没有的值，或导入占用该值的记录：参阅[其他记录已在使用的域名和标识符](#其他记录已在使用的域名和标识符) |
 | `Cannot import non-existent remote object` | 检查 ID 和密钥的权限：参阅[导入资源](/docs/terraform/importing-resources#故障排除) |
 | `Provider produced inconsistent result after apply` | 升级提供程序：参阅[apply 之后结果不一致](#apply-之后结果不一致) |
 | 计划创建了一个你没有添加的资源 | 密钥已无法读取它，OneUptime 回答了 `404`：先恢复密钥的读取权限，再用 `terraform import` 导入该资源：参阅[资源离开 state，下一次 apply 又创建了它](#资源离开-state下一次-apply-又创建了它) |
@@ -122,7 +122,7 @@ Terraform 会并行执行同一次 apply 中的更改，因此如果创建或重
 
 ### 其他记录已在使用的域名和标识符
 
-状态页面、仪表板或表单的域名、项目域名、主机或 Kubernetes 集群的标识符以及 SSO 提供商的登录 URL 也各自只属于一条记录，不区分大小写。创建或更改为其他记录已有的值时会返回 `400`，例如 `Status Page Domain with the same fullDomain already exists.`
+状态页面、仪表板或表单的域名、项目域名以及主机或 Kubernetes 集群的标识符也各自只属于一条记录，不区分大小写。创建或更改为其他记录已有的值时会返回 `400`，例如 `Status Page Domain with the same fullDomain already exists.`
 
 这里提供程序同样会在最多 30 秒内再次请求，因此在同一次 apply 中把一个域名从一个资源移到另一个资源（删除一个并同时创建另一个）可以在一次 apply 中完成。两个值的互换永远无法完成，配置之外的记录占用的值也是如此：30 秒后 apply 会失败，并显示 `The value was still taken after asking again for 30 seconds.` 请给资源一个没有人使用的值，或用 `terraform import` 导入占用该值的记录。如果是互换，请先给其中一个设置临时值，应用，然后再完成其余更改。
 

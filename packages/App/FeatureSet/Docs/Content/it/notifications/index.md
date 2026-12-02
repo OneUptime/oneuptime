@@ -43,7 +43,7 @@ Aprite le **Impostazioni utente**, a destra della barra sotto la barra superiore
 
 | Sezione | Pagine |
 | --- | --- |
-| **Per iniziare** | **Elenco di configurazione**: cosa resta da configurare, nell'ordine che conta |
+| **Per iniziare** | **Onboarding guidato**: una guida passo passo su come OneUptime vi raggiunge; **Elenco di configurazione**: cosa resta da configurare, nell'ordine che conta |
 | **Avvisi e notifiche** | **Metodi di notifica**, **Come contattarmi**, **Impostazioni notifiche** e **Preferenze e-mail**, che stabilisce quante e-mail producono i vostri aggiornamenti |
 | **Reperibilità e chiamate** | **Log di reperibilità**: ogni volta che siete stati chiamati in questo progetto, e cosa è stato inviato; **Numeri di telefono in entrata**: il numero su cui vi chiama una policy di chiamate in entrata |
 | **Profilo e calendario** | **Feed calendario**: i vostri turni nella vostra app di calendario, e promemoria prima che inizino; **Campi personalizzati**: dati che il vostro progetto chiede ai suoi membri |

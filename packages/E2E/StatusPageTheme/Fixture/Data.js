@@ -456,6 +456,7 @@ export const buildFixture = (data) => {
     pageTitle: "Acme Cloud Status",
     pageDescription: "How Acme Cloud is doing right now.",
     theme: data.theme,
+    ...(data.visualTheme ? { visualTheme: data.visualTheme } : {}),
     // The page's default language, which a visitor who never chose one reads.
     ...(data.language ? { defaultLanguage: data.language } : {}),
     /*

@@ -301,7 +301,12 @@ describe("Admin Dashboard > Project > Users > Invite User", () => {
     );
 
     expect(dashboardInvite.hasSteps).toBe(false);
-    expect(keysOf(dashboardInvite.fields)).toEqual(["email", "name", "team"]);
+    expect(keysOf(dashboardInvite.fields)).toEqual([
+      "email",
+      "name",
+      "team",
+      "phone",
+    ]);
   });
 });
 

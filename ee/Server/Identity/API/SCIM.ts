@@ -28,6 +28,7 @@ import {
   EmailAddressChangedBy,
 } from "Common/Types/Accounts/EmailAddressChangedEmail";
 import Name from "Common/Types/Name";
+import Phone from "Common/Types/Phone";
 import Text from "Common/Types/Text";
 import PasswordHash from "Common/Server/Utils/PasswordHash";
 import PostgresErrorTranslator from "Common/Server/Utils/Database/PostgresErrorTranslator";
@@ -62,6 +63,7 @@ import {
   applyScimUserPatch,
   getAccountEmail,
   getAccountName,
+  getAccountPhone,
   getChangedScimUserAttributes,
   getRecordDataOfScimUserResource,
   getScimUserResourceOfAccount,
@@ -1459,6 +1461,7 @@ const SCIM_ACCOUNT_SELECT: Select<User> = {
   _id: true,
   email: true,
   name: true,
+  companyPhoneNumber: true,
   createdAt: true,
   updatedAt: true,
 };
@@ -1494,6 +1497,9 @@ const toScimAccount: (user: ProjectScimUser) => ScimUserAccount = (
   if (user.showsAccountProfile && !user.record) {
     account.profile = {
       name: user.account.name?.toString() || "",
+      ...(user.account.companyPhoneNumber
+        ? { phoneNumber: user.account.companyPhoneNumber.toString() }
+        : {}),
       createdAt: user.account.createdAt,
       updatedAt: user.account.updatedAt,
     };
@@ -1973,6 +1979,7 @@ const createProjectScimUser: (data: {
   const resource: ScimUserResource = readScimUserResource(data.body);
   const email: string | null = getAccountEmail(resource);
   const name: string = getAccountName(resource);
+  const phone: Phone | null = getAccountPhone(resource);
 
   executionSteps.push(
     `Parsed user data from request: email=${email || "none"}, name=${name || "not provided"}`,
@@ -2042,6 +2049,8 @@ const createProjectScimUser: (data: {
       email: new Email(email),
       // No name sent, no name: the person gives theirs. Never "Unknown".
       name: name ? new Name(name) : undefined,
+      companyPhoneNumber: phone || undefined,
+      isCompanyPhoneNumberAddedByAdmin: Boolean(phone),
       isEmailVerified: true,
       generateRandomPassword: true,
       props: { isRoot: true },
@@ -2049,29 +2058,55 @@ const createProjectScimUser: (data: {
   }
 
   /*
-   * The identity provider's name for an account this project manages, as
-   * an update gives it (ProjectSCIMAccountPolicy); any other account keeps
-   * its own, and one made just now has it already. Asked for every create
-   * that sends a name, whatever the account is called, so both take the
-   * same reads (#9899). Not logged, either way: the log reads the same for
-   * an account that existed and one created here.
+   * The identity provider's name and phone for an account this project
+   * manages, as an update gives it (ProjectSCIMAccountPolicy); any other
+   * account keeps its own, and one made just now has them already. Asked for
+   * every create that sends a name or phone, whatever the account holds, so
+   * both take the same reads (#9899). Not logged, either way: the log reads
+   * the same for an account that existed and one created here.
    */
-  if (
-    name &&
+  const mayChangeProfile: boolean =
+    Boolean(name || phone) &&
     (await ProjectSCIMAccountPolicy.mayChangeName({
       projectId: data.projectId,
       userId: user.id!,
-    })) &&
-    (user.name?.toString() || "") !== name
-  ) {
-    await UserService.updateOneById({
-      id: user.id!,
-      data: {
-        name: new Name(name),
-      },
-      props: { isRoot: true },
-    });
-    user.name = new Name(name);
+    }));
+
+  if (mayChangeProfile) {
+    const profileUpdate: {
+      name?: Name;
+      companyPhoneNumber?: Phone;
+      isCompanyPhoneNumberAddedByAdmin?: boolean;
+    } = {};
+
+    if (name && (user.name?.toString() || "") !== name) {
+      profileUpdate.name = new Name(name);
+    }
+
+    if (
+      phone &&
+      (user.companyPhoneNumber?.toString() || "") !== phone.toString()
+    ) {
+      profileUpdate.companyPhoneNumber = phone;
+      profileUpdate.isCompanyPhoneNumberAddedByAdmin = true;
+    }
+
+    if (Object.keys(profileUpdate).length > 0) {
+      await UserService.updateOneById({
+        id: user.id!,
+        data: profileUpdate,
+        props: { isRoot: true },
+      });
+
+      if (profileUpdate.name) {
+        user.name = profileUpdate.name;
+      }
+
+      if (profileUpdate.companyPhoneNumber) {
+        user.companyPhoneNumber = profileUpdate.companyPhoneNumber;
+        user.isCompanyPhoneNumberAddedByAdmin = true;
+      }
+    }
   }
 
   executionSteps.push(
@@ -2229,6 +2264,8 @@ const updateProjectScimUser: (data: {
   // What the account has: whether the request would change it.
   const accountEmail: string = found.account.email?.toString() || "";
   const accountName: string = found.account.name?.toString() || "";
+  const accountPhone: string =
+    found.account.companyPhoneNumber?.toString() || "";
 
   const current: ScimUserResource = found.record
     ? getScimUserResourceOfRecord(found.record)
@@ -2275,6 +2312,7 @@ const updateProjectScimUser: (data: {
 
   const email: string | null = getAccountEmail(next);
   const name: string = getAccountName(next);
+  const phone: Phone | null = getAccountPhone(next);
 
   executionSteps.push(
     `Parsed update fields - email: ${email || "unchanged"}, name: ${name || "unchanged"}, active: ${active !== undefined ? active : "unchanged"}`,
@@ -2293,6 +2331,9 @@ const updateProjectScimUser: (data: {
     });
 
   const isNameChanging: boolean = Boolean(name) && name !== accountName;
+
+  const isPhoneChanging: boolean =
+    Boolean(phone) && phone!.toString() !== accountPhone;
 
   /*
    * Whether the identity provider's addresses for the person - its userName
@@ -2428,8 +2469,8 @@ const updateProjectScimUser: (data: {
       newEmail: email!,
     }));
 
-  const mayRename: boolean =
-    Boolean(name) &&
+  const mayChangeProfile: boolean =
+    Boolean(name || phone) &&
     !profileLeftAsItIs &&
     (await ProjectSCIMAccountPolicy.mayChangeName({
       projectId: data.projectId,
@@ -2438,7 +2479,9 @@ const updateProjectScimUser: (data: {
 
   let changesEmail: boolean = isEmailChanging && mayReaddress;
 
-  const changesName: boolean = isNameChanging && mayRename;
+  const changesName: boolean = isNameChanging && mayChangeProfile;
+
+  const changesPhone: boolean = isPhoneChanging && mayChangeProfile;
 
   let teamOperationPerformed: string | null = null;
 
@@ -2502,8 +2545,13 @@ const updateProjectScimUser: (data: {
    * project change them. Not logged when they change: whether they do is
    * the policy's, and the log speaks of the SCIM user (#9825).
    */
-  if (changesEmail || changesName) {
-    const updateData: { email?: Email; name?: Name } = {};
+  if (changesEmail || changesName || changesPhone) {
+    const updateData: {
+      email?: Email;
+      name?: Name;
+      companyPhoneNumber?: Phone;
+      isCompanyPhoneNumberAddedByAdmin?: boolean;
+    } = {};
 
     if (changesEmail) {
       updateData.email = new Email(email!);
@@ -2511,6 +2559,11 @@ const updateProjectScimUser: (data: {
 
     if (changesName) {
       updateData.name = new Name(name);
+    }
+
+    if (changesPhone && phone) {
+      updateData.companyPhoneNumber = phone;
+      updateData.isCompanyPhoneNumberAddedByAdmin = true;
     }
 
     try {
@@ -2541,10 +2594,25 @@ const updateProjectScimUser: (data: {
 
       changesEmail = false;
 
-      if (changesName) {
+      if (changesName || (changesPhone && phone)) {
+        const fallbackUpdateData: {
+          name?: Name;
+          companyPhoneNumber?: Phone;
+          isCompanyPhoneNumberAddedByAdmin?: boolean;
+        } = {};
+
+        if (changesName) {
+          fallbackUpdateData.name = new Name(name);
+        }
+
+        if (changesPhone && phone) {
+          fallbackUpdateData.companyPhoneNumber = phone;
+          fallbackUpdateData.isCompanyPhoneNumberAddedByAdmin = true;
+        }
+
         await UserService.updateOneById({
           id: userId,
-          data: { name: new Name(name) },
+          data: fallbackUpdateData,
           props: { isRoot: true },
         });
       }

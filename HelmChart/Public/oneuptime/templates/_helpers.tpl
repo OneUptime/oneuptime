@@ -3800,6 +3800,40 @@ catalogued as a separate "host". Usage:
 {{- end }}
 {{- end }}
 
+{{/*
+The pod annotations of a pod that runs OneUptime's code: oneuptime.com/pod-logs:
+"false" while it exports its own logs, as Telemetry.init decides it: the
+exporter's endpoint set and a header to send - openTelemetryExporter.headers, or
+OTEL_EXPORTER_OTLP_HEADERS or OTEL_EXPORTER_OTLP_LOGS_HEADERS (or OneUptime's
+own OPENTELEMETRY_EXPORTER_OTLP_HEADERS) in the pod's extraEnv, a Secret's
+included (hasOtlpHeadersFor: nothing is exported without one) - the service's
+disableTelemetryCollection not true, and openTelemetryExporter.skipAgentPodLogs
+not false. The OneUptime Kubernetes agent then leaves the pod's stdout and
+stderr alone: the exporter already sends every line OneUptime logs, with its
+trace and attributes, at its own severity. Renders nothing otherwise, so a pod
+template writes its annotations block only when this is not empty. ExtraEnv is
+the pod's merged extraEnv, as a list or as oneuptime.mergeExtraEnv renders it.
+Usage:
+  include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" $.Values.app.disableTelemetryCollection "ExtraEnv" $appExtraEnv)
+*/}}
+{{- define "oneuptime.selfTelemetryPodAnnotations" -}}
+{{- $exporter := .Values.openTelemetryExporter | default dict -}}
+{{- $endpoint := trim (toString (default "" $exporter.endpoint)) -}}
+{{- $hasHeaders := ne (trim (toString (default "" $exporter.headers))) "" -}}
+{{- $extraEnv := .ExtraEnv | default list -}}
+{{- if kindIs "string" $extraEnv -}}
+{{- $extraEnv = fromYamlArray $extraEnv -}}
+{{- end -}}
+{{- range $extraEnv -}}
+{{- if and (kindIs "map" .) (has (toString .name) (list "OPENTELEMETRY_EXPORTER_OTLP_HEADERS" "OTEL_EXPORTER_OTLP_HEADERS" "OTEL_EXPORTER_OTLP_LOGS_HEADERS")) (or .valueFrom (ne (trim (toString (default "" .value))) "")) -}}
+{{- $hasHeaders = true -}}
+{{- end -}}
+{{- end -}}
+{{- if and $endpoint $hasHeaders (ne (toString $exporter.skipAgentPodLogs) "false") (ne (toString .DisableTelemetry) "true") -}}
+oneuptime.com/pod-logs: "false"
+{{- end -}}
+{{- end }}
+
 
 
 {{- define "oneuptime.service" }}
@@ -3961,6 +3995,13 @@ spec:
   strategy: {{- toYaml $.Values.deployment.updateStrategy | nindent 4 }}
   template:
     metadata:
+      {{- /* ExportsTelemetry: the service runs OneUptime's code, which calls Telemetry.init. */}}
+      {{- if $.ExportsTelemetry }}
+      {{- with (include "oneuptime.selfTelemetryPodAnnotations" (dict "Values" $.Values "DisableTelemetry" (get ($.Env | default dict) "DISABLE_TELEMETRY") "ExtraEnv" $.ExtraEnv)) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+      {{- end }}
       labels:
         app: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
         {{- if $.Values.deployment.includeTimestampLabel }}

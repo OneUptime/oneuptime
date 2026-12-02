@@ -82,7 +82,7 @@ Jeder neue Vorfall beginnt in Ihrem Erstellungsstatus und wartet dort darauf, be
 
 :::steps
 1. Öffnen Sie **Vorfälle → Einstellungen → Vorfallsstatus** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Schalten Sie unter der Liste der Status **Start incidents declared by hand acknowledged** ein. Der Schalter speichert beim Umlegen sofort.
+2. Schalten Sie unter der Liste der Status **Manuell gemeldete Vorfälle als bestätigt starten** ein. Der Schalter speichert beim Umlegen sofort.
 :::
 
 Er ist in jedem Projekt aus, bis Sie ihn einschalten, sodass ein Upgrade nie ändert, wer alarmiert wird. Nur Projektinhaber und Projektadministratoren können ihn ändern; für alle anderen ist der Schalter gesperrt und nennt die nötige Berechtigung.

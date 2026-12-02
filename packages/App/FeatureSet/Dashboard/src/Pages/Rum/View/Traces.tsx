@@ -81,6 +81,7 @@ const RumApplicationTraces: FunctionComponent<
        * "Service: <uuid>".
        */}
       <TracesViewer
+        offersCreateMonitor={true}
         primaryEntityId={modelId}
         scopeEntityType={ServiceType.RealUserMonitor}
       />

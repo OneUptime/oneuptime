@@ -159,6 +159,7 @@ The two fields are **Group Name** (`name`) and **Parent Group** (`parentStatusPa
   - **Group Description** (`description`) — optional markdown, shown under the heading. An image in it is shown to every visitor.
   - **Expand on Status Page by Default** (`isExpandedByDefault`) — on by default: whether the section starts open or collapsed for visitors.
   - **Show Current Group Status** (`showCurrentStatus`) — on by default. Shows a status beside the group heading.
+  - **Status Aggregation** (`statusAggregation`) — **Worst status** by default: how the group rolls up its resources' statuses (**Worst status**, **Partial outage**, **Offline threshold** or **Best status**), with **Offline Threshold (%)** (`offlineThresholdPercent`) once **Offline threshold** is picked.
   - **Show Uptime %** (`showUptimePercent`) — off by default, with **Select Uptime Precision** once it is on.
 
 To change a group, use **Edit Group** in the pane header, or **Edit group** in the navigator's row menu: **Edit Status Page Group** opens, with a **Save Changes** button. The pane header shows chips for the settings that are on — **Grid**, **Collapsed by default**, **Uptime %** — so you can see how a group is set up without opening the form.
@@ -277,6 +278,8 @@ Run the import. An **Import results** table lists every row as **Created**, **Fa
 | `rowAxisValues` | The row values, for a grid group. |
 | `columnAxisLabel` | The column dimension's name, for a grid group. |
 | `columnAxisValues` | The column values, for a grid group. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` or `Best Status`. |
+| `offlineThresholdPercent` | Offline percentage (1 to 100), when `statusAggregation` is `Threshold`. |
 
 The import creates groups, not resources: add monitors afterwards with **Add Monitor**, **Add Multiple** or a monitor rule.
 

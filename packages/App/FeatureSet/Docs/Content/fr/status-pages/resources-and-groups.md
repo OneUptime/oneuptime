@@ -159,6 +159,7 @@ Les deux champs sont **Nom du groupe** (`name`) et **Groupe parent** (`parentSta
   - **Description du groupe** (`description`) – Markdown facultatif, affiché sous le titre. Une image qui s'y trouve est montrée à chaque visiteur.
   - **Développer par défaut sur la page de statut** (`isExpandedByDefault`) – activé par défaut : si la section commence ouverte ou repliée pour les visiteurs.
   - **Afficher l'état actuel du groupe** (`showCurrentStatus`) – activé par défaut. Affiche un statut à côté du titre du groupe.
+  - **Agrégation du statut** (`statusAggregation`) – **Pire statut** par défaut : comment le groupe agrège les statuts de ses ressources (**Pire statut**, **Panne partielle**, **Seuil hors ligne** ou **Meilleur statut**), avec **Seuil hors ligne (%)** (`offlineThresholdPercent`) dès que **Seuil hors ligne** est choisi.
   - **Afficher le % de disponibilité** (`showUptimePercent`) – désactivé par défaut, avec **Sélectionner la précision de disponibilité** dès qu'il est activé.
 
 Pour modifier un groupe, utilisez **Modifier le groupe** dans l'en-tête du volet, ou **Modifier le groupe** dans le menu de ligne du navigateur : **Modifier le groupe de la page de statut** s'ouvre, avec un bouton **Enregistrer les modifications**. L'en-tête du volet affiche des pastilles pour les réglages activés – **Grille**, **Réduit par défaut**, **Disponibilité %** –, pour que vous voyiez comment un groupe est configuré sans ouvrir le formulaire.
@@ -277,6 +278,8 @@ Lancez l'import. Un tableau **Résultats de l'import** liste chaque ligne comme 
 | `rowAxisValues` | Les valeurs des lignes, pour un groupe en grille. |
 | `columnAxisLabel` | Le nom de la dimension des colonnes, pour un groupe en grille. |
 | `columnAxisValues` | Les valeurs des colonnes, pour un groupe en grille. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` ou `Best Status`. |
+| `offlineThresholdPercent` | Pourcentage hors ligne (de 1 à 100), lorsque `statusAggregation` vaut `Threshold`. |
 
 L'import crée des groupes, pas des ressources : ajoutez ensuite des moniteurs avec **Ajouter un moniteur**, **Ajouter plusieurs** ou une règle de moniteurs.
 

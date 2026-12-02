@@ -25,6 +25,8 @@ flowchart TB
 
 - **Tre niveauer.** Instansens standard gælder for alle projekter. Instansadministratoren kan i stedet give ét projekt dets eget budget, eller slet ingen grænse. En nøgles budget er kun en underopdeling af dens projekts: det kan være mindre, aldrig større.
 - **Fem signaler.** Protokoller, spor, metrikker, profiler og sikkerhedshændelser har hver deres eget budget. Sessionsafspilninger har deres egne grænser: se [Sessionsafspilning](/docs/telemetry/session-replay).
+- **Valgfrit samlet budget.** En instansadministrator kan angive ét dagligt budget og én hastighedsgrænse på tværs af alle signaler på **Standard samlet budget** eller **Samlet budget for dette projekt** (vises som rækken **Alle signaler** og udgives under `signal` `total`).
+- **Signalopdeling for projektadministratorer.** Projektejere og Projektadministratorer kan begrænse enkelte signaler inden for projektets daglige budget under **Signalbudgetter** på siden Forbrug, så ét støjende signal ikke bruger hele projektets budget.
 - **Bytes tælles dekomprimeret.** En anmodning tæller størrelsen af sin body, når den er dekomprimeret, så komprimering ændrer ikke, hvad den tæller. En GB er 1024³ bytes, og en MB 1024² bytes.
 - **Det, der ankommer, tælles, ikke det, der gemmes.** Telemetri, som et [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) fjerner senere, tæller stadig, så et budget kan vise mere end siden [Telemetriforbrug](/docs/telemetry/usage), som tæller det, der blev gemt.
 - **Den sidste anmodning gemmes hel.** En anmodning, der ankommer, mens et budget stadig har plads, gemmes fuldt ud, så et opbrugt budget kan vise lidt over 100 %.

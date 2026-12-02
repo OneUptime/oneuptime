@@ -124,6 +124,7 @@ const NetworkDeviceLogs: FunctionComponent<
        */}
       <DeviceSnmpTrapRefusals modelId={modelId} />
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`network-device-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.NetworkDevice,

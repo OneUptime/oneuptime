@@ -2,6 +2,7 @@
   "ui": {
     "apiReference": "API 參考",
     "home": "首頁",
+    "docs": "文件",
     "slack": "Slack",
     "microsoftTeams": "Microsoft Teams",
     "chat": "聊天",

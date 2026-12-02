@@ -1,4 +1,7 @@
 import MonitorOverview from "../../Components/Monitor/MonitorOverview";
+import StatusHeroBanner, {
+  StatusHeroBannerKind,
+} from "../../Components/StatusHeroBanner/StatusHeroBanner";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import Page from "../../Components/Page/Page";
 import Section from "../../Components/Section/Section";
@@ -30,7 +33,6 @@ import IconProp from "Common/Types/Icon/IconProp";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import ObjectID from "Common/Types/ObjectID";
-import Alert, { AlertSize } from "Common/UI/Components/Alerts/Alert";
 import EmptyState from "Common/UI/Components/EmptyState/EmptyState";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -81,6 +83,7 @@ import { StateListType } from "Common/Utils/StateOrder";
 import UptimePrecision from "Common/Types/StatusPage/UptimePrecision";
 import StatusPageGroupViewMode from "Common/Types/StatusPage/StatusPageGroupViewMode";
 import StatusPageResourceUptimeUtil from "Common/Utils/StatusPage/ResourceUptime";
+import StatusPageGroupStatusAggregationUtil from "Common/Utils/StatusPage/GroupStatusAggregation";
 import StatusPageGroupTreeUtil, {
   StatusPageGroupTreeIndex,
   StatusPageGroupTreeNode,
@@ -988,6 +991,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
   }) => GroupRollup | null;
 
   const groupRollups: Map<StatusPageGroup, GroupRollup | null> = useMemo(() => {
+    const groupStatusesById: Map<string, MonitorStatus | null> =
+      StatusPageGroupStatusAggregationUtil.computeGroupStatuses({
+        statusPageGroups: resourceGroups,
+        statusPageResources: statusPageResources,
+        monitorStatuses: monitorStatuses,
+        monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
+        statusPageGroupTreeIndex: groupTreeIndex,
+        notMonitoredResourceIds: notMonitoredResourceIds,
+      });
+
     const getGroupRollup: GetGroupRollupFunction = (data: {
       group: StatusPageGroup;
     }): GroupRollup | null => {
@@ -1005,17 +1018,19 @@ const Overview: FunctionComponent<PageComponentProps> = (
           },
         );
 
-      const currentStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getCurrentStatusPageGroupStatus({
-          statusPageGroup: data.group,
-          monitorStatusTimelines: monitorStatusTimelines,
-          statusPageResources: statusPageResources,
-          monitorStatuses: monitorStatuses,
-          monitorGroupCurrentStatuses: monitorGroupCurrentStatuses,
-          allStatusPageGroups: resourceGroups,
-          statusPageGroupTreeIndex: groupTreeIndex,
-          notMonitoredResourceIds: notMonitoredResourceIds,
-        });
+      const groupId: string | undefined = data.group._id?.toString();
+      const computedGroupStatus: MonitorStatus | null = groupId
+        ? groupStatusesById.get(groupId) ?? null
+        : null;
+
+      let currentStatus: MonitorStatus;
+      if (computedGroupStatus) {
+        currentStatus = computedGroupStatus;
+      } else {
+        currentStatus = new MonitorStatus();
+        currentStatus.name = "Operational";
+        currentStatus.color = Green;
+      }
 
       // Nothing beneath the group is checked: it has no status to give.
       const isNotMonitored: boolean =
@@ -1165,12 +1180,13 @@ const Overview: FunctionComponent<PageComponentProps> = (
         data-testid="uptime-time-axis"
         dir="ltr"
       >
-        <div>
+        <span className="shrink-0">
           {t("monitorOverview.daysAgo", {
             days: uptimeHistoryDays,
           })}
-        </div>
-        <div>{t("monitorOverview.today")}</div>
+        </span>
+        <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
+        <span className="shrink-0">{t("monitorOverview.today")}</span>
       </div>
     );
   };
@@ -1307,7 +1323,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             showCurrentStatus={resource.showCurrentStatus}
             isNotMonitored={isNotMonitored}
             isNotMonitoredYet={isNotMonitoredYet}
-            uptimeGraphHeight={10}
+            uptimeGraphHeight={8}
             defaultBarColor={statusPage?.defaultBarColor || Green}
             uptimeHistoryDays={uptimeHistoryDays}
             incidents={monitorIncidents}
@@ -1426,7 +1442,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             showCurrentStatus={resource.showCurrentStatus}
             isNotMonitored={isNotMonitored}
             isNotMonitoredYet={isNotMonitoredYet}
-            uptimeGraphHeight={10}
+            uptimeGraphHeight={8}
             defaultBarColor={statusPage?.defaultBarColor || Green}
             uptimeHistoryDays={uptimeHistoryDays}
             incidents={groupIncidents}
@@ -1739,13 +1755,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
           return getCurrentStatusForResource(resource);
         });
 
-      const worstStatus: MonitorStatus =
-        StatusPageResourceUptimeUtil.getWorstMonitorStatus({
-          monitorStatuses: statuses,
+      const aggregatedStatus: MonitorStatus =
+        StatusPageGroupStatusAggregationUtil.aggregateMonitorStatuses({
+          statuses: statuses,
+          monitorStatuses: monitorStatuses,
+          statusAggregation: group.statusAggregation,
+          offlineThresholdPercent: group.offlineThresholdPercent,
         });
 
       const cellColor: string =
-        worstStatus.color?.toString() || Green.toString();
+        aggregatedStatus.color?.toString() || Green.toString();
 
       const showUptimePercent: boolean = cell.resources.some(
         (resource: StatusPageResource) => {
@@ -1796,8 +1815,10 @@ const Overview: FunctionComponent<PageComponentProps> = (
       );
 
       const statusName: string =
-        translateStatusName(StateListType.MonitorStatus, worstStatus?.name) ||
-        t("overview.operational");
+        translateStatusName(
+          StateListType.MonitorStatus,
+          aggregatedStatus?.name,
+        ) || t("overview.operational");
 
       return {
         isEmpty: false,
@@ -2179,7 +2200,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
                 ) : (
                   <></>
                 )}
-                {getMonitorOverviewListInGroup(group)}
+                <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
+                  {getMonitorOverviewListInGroup(group)}
+                </div>
                 {getUptimeTimeAxis({ statusPageGroup: group })}
               </div>
             )
@@ -2237,8 +2260,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: IncidentStateTimeline | undefined =
-          incidentStateTimelines.find((timeline: IncidentStateTimeline) => {
+        const timelines: Array<IncidentStateTimeline> =
+          incidentStateTimelines.filter((timeline: IncidentStateTimeline) => {
             return timeline.incidentId?.toString() === activeIncident._id;
           });
 
@@ -2252,7 +2275,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             },
           ),
           incidentSeverity: activeIncident.incidentSeverity!,
-          incidentStateTimelines: timeline ? [timeline] : [],
+          incidentStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
         };
 
@@ -2274,8 +2297,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: IncidentEpisodeStateTimeline | undefined =
-          episodeStateTimelines.find(
+        const timelines: Array<IncidentEpisodeStateTimeline> =
+          episodeStateTimelines.filter(
             (timeline: IncidentEpisodeStateTimeline) => {
               return (
                 timeline.incidentEpisodeId?.toString() === activeEpisode._id
@@ -2295,7 +2318,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             },
           ),
           incidentSeverity: activeEpisode.incidentSeverity!,
-          episodeStateTimelines: timeline ? [timeline] : [],
+          episodeStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
           incidents: isGroupedByEpisode
             ? getEpisodeIncidents(
@@ -2324,8 +2347,8 @@ const Overview: FunctionComponent<PageComponentProps> = (
           continue;
         }
 
-        const timeline: ScheduledMaintenanceStateTimeline | undefined =
-          scheduledMaintenanceStateTimelines.find(
+        const timelines: Array<ScheduledMaintenanceStateTimeline> =
+          scheduledMaintenanceStateTimelines.filter(
             (timeline: ScheduledMaintenanceStateTimeline) => {
               return (
                 timeline.scheduledMaintenanceId?.toString() === activeEvent._id
@@ -2346,7 +2369,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
               );
             },
           ),
-          scheduledMaintenanceStateTimelines: timeline ? [timeline] : [],
+          scheduledMaintenanceStateTimelines: timelines,
           monitorsInGroup: monitorsInGroup,
         };
 
@@ -2445,91 +2468,201 @@ const Overview: FunctionComponent<PageComponentProps> = (
           {statusPage && statusPage.overviewPageDescription && (
             <div
               id="status-page-description"
-              className="bg-white p-5 my-5 rounded-xl shadow"
+              className="my-5 rounded-xl border border-gray-200 bg-white p-5 shadow-sm"
             >
               <MarkdownViewer text={statusPage.overviewPageDescription} />
             </div>
           )}
 
-          {/* Load Active Announcement */}
-          <div id="announcements-list">
-            {activeAnnouncements.map(
-              (announcement: StatusPageAnnouncement, i: number) => {
-                return (
-                  <EventItem
-                    {...getAnnouncementEventItem({
-                      announcement,
-                      statusPageResources,
-                      monitorsInGroup,
-                      isPreviewPage: StatusPageUtil.isPreviewPage(),
-                      isSummary: true,
-                      statusPageId,
-                    })}
-                    isDetailItem={false}
-                    key={i}
-                  />
-                );
-              },
-            )}
-          </div>
-
           {/*
            * A polite live region so a background refresh that changes the
            * overall status announces itself. React leaves the DOM alone when
            * the sentence has not changed, so this stays quiet on the refreshes
-           * that change nothing.
+           * that change nothing. Kept directly at the top of the overview (above
+           * announcements and incidents) so visitors read overall health first.
            */}
           <div role="status" aria-live="polite">
-            {currentStatus && statusPageResources.length > 0 && (
-              <Alert
-                size={AlertSize.Large}
-                title={(() => {
-                  const rawStatusName: string = currentStatus.name || "";
-                  const statusName: string =
-                    translateStatusName(
-                      StateListType.MonitorStatus,
-                      rawStatusName,
-                    ) || rawStatusName;
-                  const isMaintenance: boolean =
-                    rawStatusName.toLowerCase() === "maintenance";
-                  if (currentStatus.isOperationalState) {
-                    /*
-                     * A resource drawn as Not monitored has no status at
-                     * all, so the banner speaks for the monitored ones
-                     * rather than say all of them are Operational.
-                     */
-                    if (
-                      FrozenMonitorResources.isSomeResourceNotMonitored(
-                        statusPageResources,
-                        notMonitoredResourceIds,
-                      )
-                    ) {
-                      return t("overview.allMonitoredResourcesAre", {
-                        status: statusName,
-                      });
-                    }
+            {currentStatus &&
+              statusPageResources.length > 0 &&
+              (() => {
+                const rawStatusName: string = currentStatus.name || "";
+                const statusName: string =
+                  translateStatusName(
+                    StateListType.MonitorStatus,
+                    rawStatusName,
+                  ) || rawStatusName;
+                const isMaintenance: boolean =
+                  rawStatusName.toLowerCase() === "maintenance";
+                const bannerKind: StatusHeroBannerKind =
+                  currentStatus.isOperationalState
+                    ? StatusHeroBannerKind.Operational
+                    : isMaintenance
+                      ? StatusHeroBannerKind.Maintenance
+                      : StatusHeroBannerKind.Degraded;
 
-                    return t("overview.allResourcesAre", {
-                      status: statusName,
-                    });
-                  }
-                  if (isMaintenance) {
-                    return t("overview.someResourcesAreUnder", {
-                      status: statusName,
-                    });
-                  }
-                  return t("overview.someResourcesAre", {
+                let bannerTitle: string;
+
+                if (currentStatus.isOperationalState) {
+                  /*
+                   * A resource drawn as Not monitored has no status at
+                   * all, so the banner speaks for the monitored ones
+                   * rather than say all of them are Operational.
+                   */
+                  bannerTitle =
+                    FrozenMonitorResources.isSomeResourceNotMonitored(
+                      statusPageResources,
+                      notMonitoredResourceIds,
+                    )
+                      ? t("overview.allMonitoredResourcesAre", {
+                          status: statusName,
+                        })
+                      : t("overview.allResourcesAre", {
+                          status: statusName,
+                        });
+                } else if (isMaintenance) {
+                  bannerTitle = t("overview.someResourcesAreUnder", {
                     status: statusName,
                   });
-                })()}
-                color={currentStatus.color}
-                doNotShowIcon={true}
-                textOnRight={
-                  /*
-                   * No figure when nothing on the page was measured - its
-                   * resources not checked yet, say (issue #8960): the
-                   * banner used to say 100% then.
-                   */
+                } else {
+                  bannerTitle = t("overview.someResourcesAre", {
+                    status: statusName,
+                  });
+                }
+
+                /*
+                 * Live context beneath the headline: how many monitored
+                 * services are operating normally or currently impacted, plus
+                 * active incident / ongoing maintenance callouts so the hero
+                 * communicates real operational state at a glance.
+                 */
+                let monitoredServiceCount: number = 0;
+                let impactedServiceCount: number = 0;
+
+                for (const resource of statusPageResources) {
+                  if (!resource.monitor && !resource.monitorGroupId) {
+                    continue;
+                  }
+
+                  const resourceIdString: string =
+                    resource._id?.toString() || "";
+
+                  if (
+                    resourceIdString &&
+                    notMonitoredResourceIds.has(resourceIdString)
+                  ) {
+                    continue;
+                  }
+
+                  monitoredServiceCount += 1;
+
+                  const statusId: string | undefined = resource.monitor
+                    ? resource.monitor.currentMonitorStatusId?.toString()
+                    : resource.monitorGroupId
+                      ? monitorGroupCurrentStatuses[
+                          resource.monitorGroupId.toString()
+                        ]?.toString()
+                      : undefined;
+
+                  const resourceStatus: MonitorStatus | undefined = statusId
+                    ? monitorStatuses.find((status: MonitorStatus) => {
+                        return status._id?.toString() === statusId;
+                      })
+                    : undefined;
+
+                  if (resourceStatus && !resourceStatus.isOperationalState) {
+                    impactedServiceCount += 1;
+                  }
+                }
+
+                const activeIncidentCount: number = activeIncidentCards.length;
+                const ongoingMaintenanceCount: number =
+                  activeScheduledMaintenanceEventsInScheduledMaintenanceGroup.length;
+                const historyDays: number =
+                  statusPage?.showUptimeHistoryInDays || 90;
+
+                let heroSubtitle: string | undefined = undefined;
+                let heroBadgeText: string | undefined = undefined;
+
+                if (currentStatus.isOperationalState) {
+                  if (monitoredServiceCount === 1) {
+                    heroSubtitle = t("overview.heroOneServiceOperational", {
+                      defaultValue: "1 service operating normally",
+                    });
+                  } else if (monitoredServiceCount > 1) {
+                    heroSubtitle = t("overview.heroAllServicesOperational", {
+                      count: monitoredServiceCount,
+                      defaultValue: "All {{count}} services operating normally",
+                    });
+                  }
+                } else {
+                  const summaryParts: Array<string> = [];
+
+                  if (impactedServiceCount > 0 && monitoredServiceCount > 0) {
+                    summaryParts.push(
+                      t("overview.heroImpactedOfTotal", {
+                        impacted: impactedServiceCount,
+                        total: monitoredServiceCount,
+                        defaultValue:
+                          "{{impacted}} of {{total}} services impacted",
+                      }),
+                    );
+                  }
+
+                  if (ongoingMaintenanceCount === 1) {
+                    summaryParts.push(
+                      t("overview.heroOneOngoingMaintenance", {
+                        defaultValue: "1 ongoing maintenance",
+                      }),
+                    );
+                  } else if (ongoingMaintenanceCount > 1) {
+                    summaryParts.push(
+                      t("overview.heroOngoingMaintenanceCount", {
+                        count: ongoingMaintenanceCount,
+                        defaultValue: "{{count}} ongoing maintenances",
+                      }),
+                    );
+                  }
+
+                  if (summaryParts.length > 0) {
+                    heroSubtitle = summaryParts.join(" · ");
+                  }
+
+                  if (activeIncidentCount === 1) {
+                    heroBadgeText = t("overview.heroOneActiveIncident", {
+                      defaultValue: "1 active incident",
+                    });
+                  } else if (activeIncidentCount > 1) {
+                    heroBadgeText = t("overview.heroActiveIncidentsCount", {
+                      count: activeIncidentCount,
+                      defaultValue: "{{count}} active incidents",
+                    });
+                  } else if (ongoingMaintenanceCount === 1) {
+                    heroBadgeText = t("overview.heroOneOngoingMaintenance", {
+                      defaultValue: "1 ongoing maintenance",
+                    });
+                  } else if (ongoingMaintenanceCount > 1) {
+                    heroBadgeText = t("overview.heroOngoingMaintenanceCount", {
+                      count: ongoingMaintenanceCount,
+                      defaultValue: "{{count}} ongoing maintenances",
+                    });
+                  } else if (impactedServiceCount === 1) {
+                    heroBadgeText = t("overview.heroOneServiceImpacted", {
+                      defaultValue: "1 service impacted",
+                    });
+                  } else if (impactedServiceCount > 1) {
+                    heroBadgeText = t("overview.heroServicesImpactedCount", {
+                      count: impactedServiceCount,
+                      defaultValue: "{{count}} services impacted",
+                    });
+                  }
+                }
+
+                /*
+                 * No figure when nothing on the page was measured - its
+                 * resources not checked yet, say (issue #8960): the
+                 * banner used to say 100% then.
+                 */
+                const uptimeLabel: string | undefined =
                   currentStatus.isOperationalState &&
                   statusPage?.showOverallUptimePercentOnStatusPage &&
                   overallUptime !== null
@@ -2539,12 +2672,28 @@ const Overview: FunctionComponent<PageComponentProps> = (
                           pageLanguage,
                         ),
                       })
-                    : undefined
-                }
-                textClassName="text-white text-lg flex justify-between w-full"
-                id="overview-alert"
-              />
-            )}
+                    : undefined;
+
+                const uptimeCaption: string | undefined = uptimeLabel
+                  ? t("overview.heroLastDays", {
+                      days: historyDays,
+                      defaultValue: "Last {{days}} days",
+                    })
+                  : undefined;
+
+                return (
+                  <StatusHeroBanner
+                    id="overview-alert"
+                    title={bannerTitle}
+                    subtitle={heroSubtitle}
+                    uptimeLabel={uptimeLabel}
+                    uptimeCaption={uptimeCaption}
+                    badgeText={heroBadgeText}
+                    color={currentStatus.color}
+                    kind={bannerKind}
+                  />
+                );
+              })()}
             {/*
              * Nothing on the page is checked right now: there is no overall
              * status to give, so the banner says so, in gray, rather than
@@ -2555,8 +2704,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
                 statusPageResources,
                 notMonitoredResourceIds,
               ) && (
-                <Alert
-                  size={AlertSize.Large}
+                <StatusHeroBanner
+                  id="overview-alert"
+                  dataTestId="overview-not-monitored-alert"
                   title={
                     // A page nothing on which has been checked yet says so.
                     FrozenMonitorResources.isEveryResourceNotMonitored(
@@ -2567,13 +2717,34 @@ const Overview: FunctionComponent<PageComponentProps> = (
                       : t("overview.noResourcesAreMonitored")
                   }
                   color={NOT_MONITORED_STATUS_COLOR}
-                  doNotShowIcon={true}
-                  textClassName="text-white text-lg flex justify-between w-full"
-                  id="overview-alert"
-                  dataTestId="overview-not-monitored-alert"
+                  kind={StatusHeroBannerKind.NotMonitored}
                 />
               )}
           </div>
+
+          {/* Load Active Announcements directly beneath the overall status hero */}
+          {activeAnnouncements.length > 0 && (
+            <div id="announcements-list">
+              {activeAnnouncements.map(
+                (announcement: StatusPageAnnouncement, i: number) => {
+                  return (
+                    <EventItem
+                      {...getAnnouncementEventItem({
+                        announcement,
+                        statusPageResources,
+                        monitorsInGroup,
+                        isPreviewPage: StatusPageUtil.isPreviewPage(),
+                        isSummary: true,
+                        statusPageId,
+                      })}
+                      isDetailItem={false}
+                      key={i}
+                    />
+                  );
+                },
+              )}
+            </div>
+          )}
 
           {/*
            * Surface active incidents and ongoing scheduled maintenance directly
@@ -2628,31 +2799,47 @@ const Overview: FunctionComponent<PageComponentProps> = (
               </div>
             )}
 
-          {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+          {(StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
             statusPageResourceCount: statusPageResources.length,
             statusPageGroupCount: resourceGroups.length,
-          }) && (
-            <LastUpdated
-              lastRefreshedAt={lastRefreshedAt}
-              isRefreshing={isRefreshing}
-              refreshError={refreshError}
-              onRefreshClick={() => {
-                refreshNow({ isSilent: true });
-              }}
-            />
-          )}
+          }) ||
+            StatusPageResourceSearchUtil.shouldShowSearch({
+              resourceCount: statusPageResources.length,
+              groupCount: resourceGroups.length,
+            })) && (
+            <div
+              data-testid="status-page-services-toolbar"
+              className="status-page-services-toolbar mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+            >
+              {StatusPageGroupNestingLayoutUtil.shouldRenderResourcesSection({
+                statusPageResourceCount: statusPageResources.length,
+                statusPageGroupCount: resourceGroups.length,
+              }) && (
+                <LastUpdated
+                  lastRefreshedAt={lastRefreshedAt}
+                  isRefreshing={isRefreshing}
+                  refreshError={refreshError}
+                  className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:justify-start"
+                  onRefreshClick={() => {
+                    refreshNow({ isSilent: true });
+                  }}
+                />
+              )}
 
-          {StatusPageResourceSearchUtil.shouldShowSearch({
-            resourceCount: statusPageResources.length,
-            groupCount: resourceGroups.length,
-          }) && (
-            <ResourceSearchBox
-              value={searchQuery}
-              onChange={setSearchQuery}
-              matchedCount={searchResult.matchedResourceCount}
-              totalCount={searchResult.totalResourceCount}
-              isPending={searchQuery !== deferredSearchQuery}
-            />
+              {StatusPageResourceSearchUtil.shouldShowSearch({
+                resourceCount: statusPageResources.length,
+                groupCount: resourceGroups.length,
+              }) && (
+                <ResourceSearchBox
+                  value={searchQuery}
+                  onChange={setSearchQuery}
+                  matchedCount={searchResult.matchedResourceCount}
+                  totalCount={searchResult.totalResourceCount}
+                  isPending={searchQuery !== deferredSearchQuery}
+                  className="w-full sm:w-72"
+                />
+              )}
+            </div>
           )}
 
           {/*
@@ -2665,7 +2852,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
             statusPageGroupCount: resourceGroups.length,
           }) && (
             <div
-              className="mt-5 mb-6 space-y-3 sm:space-y-5"
+              className="status-page-resources-stack mt-5 mb-6 space-y-3 sm:space-y-5"
               aria-busy={searchQuery !== deferredSearchQuery}
             >
               {statusPageResources.filter((resource: StatusPageResource) => {
@@ -2680,7 +2867,9 @@ const Overview: FunctionComponent<PageComponentProps> = (
                   <div
                     className={StatusPageGroupNestingLayoutUtil.getResourceListClassName()}
                   >
-                    {getMonitorOverviewListInGroup(null)}
+                    <div className="divide-y divide-gray-100 [&>*:not(:first-child)]:pt-4 [&>*:not(:last-child)]:pb-4 sm:[&>*:not(:first-child)]:pt-5 sm:[&>*:not(:last-child)]:pb-5">
+                      {getMonitorOverviewListInGroup(null)}
+                    </div>
                     {getUptimeTimeAxis({ statusPageGroup: null })}
                   </div>
                 </div>
@@ -2766,7 +2955,7 @@ const Overview: FunctionComponent<PageComponentProps> = (
                                 getStatusPageResourcesByIdPath(statusPageId),
                               )
                               .toString()}
-                            className="rounded-sm font-medium text-indigo-600 hover:text-indigo-500 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-500"
+                            className="rounded-sm font-medium text-gray-900 underline underline-offset-2 hover:text-gray-700 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
                           >
                             {t("overview.noResourcesPreviewLink")}
                           </a>

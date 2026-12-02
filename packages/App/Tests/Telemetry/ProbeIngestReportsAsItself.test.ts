@@ -179,6 +179,15 @@ jest.mock("Common/Server/Services/MonitorProbeService", () => {
   };
 });
 
+jest.mock("Common/Server/Services/NetworkDeviceService", () => {
+  return {
+    __esModule: true,
+    default: {
+      countDevicesDueForPolling: jest.fn(),
+    },
+  };
+});
+
 jest.mock("Common/Server/Services/MonitorService", () => {
   return {
     __esModule: true,
@@ -247,6 +256,7 @@ import ProbeSyslogIngestService from "../../FeatureSet/Telemetry/Services/ProbeS
 import ProbeService from "Common/Server/Services/ProbeService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import MonitorProbeService from "Common/Server/Services/MonitorProbeService";
+import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
 import NetworkFlowDeviceMatcher from "Common/Server/Utils/NetworkFlow/NetworkFlowDeviceMatcher";
 import NetworkFlowIngest from "Common/Server/Utils/NetworkFlow/NetworkFlowIngest";
 
@@ -283,6 +293,11 @@ const projectService: { getOwners: AnyMock } = ProjectService as unknown as {
 const monitorProbeService: { countMonitorProbesDueForProbing: AnyMock } =
   MonitorProbeService as unknown as {
     countMonitorProbesDueForProbing: AnyMock;
+  };
+
+const networkDeviceService: { countDevicesDueForPolling: AnyMock } =
+  NetworkDeviceService as unknown as {
+    countDevicesDueForPolling: AnyMock;
   };
 
 const syslogService: { processSyslogMessages: AnyMock } =
@@ -712,11 +727,17 @@ describe("POST /metrics/queue-size: the count is the sending probe's", () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    networkDeviceService.countDevicesDueForPolling.mockResolvedValue(
+      0 as never,
+    );
   });
 
-  test("counts the authenticated probe's monitors, whatever the body says", async () => {
+  test("counts the authenticated probe's monitors and due network devices, whatever the body says", async () => {
     monitorProbeService.countMonitorProbesDueForProbing.mockResolvedValue(
       3 as never,
+    );
+    networkDeviceService.countDevicesDueForPolling.mockResolvedValue(
+      4 as never,
     );
 
     await callEndpoint(
@@ -727,20 +748,31 @@ describe("POST /metrics/queue-size: the count is the sending probe's", () => {
     expect(
       monitorProbeService.countMonitorProbesDueForProbing,
     ).toHaveBeenCalledTimes(1);
+    expect(
+      networkDeviceService.countDevicesDueForPolling,
+    ).toHaveBeenCalledTimes(1);
 
     const counted: { probeId: ObjectID; dueAt: Date } = monitorProbeService
       .countMonitorProbesDueForProbing.mock.calls[0]![0] as {
       probeId: ObjectID;
       dueAt: Date;
     };
+    const countedDevices: { probeId: ObjectID; dueAt: Date; limit: number } =
+      networkDeviceService.countDevicesDueForPolling.mock.calls[0]![0] as {
+        probeId: ObjectID;
+        dueAt: Date;
+        limit: number;
+      };
 
     expect(counted.probeId.toString()).toBe(SENDER.toString());
+    expect(countedDevices.probeId.toString()).toBe(SENDER.toString());
     // Waiting for more than two minutes, not merely due.
     expect(counted.dueAt.getTime()).toBeLessThan(Date.now() - 60 * 1000);
+    expect(countedDevices.dueAt.getTime()).toBe(counted.dueAt.getTime());
     expect(responseUtil.sendJsonObjectResponse).toHaveBeenCalledWith(
       expect.anything(),
       mockResponse,
-      { queueSize: 3 },
+      { queueSize: 7 },
     );
   });
 
@@ -750,6 +782,9 @@ describe("POST /metrics/queue-size: the count is the sending probe's", () => {
     expectRefused(ProbeConnectionRefusals.unknownProbe);
     expect(
       monitorProbeService.countMonitorProbesDueForProbing,
+    ).not.toHaveBeenCalled();
+    expect(
+      networkDeviceService.countDevicesDueForPolling,
     ).not.toHaveBeenCalled();
   });
 });

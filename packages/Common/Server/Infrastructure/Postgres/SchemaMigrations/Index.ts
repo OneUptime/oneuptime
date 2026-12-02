@@ -1251,6 +1251,13 @@ import { AddScheduledMaintenanceTemplateAffectedResources1809188140002 } from ".
 import { AddApiKeyIsEnabledAndLastUsedAt1809188150000 } from "./1809188150000-AddApiKeyIsEnabledAndLastUsedAt";
 import { AddInstanceIngestLossPeriod1809188160000 } from "./1809188160000-AddInstanceIngestLossPeriod";
 import { AddUserIsPasswordGenerated1809188170000 } from "./1809188170000-AddUserIsPasswordGenerated";
+import { AddTelemetryTotalBudgetsAndRetentionLimits1809188180000 } from "./1809188180000-AddTelemetryTotalBudgetsAndRetentionLimits";
+import { AddStatusPageVisualTheme1809188190000 } from "./1809188190000-AddStatusPageVisualTheme";
+import { AddStatusPageGroupStatusAggregation1809188200000 } from "./1809188200000-AddStatusPageGroupStatusAggregation";
+import { AddMemberOnboardingConfigAndState1809188300000 } from "./1809188300000-AddMemberOnboardingConfigAndState";
+import { AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488 } from "./1809188311488-AddProjectRequireOnCallPolicyWhenDeclaringIncident";
+import { AddAdminUserProfileAndPhoneVerificationPolicy1809188400000 } from "./1809188400000-AddAdminUserProfileAndPhoneVerificationPolicy";
+import { AddEmailRollupPendingFlushIndex1809188410000 } from "./1809188410000-AddEmailRollupPendingFlushIndex";
 
 export default [
   InitialMigration,
@@ -2506,4 +2513,11 @@ export default [
   AddApiKeyIsEnabledAndLastUsedAt1809188150000,
   AddInstanceIngestLossPeriod1809188160000,
   AddUserIsPasswordGenerated1809188170000,
+  AddTelemetryTotalBudgetsAndRetentionLimits1809188180000,
+  AddStatusPageVisualTheme1809188190000,
+  AddStatusPageGroupStatusAggregation1809188200000,
+  AddMemberOnboardingConfigAndState1809188300000,
+  AddProjectRequireOnCallPolicyWhenDeclaringIncident1809188311488,
+  AddAdminUserProfileAndPhoneVerificationPolicy1809188400000,
+  AddEmailRollupPendingFlushIndex1809188410000,
 ];

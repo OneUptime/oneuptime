@@ -159,6 +159,7 @@ Die beiden Felder sind **Gruppenname** (`name`) und **Übergeordnete Gruppe** (`
   - **Gruppenbeschreibung** (`description`) – optionales Markdown, unter der Überschrift gezeigt. Ein Bild darin wird jedem Besucher gezeigt.
   - **Auf Statusseite standardmäßig erweitern** (`isExpandedByDefault`) – standardmäßig an: ob der Abschnitt für Besucher geöffnet oder zugeklappt beginnt.
   - **Aktuellen Gruppenstatus anzeigen** (`showCurrentStatus`) – standardmäßig an. Zeigt einen Status neben der Gruppenüberschrift.
+  - **Statusaggregation** (`statusAggregation`) – standardmäßig **Schlechtester Status**: wie die Gruppe die Status ihrer Ressourcen zusammenfasst (**Schlechtester Status**, **Teilausfall**, **Offline-Schwellenwert** oder **Bester Status**), mit **Offline-Schwellenwert (%)** (`offlineThresholdPercent`), sobald **Offline-Schwellenwert** gewählt ist.
   - **Verfügbarkeit % anzeigen** (`showUptimePercent`) – standardmäßig aus, mit **Verfügbarkeitsgenauigkeit auswählen**, sobald es an ist.
 
 Um eine Gruppe zu ändern, verwenden Sie **Gruppe bearbeiten** im Kopf des Bereichs oder **Gruppe bearbeiten** im Zeilenmenü des Navigators: **Statusseitengruppe bearbeiten** öffnet sich, mit einer Schaltfläche **Änderungen speichern**. Der Kopf des Bereichs zeigt Chips für die Einstellungen, die an sind – **Raster**, **Standardmäßig eingeklappt**, **Verfügbarkeit %** –, sodass Sie sehen, wie eine Gruppe eingerichtet ist, ohne das Formular zu öffnen.
@@ -277,6 +278,8 @@ Starten Sie den Import. Eine Tabelle **Importergebnisse** führt jede Zeile als 
 | `rowAxisValues` | Die Zeilenwerte, für eine Rastergruppe. |
 | `columnAxisLabel` | Den Namen der Spaltendimension, für eine Rastergruppe. |
 | `columnAxisValues` | Die Spaltenwerte, für eine Rastergruppe. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` oder `Best Status`. |
+| `offlineThresholdPercent` | Offline-Prozentsatz (1 bis 100), wenn `statusAggregation` gleich `Threshold` ist. |
 
 Der Import legt Gruppen an, keine Ressourcen: Fügen Sie danach Monitore mit **Monitor hinzufügen**, **Mehrere hinzufügen** oder einer Monitor-Regel hinzu.
 

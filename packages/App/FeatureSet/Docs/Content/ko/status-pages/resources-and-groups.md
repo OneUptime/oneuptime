@@ -159,6 +159,7 @@ flowchart TB
   - **그룹 설명**(`description`): 머리글 아래에 표시되는 선택적 markdown입니다. 그 안의 이미지는 모든 방문자에게 표시됩니다.
   - **기본적으로 상태 페이지에서 펼치기**(`isExpandedByDefault`): 기본값은 켜짐이며, 방문자에게 섹션이 펼쳐진 상태로 시작할지 접힌 상태로 시작할지를 정합니다.
   - **현재 그룹 상태 표시**(`showCurrentStatus`): 기본값은 켜짐입니다. 그룹 머리글 옆에 상태를 표시합니다.
+  - **상태 집계**(`statusAggregation`): 기본값은 **최악 상태**며, 그룹이 리소스 상태를 합치는 방식(**최악 상태**, **부분 장애**, **오프라인 임계값**, 또는 **최상 상태**)을 정합니다. **오프라인 임계값**을 고르면 **Offline Threshold (%)** (`offlineThresholdPercent`)가 나타납니다.
   - **가동 시간 % 표시**(`showUptimePercent`): 기본값은 꺼짐이며, 켜면 **가동 시간 정밀도 선택**이 나타납니다.
 
 그룹을 바꾸려면 창 머리글의 **그룹 편집**이나 탐색기 행 메뉴의 **Edit group**을 사용하세요. **상태 페이지 그룹 편집**이 열리고 **변경 사항 저장** 버튼이 있습니다. 창 머리글에는 켜져 있는 설정(**그리드**, **기본적으로 접힘**, **가동률 %** )이 칩으로 표시되므로, 양식을 열지 않고도 그룹 설정을 알 수 있습니다.
@@ -277,6 +278,8 @@ flowchart TB
 | `rowAxisValues` | 그리드 그룹의 행 값. |
 | `columnAxisLabel` | 그리드 그룹의 열 차원 이름. |
 | `columnAxisValues` | 그리드 그룹의 열 값. |
+| `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` 또는 `Best Status`. |
+| `offlineThresholdPercent` | `statusAggregation`이 `Threshold`일 때의 오프라인 비율(1~100). |
 
 가져오기는 리소스가 아니라 그룹을 만듭니다. 그다음 **모니터 추가**, **여러 개 추가**, 또는 모니터 규칙으로 모니터를 추가하세요.
 

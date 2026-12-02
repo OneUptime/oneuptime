@@ -397,9 +397,12 @@ describe("every Advanced side-menu section starts collapsed", () => {
 
 describe("the sweep finds the product's menus", () => {
   /*
-   * A sample the walk must find, from each app and each way a menu is
-   * written, so a change to the folders or to RENDERS_SIDE_MENU shows up here
-   * instead of as a suite that checks nothing.
+   * A sample the walk must find, from each app that renders the shared
+   * SideMenu and each way a menu is written, so a change to the folders or to
+   * RENDERS_SIDE_MENU shows up here instead of as a suite that checks nothing.
+   * StatusPage/src/Pages/Subscribe/SideMenu.tsx moved to its own flat channel
+   * nav (#11859), though StatusPage stays in APP_SOURCE_DIRS so any shared
+   * SideMenu added there is checked automatically.
    */
   const KNOWN_MENUS: ReadonlyArray<string> = [
     "AdminDashboard/src/Pages/Projects/View/SideMenu.tsx",
@@ -411,7 +414,6 @@ describe("the sweep finds the product's menus", () => {
     "Dashboard/src/Pages/StatusPages/View/AnnouncementSideMenu.tsx",
     "Dashboard/src/Pages/Workflow/SideMenu.tsx",
     "Dashboard/src/Pages/Workflow/View/SideMenu.tsx",
-    "StatusPage/src/Pages/Subscribe/SideMenu.tsx",
   ];
 
   test("finds every app's menus", () => {

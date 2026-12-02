@@ -134,6 +134,7 @@ import useResultTotal, {
 } from "Common/UI/Utils/Telemetry/UseResultTotal";
 import { TelemetryEntityNameMap } from "Common/UI/Utils/Telemetry/TelemetryEntityNames";
 import ServiceType from "Common/Types/Telemetry/ServiceType";
+import { getInventoryItemRoute } from "../../Utils/InventoryItemRoute";
 import {
   applyLogsEntityChipDisplay,
   buildFacetDisplayNames,
@@ -2669,6 +2670,19 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
     disableLiveMode();
   }, [props, timeRange, disableLiveMode]);
 
+  const getEntityRoute: (
+    log: Log,
+    resolvedEntityType?: ServiceType,
+  ) => Route | URL | undefined = useCallback(
+    (log: Log, resolvedEntityType?: ServiceType): Route | URL | undefined => {
+      return getInventoryItemRoute({
+        entityId: log.primaryEntityId,
+        entityType: resolvedEntityType || log.primaryEntityType,
+      });
+    },
+    [],
+  );
+
   const getTraceRoute: (traceId: string) => Route | URL | undefined =
     useCallback((traceId: string): Route | URL | undefined => {
       if (!traceId) {
@@ -3561,6 +3575,7 @@ const DashboardLogsViewer: FunctionComponent<ComponentProps> = (
             onToggle: handleLiveToggle,
             isDisabled: isLiveUpdating,
           }}
+          getEntityRoute={getEntityRoute}
           getTraceRoute={getTraceRoute}
           getSpanRoute={getSpanRoute}
           resolveSpanRoute={resolveSpanRoute}

@@ -843,4 +843,72 @@ describe("SecurityEventsIngestService — alerts sent through a connection (#111
       "crowdsec:5d6c1f7a-2b3e-4c8d-9e0f-1a2b3c4d5e6f",
     );
   });
+
+  test("?connection= for a NeuVector connection defaults the format to neuvector and hands normalized events to PushedConnectionAlerts", async () => {
+    const neuVectorConn: SecurityEventConnection =
+      new SecurityEventConnection();
+    neuVectorConn._id = CONNECTION_ID;
+    neuVectorConn.projectId = PROJECT_ID;
+    neuVectorConn.provider = SecurityEventConnectorProvider.NeuVector;
+    neuVectorConn.isEnabled = true;
+    findConnectionSpy.mockResolvedValue(neuVectorConn);
+
+    const payload: JSONObject = {
+      cluster: "prod-eu-1",
+      name: "Container.Suspicious.Process",
+      level: "Critical",
+      reported_at: EVENT_TIME_ISO,
+      host_name: "worker-01",
+      workload_id: "wl-001",
+      workload_name: "checkout-7d9f",
+      workload_domain: "payments",
+      proc_name: "nc",
+      message: "Reverse shell detected",
+    };
+
+    const req: ExpressRequest = makeIngestRequest({
+      projectId: PROJECT_ID,
+      body: payload,
+      query: { connection: CONNECTION_ID },
+    });
+
+    await SecurityEventsIngestService.ingestSecurityEvents(
+      req,
+      res,
+      nextMock as unknown as NextFunction,
+    );
+
+    expect(nextMock).not.toHaveBeenCalled();
+    expect(req.body).toEqual({
+      events: [payload],
+      format: "neuvector",
+      connectionId: CONNECTION_ID,
+    });
+    expect(getSendEmptySuccessMock()).toHaveBeenCalledWith(req, res);
+
+    await SecurityEventsIngestService.processSecurityEventsFromQueue(
+      makeQueueRequest({
+        events: [payload],
+        format: "neuvector",
+        connectionId: CONNECTION_ID,
+      }),
+    );
+
+    expect(receiveSpy).toHaveBeenCalledTimes(1);
+    const handed: {
+      projectId: ObjectID;
+      connection: SecurityEventConnection;
+      events: Array<NormalizedSecurityEvent>;
+    } = receiveSpy.mock.calls[0]![0] as {
+      projectId: ObjectID;
+      connection: SecurityEventConnection;
+      events: Array<NormalizedSecurityEvent>;
+    };
+    expect(handed.connection.provider).toBe(
+      SecurityEventConnectorProvider.NeuVector,
+    );
+    expect(handed.events).toHaveLength(1);
+    expect(handed.events[0]!.classUid).toBe(2004);
+    expect(handed.events[0]!.principalHost).toBe("worker-01");
+  });
 });

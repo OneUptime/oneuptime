@@ -398,3 +398,37 @@ export function getProjectSelectionNavigationDecision(
     routePath: targetRoutePath,
   };
 }
+
+export interface ProjectIdLike {
+  _id?: { toString: () => string } | string | undefined;
+}
+
+/**
+ * Resolve a project from the user's loaded project list when the browser URL
+ * moves into a different project's route (for example, opening an incident or
+ * alert from a global cross-project inbox) without going through ProjectPicker.
+ * Returns null when the URL carries no project id, already matches the
+ * currently selected project, or refers to a project outside `projects`.
+ */
+export function getProjectToSyncFromUrl<T extends ProjectIdLike>(input: {
+  urlProjectId: string | null;
+  selectedProjectId: string | null;
+  projects: ReadonlyArray<T>;
+}): T | null {
+  if (!input.urlProjectId) {
+    return null;
+  }
+
+  if (
+    input.selectedProjectId &&
+    input.selectedProjectId === input.urlProjectId
+  ) {
+    return null;
+  }
+
+  const matched: T | undefined = input.projects.find((project: T): boolean => {
+    return project?._id?.toString() === input.urlProjectId;
+  });
+
+  return matched || null;
+}

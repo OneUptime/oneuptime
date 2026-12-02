@@ -744,6 +744,16 @@ export function getStepSettingsFields(
       ),
     ),
     connectionField(
+      SecurityEventConnectorProvider.NeuVector,
+      [
+        SecurityPlaybookActionType.QuarantineNeuVectorWorkload,
+        SecurityPlaybookActionType.UnquarantineNeuVectorWorkload,
+      ],
+      translationKey(
+        "The NeuVector connection to act through. Add its Controller URL and API key under Sources > Connections.",
+      ),
+    ),
+    connectionField(
       SecurityEventConnectorProvider.MicrosoftEntraId,
       [
         SecurityPlaybookActionType.DisableEntraIdUser,

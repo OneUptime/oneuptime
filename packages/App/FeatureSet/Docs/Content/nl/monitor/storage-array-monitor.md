@@ -6,6 +6,10 @@ Hij werkt ook met Dell PowerStore (`dell.powerstore`), op basis van de reeksen `
 
 Hij werkt ook met Dell PowerScale (`dell.powerscale`), op basis van de reeksen `powerscale_*` van Dell.
 
+Hij werkt ook met HPE 3PAR / Primera / Alletra (`hpe.3par`), op basis van de reeksen `hpewsapi_*` van OneUptime die via de Web Services API van HPE worden gelezen.
+
+Hij werkt ook met HPE Alletra 6000 / Nimble (`hpe.nimble`), op basis van de reeksen `hpenimble_*` van OneUptime die via de Nimble OS REST API worden gelezen.
+
 :::cards
 - [De monitor maken](#een-opslagarray-monitor-maken): Zes stappen in het dashboard.
 - [Templates](#kant-en-klare-waarschuwingstemplates): Kant-en-klare waarschuwingen, één incident per volume, host, appliance of component.
@@ -17,7 +21,7 @@ Hij werkt ook met Dell PowerScale (`dell.powerscale`), op basis van de reeksen `
 
 De OneUptime Storage Array Agent draait op een machine die de beheerinterface van de array kan bereiken. Hij leest de metrieken van de array met een alleen-lezen API-token (die van een PowerScale via SNMP, met een alleen-lezen-community of een SNMPv3-gebruiker), labelt ze met de naam van de array, `storage.array.name`, en het platform ervan, `storage.system`, en stuurt ze via OTLP naar OneUptime. De eerste gegevens registreren de array.
 
-Een Dell PowerMax (`dell.powermax`) heeft geen agent nodig: een OneUptime-sonde meldt zich elke 5 minuten met een alleen-lezenaccount aan bij Unisphere for PowerMax en stuurt elke array die deze beheert op dezelfde manier, genoemd naar zijn Symmetrix ID totdat je hem hernoemt ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)).
+Een Dell PowerMax (`dell.powermax`) heeft geen agent nodig: een OneUptime-sonde meldt zich elke 5 minuten met een alleen-lezenaccount aan bij Unisphere for PowerMax en stuurt elke array die deze beheert op dezelfde manier, genoemd naar zijn Symmetrix ID totdat je hem hernoemt ([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)). HPE 3PAR / Primera / Alletra (`hpe.3par`) via WSAPI met een `browse`-gebruiker ([HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)) en HPE Alletra 6000 / Nimble (`hpe.nimble`) via de Nimble OS REST API met een `guest`-gebruiker ([HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)) werken op dezelfde manier.
 
 Een opslagarray-monitor hoort bij één array. Elke minuut voert hij zijn query uit op de metrieken van die array en vergelijkt hij het resultaat met zijn criteria.
 
@@ -39,7 +43,7 @@ flowchart TB
 
 - **Installeer de Storage Array Agent** waar hij de array via HTTPS kan bereiken, met het API-token van een gebruiker die de rol **readonly** van de array heeft. De [handleiding van de Storage Array Agent](/docs/telemetry/storage-arrays) behandelt de gebruiker, het token en de installatie, via `ONEUPTIME_URL`, `ONEUPTIME_INGESTION_KEY`, `STORAGE_ARRAY_NAME`, en het adres en het token van de array (`PURE_FA_ENDPOINT` en `PURE_FA_API_TOKEN`, of `PURE_FB_ENDPOINT` en `PURE_FB_API_TOKEN`), of voor ONTAP het adres van het cluster en een alleen-lezen REST-gebruiker (`NETAPP_ONTAP_ENDPOINT`, `NETAPP_ONTAP_USERNAME` en `NETAPP_ONTAP_PASSWORD`).
 - **Controleer of de array geregistreerd is.** Hij verschijnt onder **Producten → Infrastructuur → Opslagarrays → Alle opslagarrays**, genoemd naar de `STORAGE_ARRAY_NAME` van de agent, ongeveer een minuut na de eerste uitlezing.
-- **Voor een Dell PowerMax** verbind je in plaats daarvan de Unisphere for PowerMax die hem beheert onder **Producten → Infrastructuur → Opslagarrays → Verbindingen**, zoals [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax) uitlegt.
+- **Voor een Dell PowerMax, HPE 3PAR / Primera / Alletra of HPE Alletra 6000 / Nimble** verbind je in plaats daarvan de server of het array onder **Producten → Infrastructuur → Opslagarrays → Verbindingen**, zoals [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax), [HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) en [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble) uitleggen.
 
 ## Een opslagarray-monitor maken
 
@@ -81,10 +85,10 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en evalueert
 | Veld | Tabblad | Wat het doet |
 | --- | --- | --- |
 | **Opslagarray** | Alle | Verplicht. Beperkt elke query tot `resource.storage.array.name`, zodat twee arrays die allebei een volume `vol-01` hebben nooit door elkaar lopen. |
-| **Volume** | Custom Metric, Geavanceerd | Eén volume: op een FlashArray via het label `name`, zoals `vol-db-01` (een volume in een pod of een volumegroep heet `pod::volume` of `group/volume`); op ONTAP via het label `volume`, dat twee SVM's kunnen delen; op een PowerMax via het label `volume`, zijn apparaat-ID, zoals `00847`. |
-| **Host** | Custom Metric, Geavanceerd | Alleen FlashArray. Eén host zoals de array hem kent, via het label `host`, zoals `esxi-01`. |
+| **Volume** | Custom Metric, Geavanceerd | Eén volume: op een FlashArray via het label `name`, zoals `vol-db-01` (een volume in een pod of een volumegroep heet `pod::volume` of `group/volume`); op ONTAP via het label `volume`, dat twee SVM's kunnen delen; op een PowerMax via het label `volume`, zijn apparaat-ID, zoals `00847`; op HPE 3PAR / Primera / Alletra en HPE Alletra 6000 / Nimble via het label `volume`. |
+| **Host** | Custom Metric, Geavanceerd | FlashArray, HPE 3PAR / Primera / Alletra en HPE Alletra 6000 / Nimble. Eén host of initiatorgroep zoals de array hem kent, via het label `host`, zoals `esxi-01`. |
 | **Pod** | Custom Metric, Geavanceerd | Alleen FlashArray. Eén ActiveCluster- of ActiveDR-pod, via het label `name`, of `local_pod` op reeksen van replicakoppelingen. |
-| **Hardwarecomponent** | Custom Metric, Geavanceerd | Eén hardwarecomponent, zoals `CH0.BAY1` of `CT0`: het label `component_name` op een FlashArray, `name` op een FlashBlade, op ONTAP het label waarmee de reeks het component benoemt (`node`, `disk`, `shelf` of `port`), en `component` op een PowerMax, een director zoals `FA-1D` of een poort zoals `FA-1D:4`. Op een PowerScale een node via het label `node`, zoals `ps-prod-2`. |
+| **Hardwarecomponent** | Custom Metric, Geavanceerd | Eén hardwarecomponent, zoals `CH0.BAY1` of `CT0`: het label `component_name` op een FlashArray, `name` op een FlashBlade, op ONTAP het label waarmee de reeks het component benoemt (`node`, `disk`, `shelf` of `port`), en `component` op een PowerMax (een director zoals `FA-1D` of een poort zoals `FA-1D:4`), HPE 3PAR / Primera / Alletra (een node, fysieke schijf of `node:slot:port`-poort) en HPE Alletra 6000 / Nimble (een controller, fysieke schijf, shelf of poort). Op een PowerScale een node via het label `node`, zoals `ps-prod-2`. |
 | **Bestandssysteem** | Custom Metric, Geavanceerd | FlashBlade en PowerScale. Eén bestandssysteem via het label `name` op een FlashBlade; één quotum via het label `quota` op een PowerScale, zoals `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Geavanceerd | Alleen FlashBlade. Eén objectopslagbucket, via het label `name`. |
 | **Storage Array Metric** | Custom Metric | Eén metriek uit de [catalogus](#verzamelde-metrieken). Het formulier voegt het labelfilter toe dat haar betekenis geeft, en groepeert haar op het object dat ze beschrijft, zodat elk volume, elke host of elk component afzonderlijk wordt beoordeeld. |
@@ -138,7 +142,7 @@ Een toestand als getal gaat af wanneer elke meting in het venster onder 1 ligt, 
 
 ## Kant-en-klare waarschuwingstemplates
 
-OneUptime levert 93 templates — 12 voor FlashArray, 8 voor FlashBlade, 16 voor PowerStore, 31 voor ONTAP, 13 voor PowerMax en 13 voor PowerScale — en de lijst onder **Waarover te waarschuwen** biedt die voor het platform van de array aan. Elk template bouwt een volledige monitor: de metriekquery, de labelfilters, een groepering op het eigen label van het object, een criterium dat afgaat en een dat herstelt. Drempels zijn startpunten die je kunt aanpassen.
+OneUptime levert 122 templates — 12 voor FlashArray, 8 voor FlashBlade, 16 voor PowerStore, 31 voor ONTAP, 13 voor PowerMax, 13 voor PowerScale, 15 voor 3PAR / Primera / Alletra en 14 voor Alletra 6000 / Nimble — en de lijst onder **Waarover te waarschuwen** biedt die voor het platform van de array aan. Elk template bouwt een volledige monitor: de metriekquery, de labelfilters, een groepering op het eigen label van het object, een criterium dat afgaat en een dat herstelt. Drempels zijn startpunten die je kunt aanpassen.
 
 Een criterium gaat alleen af als de voorwaarde geldt voor **elke** waarde in zijn venster, behalve bij een EMS-template van ONTAP: Harvest exporteert een gebeurtenis voor één opvraging, dus één meting is genoeg. Een monitor die afging op een drempel voor capaciteit, latentie, achterstand of verhouding herstelt pas 10 % voorbij die drempel, zodat een waarde die rond de drempel schommelt niet heen en weer springt. De templates voor waarschuwingen, hardware en connectiviteit gaan af zodra een toestand hun hele venster van 5 minuten zichtbaar was, en herstellen ongeveer 5 minuten nadat die verdwenen is.
 
@@ -275,6 +279,45 @@ De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun t
 | Quota Full | Capaciteit | Kritiek | `powerscale_quota_used_percent`, Max per `quota`, laatste 5 minuten | ≥ 100 — schrijfacties onder het pad van het quotum mislukken bij een harde limiet. Eén incident per quotum; herstelt bij < 90 |
 | High Protocol Latency | Prestaties | Waarschuwing | `powerscale_protocol_latency_microseconds`, Max per `protocol`, laatste 10 minuten | > 20000 µs (20 ms) op de traagste node. Eén incident per protocol; herstelt bij ≤ 18000 |
 
+### 3PAR / Primera / Alletra
+
+| Template | Categorie | Ernst | Houdt in de gaten | Gaat af als |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Beschikbaarheid | Kritiek | `hpewsapi_array_info`, Count, laatste 10 minuten | Geen gegevens gedurende het hele venster — de sonde verzamelt de array niet meer: de verbinding ervan mislukt (de pagina ervan onder **Verbindingen** zegt waarom), de sonde is niet verbonden, of WSAPI antwoordt niet meer; herstelt als er weer gegevens binnenkomen |
+| Critical HPE Array Alert | Arraygezondheid | Kritiek | `hpewsapi_alert_open` gefilterd op `severity=critical`, Max per `description`, laatste 10 minuten | > 0 — de array heeft een openstaande, niet-bevestigde Fatal-, Critical- of Major-waarschuwing. Eén incident per waarschuwing; herstelt als de waarschuwing wordt opgelost of bevestigd |
+| Warning HPE Array Alert | Arraygezondheid | Waarschuwing | `hpewsapi_alert_open` gefilterd op `severity=warning`, Max per `description`, laatste 10 minuten | > 0 — de array heeft een openstaande, niet-bevestigde Minor- of Degraded-waarschuwing. Eén incident per waarschuwing; herstelt als de waarschuwing wordt opgelost of bevestigd |
+| Controller Node Offline | Hardware | Kritiek | `hpewsapi_node_offline`, Max per `component`, laatste 10 minuten | > 0 — een controllernode is offline, gedegradeerd of defect, waardoor cacheredundantie en hostpaden op die node wegvallen. Eén incident per controllernode; herstelt als de node weer online is |
+| Physical Drive Failed or Degraded | Hardware | Kritiek | `hpewsapi_disk_unhealthy`, Max per `component`, laatste 10 minuten | > 0 — een fysieke schijf is gedegradeerd of defect. Eén incident per schijf; herstelt als de schijf weer normaal is |
+| Port Down | Hardware | Waarschuwing | `hpewsapi_port_offline`, Max per `component`, laatste 10 minuten | > 0 — een geconfigureerde host-, schijf- of Remote Copy-poort is niet gereed. Vrije poorten worden genegeerd. Eén incident per poort; herstelt als de poort weer gereed is |
+| CPG Degraded or Failed | Arraygezondheid | Kritiek | `hpewsapi_cpg_not_normal`, Max per `cpg`, laatste 10 minuten | > 0 — een Common Provisioning Group is gedegradeerd of defect. Eén incident per CPG; herstelt als die weer normaal meldt |
+| Array Capacity Above 80% | Capaciteit | Waarschuwing | `hpewsapi_array_capacity_used_percent`, Max, laatste 15 minuten | > 80 — de array raakt vol over al zijn schijflagen; herstelt bij ≤ 72 |
+| Array Capacity Above 90% | Capaciteit | Kritiek | `hpewsapi_array_capacity_used_percent`, Max, laatste 15 minuten | > 90 — thin volumes weigeren nieuwe schrijfacties zodra vrije chunklets opraken; herstelt bij ≤ 81 |
+| Failed Physical Capacity Detected | Hardware | Kritiek | `hpewsapi_array_capacity_failed_bytes`, Max, laatste 10 minuten | > 0 — de array meldt niet-beschikbare capaciteit door defecte schijven of chunklets; herstelt bij ≤ 0 |
+| CPG Growth Limit Above 80% | Capaciteit | Waarschuwing | `hpewsapi_cpg_capacity_used_percent`, Max per `cpg`, laatste 15 minuten | > 80 — een Common Provisioning Group heeft meer dan 80% van zijn groeilimiet gebruikt. Eén incident per CPG; herstelt bij ≤ 72 |
+| Remote Copy Group Not Replicating | Replicatie | Kritiek | `hpewsapi_rcg_not_healthy`, Max per `rcg`, laatste 10 minuten | > 0 — een Remote Copy-groep is gestopt, in failsafe, in logging, niet synchroon of verouderd. Eén incident per groep; herstelt als de replicatie gezond is |
+| High Read Latency | Prestaties | Waarschuwing | `hpewsapi_array_latency_usec` gefilterd op `operation=read`, Avg, laatste 15 minuten | > 5000 µs (5 ms) — leesacties van hosts duren gemiddeld meer dan 5 ms op de hele array; herstelt bij ≤ 4500 |
+| High Write Latency | Prestaties | Waarschuwing | `hpewsapi_array_latency_usec` gefilterd op `operation=write`, Avg, laatste 15 minuten | > 5000 µs (5 ms) — schrijfacties van hosts duren gemiddeld meer dan 5 ms op de hele array; herstelt bij ≤ 4500 |
+| High Controller CPU Utilization | Prestaties | Waarschuwing | `hpewsapi_array_cpu_busy_percent`, Avg, laatste 15 minuten | > 85 — het piek-CPU-gebruik van een controllernode blijft boven 85% bezet; herstelt bij ≤ 76.5 |
+
+### Alletra 6000 / Nimble
+
+| Template | Categorie | Ernst | Houdt in de gaten | Gaat af als |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | Beschikbaarheid | Kritiek | `hpenimble_array_info`, Count, laatste 10 minuten | Geen gegevens gedurende het hele venster — de sonde verzamelt de arraygroep niet meer: de verbinding ervan mislukt (de pagina ervan onder **Verbindingen** zegt waarom), de sonde is niet verbonden, of poort 5392 antwoordt niet meer; herstelt als er weer gegevens binnenkomen |
+| Critical Nimble Alarm | Arraygezondheid | Kritiek | `hpenimble_alarm_open` gefilterd op `severity=critical`, Max per `description`, laatste 10 minuten | > 0 — de arraygroep heeft een openstaand, niet-bevestigd kritiek alarm. Eén incident per alarm; herstelt als het alarm wordt bevestigd of gesloten |
+| Warning Nimble Alarm | Arraygezondheid | Waarschuwing | `hpenimble_alarm_open` gefilterd op `severity=warning`, Max per `description`, laatste 10 minuten | > 0 — de arraygroep heeft een openstaand, niet-bevestigd waarschuwingsalarm. Eén incident per alarm; herstelt als het alarm wordt bevestigd of gesloten |
+| Controller Unhealthy | Hardware | Kritiek | `hpenimble_controller_unhealthy`, Max per `component`, laatste 10 minuten | > 0 — een controller meldt een gedegradeerde of defecte toestand, of een voedings-, ventilator-, temperatuur- of NVDIMM-probleem. Eén incident per controller; herstelt als die weer gezond is |
+| Controller Temperature Above 65 °C | Hardware | Waarschuwing | `hpenimble_controller_temperature_celsius`, Max per `component`, laatste 10 minuten | > 65 — een temperatuursensor van een controller blijft boven 65 °C; herstelt bij ≤ 58.5 |
+| Physical Drive Failed or Degraded | Hardware | Kritiek | `hpenimble_disk_unhealthy`, Max per `component`, laatste 10 minuten | > 0 — een fysieke SSD of HDD is defect, foutief of gedegradeerd. Eén incident per schijf; herstelt als die vervangen of gezond is |
+| Drive Shelf Unhealthy | Hardware | Kritiek | `hpenimble_shelf_unhealthy`, Max per `component`, laatste 10 minuten | > 0 — een hoofd- of uitbreidingsschijfshelf meldt een PSU-, ventilator-, temperatuur- of behuizingsfout. Eén incident per shelf; herstelt als die gezond is |
+| Network or FC Port Down | Hardware | Waarschuwing | `hpenimble_port_offline`, Max per `component`, laatste 10 minuten | > 0 — een geconfigureerde Ethernet-interface of Fibre Channel-poort heeft de link verloren. Niet-geconfigureerde poorten worden genegeerd. Eén incident per poort; herstelt als de link weer actief is |
+| Array Capacity Above 80% | Capaciteit | Waarschuwing | `hpenimble_array_capacity_used_percent`, Max, laatste 15 minuten | > 80 — de bruikbare opslagcapaciteit in de groep overschrijdt 80%; herstelt bij ≤ 72 |
+| Array Capacity Above 90% | Capaciteit | Kritiek | `hpenimble_array_capacity_used_percent`, Max, laatste 15 minuten | > 90 — de bruikbare opslagcapaciteit in de groep overschrijdt 90%; herstelt bij ≤ 81 |
+| Pool Capacity Above 85% | Capaciteit | Waarschuwing | `hpenimble_pool_capacity_used_percent`, Max per `pool`, laatste 15 minuten | > 85 — een opslagpool overschrijdt 85% van zijn bruikbare capaciteit. Eén incident per pool; herstelt bij ≤ 76.5 |
+| Replication Partner Unhealthy | Replicatie | Kritiek | `hpenimble_partner_unhealthy`, Max per `partner`, laatste 10 minuten | > 0 — een replicatiepartner is onbereikbaar, gepauzeerd of meldt een synchronisatiefout. Eén incident per partner; herstelt als die bereikbaar is en synchroniseert |
+| High Read Latency | Prestaties | Waarschuwing | `hpenimble_array_latency_usec` gefilterd op `operation=read`, Avg, laatste 15 minuten | > 10000 µs (10 ms) — de leeslatentie van de array is over 15 minuten gemiddeld hoger dan 10 ms; herstelt bij ≤ 9000 |
+| High Write Latency | Prestaties | Waarschuwing | `hpenimble_array_latency_usec` gefilterd op `operation=write`, Avg, laatste 15 minuten | > 10000 µs (10 ms) — de schrijflatentie van de array is over 15 minuten gemiddeld hoger dan 10 ms; herstelt bij ≤ 9000 |
+
 **Ernst** is het label dat de keuzelijst toont. Het incident en de waarschuwing die een template maakt, beginnen op de zwaarste incident- en waarschuwingsernst van je project; wijzig ze in het criterium.
 
 - **Array Stopped Reporting** telt de identiteitsreeks van het platform (`purefa_info` of `purefb_info`, die elk endpoint dat de agent uitleest bij elke uitlezing exporteert, of `powermax_array_info`, dat elke PowerMax-verzameling schrijft); die van een PowerScale is `powerscale_cluster_health`, die de bevraging van het cluster door de agent elke minuut stuurt. Als er geen gegevens meer komen, hebben de andere templates niets om te vergelijken en houden ze hun laatste status, dus dit is het template dat het je laat weten.
@@ -305,6 +348,10 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powermax_array_performance_collection` | — | PowerMax | `count` | 1 zolang Unisphere prestatiegegevens per 5 minuten voor de array verzamelt, 0 zolang dat niet gebeurt. Staat het uit, dan toont OneUptime nog steeds de inventaris en waarschuwingen van de array, maar geen prestatiegrafieken. Zet het aan in Unisphere via Settings > Performance > System Registrations |
 | `powerscale_cluster_health` | — | PowerScale | — | De gezondheid die OneFS voor het cluster meldt: 0 is OK, 1 vraagt aandacht, 2 is uitgevallen en 3 is ongeldig. Neem het maximum om elke verandering te zien |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | Hoeveel nodes van het cluster offline zijn; het label `offline_nodes` somt hun logische nodenummers op |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | Eén reeks per openstaande, niet-bevestigde waarschuwing die de array via WSAPI meldt (waarde 1), Minor of erger, met de labels `severity`, `component`, `message_code` en `description` |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 1 wanneer hogeresolutie-prestatiegegevens van System Reporter van de array zijn gelezen, 0 wanneer die niet beschikbaar zijn of geen monsters opleveren |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | Eén reeks per Common Provisioning Group waarvan de status gedegradeerd of defect is (waarde 1), op het label `cpg` |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | Eén reeks per openstaand, niet-bevestigd alarm gemeld via de Nimble OS REST API (waarde 1), waarschuwing of kritiek, met de labels `severity`, `category`, `object_name` en `description` |
 
 ### Capaciteit
 
@@ -346,6 +393,27 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | De grootte van `/ifs` over het hele cluster |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | Het gebruik van elk quotum als aandeel van zijn harde limiet, of van zijn zachte limiet als het geen harde heeft (het label `limit` zegt welke) — groepeer op `quota` |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | Wat elk quotum bevat, zoals OneFS het aan het quotum toerekent |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Aandeel van de totale bruikbare capaciteit van de array dat momenteel is toegewezen, in procenten |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Totale capaciteit van de array over alle schijflagen, in bytes |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Toegewezen capaciteit over volumes, CPG's en systeemmetadata, in bytes |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Resterende niet-toegewezen vrije capaciteit op de array, in bytes |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Fysieke capaciteit die niet beschikbaar is door defecte schijven of chunklets, in bytes |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Gecombineerde deduplicatie- en compressieverhouding zoals gemeld door de array |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | Compactieverhouding door thin provisioning en nuldetectie zoals gemeld door de array |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | Aandeel van de groeilimiet (of toegewezen poolgrootte) van elke Common Provisioning Group dat momenteel wordt gebruikt, op het label `cpg` |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Gebruikte ruimte in elke Common Provisioning Group over gebruikers-, snapshot- en beheertoewijzingen, op het label `cpg` |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Totale ruimte die is toegewezen aan elke Common Provisioning Group, op het label `cpg` |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Aandeel van de bruikbare capaciteit dat momenteel wordt verbruikt door gecomprimeerde volumes en snapshots in de groep, in procenten |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Totale bruikbare opslagcapaciteit van de arraygroep, in bytes |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Fysieke capaciteit verbruikt door gecomprimeerde volumes en snapshots in de groep, in bytes |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | Resterende bruikbare capaciteit beschikbaar voor nieuwe schrijfacties in de groep, in bytes |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Gecomprimeerde fysieke capaciteit verbruikt door snapshots in de groep, in bytes |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Gecombineerde deduplicatie- en compressiedatareductieverhouding in de groep |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | Inline compressieverhouding in de groep |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | Inline deduplicatieverhouding in de groep |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | Aandeel van de bruikbare capaciteit van elke opslagpool dat momenteel wordt verbruikt, op het label `pool` |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | Totale bruikbare capaciteit van elke opslagpool, op het label `pool` |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Fysieke capaciteit verbruikt in elke opslagpool, op het label `pool` |
 
 ### Prestaties
 
@@ -413,6 +481,19 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | Bewerkingen per seconde per protocol op elke node; het maximum is de drukste node |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | Bytes per seconde die clients via elk protocol naar elke node sturen: schrijfbewerkingen en verzoeken |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | Bytes per seconde die elke node via elk protocol naar clients stuurt: leesbewerkingen en antwoorden |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | IOPS-gewogen gemiddelde leesservicetijd van hosts over de hele array, in microseconden, uit System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | IOPS-gewogen gemiddelde schrijfservicetijd van hosts over de hele array, in microseconden, uit System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totaal aantal leesbewerkingen van hosts per seconde over de hele array, uit System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totaal aantal schrijfbewerkingen van hosts per seconde over de hele array, uit System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per seconde die hosts van de array lezen, uit System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per seconde die hosts naar de array schrijven, uit System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Piek-CPU-bezetting van controllernodes over de hele array, in procenten, uit System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | IOPS-gewogen gemiddelde leeslatentie over de hele array in de laatste 5 minuten, in microseconden |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | IOPS-gewogen gemiddelde schrijflatentie over de hele array in de laatste 5 minuten, in microseconden |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Totaal aantal lees-I/O-bewerkingen per seconde over de hele array in de laatste 5 minuten |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Totaal aantal schrijf-I/O-bewerkingen per seconde over de hele array in de laatste 5 minuten |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Totale leesbandbreedte over de hele array in de laatste 5 minuten, in bytes per seconde |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Totale schrijfbandbreedte over de hele array in de laatste 5 minuten, in bytes per seconde |
 
 ### Volumes
 
@@ -481,6 +562,23 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | Gemiddelde tijd van een I/O per volume, in microseconden, op het label volume. Unisphere meldt dit alleen voor volumes van opslaggroepen die voor realtime verzameling zijn geregistreerd |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | Host-I/O's per seconde per volume, op het label volume, voor volumes van opslaggroepen die voor realtime verzameling zijn geregistreerd |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | De capaciteit die elk volume gebruikt, in bytes, op het label volume |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Gemiddelde leesservicetijd van elk virtueel volume, in microseconden, op het label `volume` |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | Gemiddelde schrijfservicetijd van elk virtueel volume, in microseconden, op het label `volume` |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Lees-I/O's per seconde voor elk virtueel volume, op het label `volume` |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Schrijf-I/O's per seconde voor elk virtueel volume, op het label `volume` |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per seconde gelezen uit elk virtueel volume, op het label `volume` |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per seconde geschreven naar elk virtueel volume, op het label `volume` |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | Gebruikte ruimte door elk virtueel volume over gebruikers-, snapshot- en beheerruimte, op het label `volume` |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | Toegewezen grootte van elk volume, op het label `volume` |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Gecomprimeerde fysieke ruimte verbruikt door elk volume en zijn snapshots, op het label `volume` |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | Gecomprimeerde ruimte verbruikt door snapshots van elk volume, op het label `volume` |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | Effectieve datareductieverhouding voor elk volume, op het label `volume` |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Gemiddelde leeslatentie over 5 minuten voor elk volume, in microseconden, op het label `volume` |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | Gemiddelde schrijflatentie over 5 minuten voor elk volume, in microseconden, op het label `volume` |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | Gemiddelde lees-IOPS over 5 minuten voor elk volume, op het label `volume` |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | Gemiddelde schrijf-IOPS over 5 minuten voor elk volume, op het label `volume` |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Gemiddelde leesbandbreedte over 5 minuten voor elk volume, in bytes per seconde, op het label `volume` |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | Gemiddelde schrijfbandbreedte over 5 minuten voor elk volume, in bytes per seconde, op het label `volume` |
 
 ### Hosts
 
@@ -491,6 +589,8 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `purefa_host_performance_latency_usec`    | `dimension=usec_per_write_op` | FlashArray | `µs`    | Gemiddelde schrijflatentie die elke host ziet                                                                                                  |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec`     | FlashArray | `ops/s` | Leesoperaties per seconde van elke host                                                                                                        |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec`    | FlashArray | `ops/s` | Schrijfoperaties per seconde van elke host                                                                                                     |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | Aantal actieve Fibre Channel- en iSCSI-initiatorpaden dat voor elke host is aangemeld, op het label `host` |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | Aantal Fibre Channel- of iSCSI-initiators geregistreerd in elke initiatorgroep, op het label `host` |
 
 ### Replicatie
 
@@ -511,6 +611,8 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | Hoe ver de externe kopie van elke asynchrone SRDF-groep achterloopt, in seconden, op het label srdf_group. Een failover nu zou de schrijfacties van die tijd verliezen |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | Bytes per seconde die elke SRDF-groep naar zijn externe array verzendt, op het label srdf_group |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | Gemiddelde tijd die een gerepliceerde schrijfactie nodig heeft om de externe array te bereiken, per SRDF-groep, in microseconden, op het label srdf_group |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | Eén reeks per Remote Copy-groep waarvan de status gestopt, in failsafe of in logging is, of waarvan de synchronisatiestatus niet synchroon of verouderd is (waarde 1), op het label `rcg` |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | Eén reeks per replicatiepartner die onbereikbaar of gepauzeerd is of een synchronisatiefout meldt (waarde 1), op het label `partner` |
 
 ### Hardware
 
@@ -580,6 +682,21 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | De meetwaarde van elke temperatuursensor op elke node; het maximum per node is de heetste sensor |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | De snelheid van elke ventilator op elke node; het minimum vindt een ventilator die vertraagt |
 | `powerscale_interface_status` | — | PowerScale | — | De toestand van elke nodepoort: 1 is actief, 2 is inactief, 7 is inactief onder de poort (geen link); `admin_status` is 1 voor een poort die actief hoort te zijn |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | Eén reeks per controllernode die offline, gedegradeerd of defect is (waarde 1), op het label `component` |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | CPU-bezetting van elke controllernode, in procenten, op het label `component` |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | Eén reeks per fysieke schijf waarvan de status gedegradeerd of defect is (waarde 1), op het label `component` |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | Gemelde temperatuur van elke fysieke schijf, in graden Celsius, op het label `component` |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | Eén reeks per geconfigureerde host-, schijf- of Remote Copy-poort waarvan de linkstatus niet gereed is (waarde 1), op het label `component` (vrije poorten genegeerd) |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | Bezettingspercentage van elke controllerpoort, in procenten, op het label `component` |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | Totaal aantal I/O-bewerkingen per seconde via elke controllerpoort, op het label `component` |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per seconde gelezen via elke controllerpoort, op het label `component` |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | Bytes per seconde geschreven via elke controllerpoort, op het label `component` |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | Eén reeks per controller waarvan de status, voeding, ventilator, temperatuur of NVDIMM-batterij gedegradeerd of defect is (waarde 1), op het label `component` |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Hoogste temperatuursensorwaarde op elke controller, in graden Celsius, op het label `component` |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | Eén reeks per fysieke SSD of HDD waarvan de status of RAID-status defect, foutief of gedegradeerd is (waarde 1), op het label `component` |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | Gemelde temperatuur van elke fysieke schijf, in graden Celsius, op het label `component` |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | Eén reeks per schijfshelf waarvan de behuizings-, voedings-, ventilator- of temperatuurstatus gedegradeerd of defect is (waarde 1), op het label `component` |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | Eén reeks per geconfigureerde Ethernet-interface of Fibre Channel-poort waarvan de link omlaag is (waarde 1), op het label `component` (niet-geconfigureerde poorten genegeerd) |
 
 ### Bestandssystemen
 

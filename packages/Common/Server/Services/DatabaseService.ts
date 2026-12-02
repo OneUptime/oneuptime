@@ -104,7 +104,17 @@ import logger, { LogAttributes } from "../Utils/Logger";
 import ConfigLogLevel from "../Types/ConfigLogLevel";
 import BaseService from "./BaseService";
 import BaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import GlobalConfig from "../../Models/DatabaseModels/GlobalConfig";
 import Label from "../../Models/DatabaseModels/Label";
+import Project from "../../Models/DatabaseModels/Project";
+import { TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES } from "../Enterprise/EnterpriseEdition";
+import {
+  EffectiveTelemetryRetentionMaximum,
+  getTelemetryRetentionConfigAgainstMaxProblem,
+  getTelemetryRetentionDaysAgainstMaxProblem,
+  readTelemetryRetentionLimitDays,
+  resolveEffectiveTelemetryRetentionMaximum,
+} from "../../Types/Telemetry/TelemetryRetentionLimits";
 import RelationOnlyRuleBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/RelationOnlyRuleBaseModel";
 import RuleBaseModel from "../../Models/DatabaseModels/DatabaseBaseModel/RuleBaseModel";
 import RulePatternMatchUtil from "../../Utils/Rules/RulePatternMatchUtil";
@@ -3468,9 +3478,16 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
     }
 
     const source: JSONValue = (createBy.data as any)[slugifyColumn];
+    /*
+     * Treat whitespace-only sources the same as unset so Slug.getSlug falls
+     * back to a unique random slug instead of returning "" and colliding on a
+     * unique slug index.
+     */
+    const sourceText: string | null =
+      source && String(source).trim() ? String(source) : null;
 
     (createBy.data as any)[saveSlugToColumn] = Slug.getSlug(
-      source ? String(source) : null,
+      sourceText,
       this.getMaxLengthOfColumn(saveSlugToColumn),
     );
 
@@ -8050,6 +8067,219 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * Returns the props the create goes on with: the caller's, with the
    * project's plan where it is needed.
    */
+  /*
+   * Every resource table with per-resource telemetry retention columns
+   * (TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES) must stay within the project's
+   * effective maximum telemetry retention (issue #11838). Clearing a retention
+   * field to null is always allowed.
+   */
+  private async assertResourceTelemetryRetentionWithinLimitOnUpdate(
+    updateBy: UpdateBy<TBaseModel>,
+  ): Promise<void> {
+    if (updateBy.props.isRoot) {
+      return;
+    }
+
+    const tableName: string = this.model.tableName || "";
+
+    if (!TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES.includes(tableName)) {
+      return;
+    }
+
+    const patch: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (!DatabaseService.hasPositiveTelemetryRetentionWrite(patch)) {
+      return;
+    }
+
+    let projectIds: Array<ObjectID> = [];
+
+    if (updateBy.props.tenantId) {
+      projectIds = [updateBy.props.tenantId];
+    } else {
+      const rows: Array<TBaseModel> = await this.findRowsAndHoldUpdateToThem(
+        updateBy,
+        {
+          _id: true,
+          projectId: true,
+        } as unknown as Select<TBaseModel>,
+      );
+
+      for (const row of rows) {
+        const tenantColumn: string | null = row.getTenantColumn();
+        const tenantId: ObjectID | null = tenantColumn
+          ? (row.getColumnValue(tenantColumn) as ObjectID | null) || null
+          : null;
+
+        if (tenantId) {
+          projectIds.push(tenantId);
+        }
+      }
+    }
+
+    await this.assertResourceTelemetryRetentionWithinLimit({
+      projectIds: projectIds,
+      patch: patch,
+      props: updateBy.props,
+    });
+  }
+
+  private static readPositiveRetentionDays(value: unknown): number | null {
+    if (typeof value === "number") {
+      return Number.isFinite(value) && value > 0 ? value : null;
+    }
+
+    if (typeof value === "string" && value.trim() !== "") {
+      const parsed: number = Number(value.trim());
+
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    }
+
+    return null;
+  }
+
+  private static hasPositiveTelemetryRetentionWrite(
+    patch: Record<string, unknown>,
+  ): boolean {
+    if (
+      DatabaseService.readPositiveRetentionDays(
+        patch["retainTelemetryDataForDays"],
+      ) !== null
+    ) {
+      return true;
+    }
+
+    const rawConfig: unknown = patch["telemetryRetentionConfig"];
+
+    return (
+      Boolean(rawConfig) &&
+      typeof rawConfig === "object" &&
+      !Array.isArray(rawConfig)
+    );
+  }
+
+  private async assertResourceTelemetryRetentionWithinLimit(data: {
+    projectIds: Array<ObjectID>;
+    patch: Record<string, unknown>;
+    props: DatabaseCommonInteractionProps;
+  }): Promise<void> {
+    if (data.props.isRoot) {
+      return;
+    }
+
+    const tableName: string = this.model.tableName || "";
+
+    if (!TELEMETRY_RETENTION_RESOURCE_TABLE_NAMES.includes(tableName)) {
+      return;
+    }
+
+    const retainDays: number | null = DatabaseService.readPositiveRetentionDays(
+      data.patch["retainTelemetryDataForDays"],
+    );
+    const rawConfig: unknown = data.patch["telemetryRetentionConfig"];
+    const hasConfigObject: boolean =
+      Boolean(rawConfig) &&
+      typeof rawConfig === "object" &&
+      !Array.isArray(rawConfig);
+
+    if (retainDays === null && !hasConfigObject) {
+      return;
+    }
+
+    const uniqueProjectIds: Array<ObjectID> = [];
+    const seen: Set<string> = new Set();
+
+    for (const id of data.projectIds) {
+      const key: string = id.toString().toLowerCase();
+
+      if (!seen.has(key)) {
+        seen.add(key);
+        uniqueProjectIds.push(id);
+      }
+    }
+
+    if (uniqueProjectIds.length === 0) {
+      return;
+    }
+
+    const globalConfigService: DatabaseService<GlobalConfig> =
+      DatabaseService.getServiceOf(GlobalConfig) ||
+      new DatabaseService<GlobalConfig>(GlobalConfig);
+    const projectService: DatabaseService<Project> =
+      DatabaseService.getServiceOf(Project) ||
+      new DatabaseService<Project>(Project);
+
+    const globalConfig: GlobalConfig | null =
+      await globalConfigService.findOneById({
+        id: ObjectID.getZeroObjectID(),
+        select: {
+          maxTelemetryRetentionInDays: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+    const serverMaxInDays: number | null = readTelemetryRetentionLimitDays(
+      globalConfig?.maxTelemetryRetentionInDays,
+    );
+
+    for (const projectId of uniqueProjectIds) {
+      const project: Project | null = await projectService.findOneById({
+        id: projectId,
+        select: {
+          maxTelemetryRetentionInDays: true,
+        },
+        props: {
+          isRoot: true,
+        },
+      });
+      const projectMaxOverrideInDays: number | null =
+        readTelemetryRetentionLimitDays(project?.maxTelemetryRetentionInDays, {
+          allowZero: true,
+        });
+
+      const effective: EffectiveTelemetryRetentionMaximum =
+        resolveEffectiveTelemetryRetentionMaximum({
+          serverMaxInDays: serverMaxInDays,
+          projectMaxOverrideInDays: projectMaxOverrideInDays,
+        });
+
+      if (effective.maxInDays === null) {
+        continue;
+      }
+
+      if (retainDays !== null) {
+        const problem: string | null =
+          getTelemetryRetentionDaysAgainstMaxProblem({
+            days: retainDays,
+            effectiveMaxInDays: effective.maxInDays,
+            maxSource: effective.source,
+            label: "Telemetry Retention (Days)",
+          });
+
+        if (problem) {
+          throw new BadDataException(problem);
+        }
+      }
+
+      if (hasConfigObject) {
+        const problem: string | null =
+          getTelemetryRetentionConfigAgainstMaxProblem({
+            config: rawConfig,
+            effectiveMaxInDays: effective.maxInDays,
+            maxSource: effective.source,
+          });
+
+        if (problem) {
+          throw new BadDataException(problem);
+        }
+      }
+    }
+  }
+
   private async checkCreatePermissionsOnRecord(data: {
     // The create as the caller made it: what was asked before its hooks is kept by it.
     createBy: CreateBy<TBaseModel>;
@@ -8260,6 +8490,23 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
       record: data,
       props: _createdBy.props,
       checkedParentIds: checkedParentIds,
+    });
+
+    /*
+     * Resource telemetry retention overrides cannot exceed the project's
+     * effective maximum telemetry retention (issue #11838).
+     */
+    const createTenantColumn: string | null = data.getTenantColumn();
+    const createRetentionProjectId: ObjectID | null =
+      (createTenantColumn
+        ? (data.getColumnValue(createTenantColumn) as ObjectID | null) || null
+        : null) ||
+      _createdBy.props.tenantId ||
+      null;
+    await this.assertResourceTelemetryRetentionWithinLimit({
+      projectIds: createRetentionProjectId ? [createRetentionProjectId] : [],
+      patch: data as unknown as Record<string, unknown>,
+      props: _createdBy.props,
     });
 
     /*
@@ -9720,9 +9967,8 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * states, monitor statuses, status pages and their groups, dashboards,
    * workflows, runbooks, custom fields and the rest - so a second
    * "Critical" severity could not be made, but another severity could be
-   * renamed "Critical", and every picker drew the two alike. So could an
-   * SSO provider's sign-on URL, a project's domain or an API key's
-   * permission be changed onto another's.
+   * renamed "Critical", and every picker drew the two alike. So could a
+   * project's domain or an API key's permission be changed onto another's.
    *
    * An update is now held to the rule a create is, once the caller may make
    * it, in the create's words and with its codes (refuseTakenName and
@@ -13785,6 +14031,14 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
         query: beforeUpdateBy.query,
         entries: Object.entries(beforeUpdateBy.query as Dictionary<unknown>),
       });
+
+      /*
+       * Resource telemetry retention overrides cannot exceed the project's
+       * effective maximum telemetry retention (issue #11838).
+       */
+      await this.assertResourceTelemetryRetentionWithinLimitOnUpdate(
+        beforeUpdateBy,
+      );
 
       // A service's own words for a clash, now the caller may make the write.
       if (!updateBy.props.ignoreHooks) {

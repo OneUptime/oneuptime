@@ -7,6 +7,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
@@ -41,7 +42,11 @@ import {
   getAcknowledgedState,
   isAcknowledgedById,
 } from "../utils/acknowledgedState";
-import type { AlertsStackParamList } from "../navigation/types";
+import type {
+  AlertsStackParamList,
+  MainTabParamList,
+} from "../navigation/types";
+import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import { QueryClient, useQueryClient } from "@tanstack/react-query";
 import type { AlertState } from "../api/types";
 import AddNoteModal from "../components/AddNoteModal";
@@ -60,6 +65,7 @@ import {
   ResponseActions,
   ResponseGuidance,
   ResponseInfoRow,
+  ResponseMonitorsRow,
   ResponseSection,
   describeResponseAge,
   getResponseStage,
@@ -323,6 +329,27 @@ export default function AlertDetailScreen({
       }
     },
     [projectId, alertId, refetchNotes, successFeedback],
+  );
+
+  const handleOpenMonitor: (monitorId: string) => void = useCallback(
+    (monitorId: string): void => {
+      const parent: BottomTabNavigationProp<MainTabParamList> | undefined =
+        navigation?.getParent?.<BottomTabNavigationProp<MainTabParamList>>();
+
+      if (!parent) {
+        return;
+      }
+
+      parent.navigate("Monitors", {
+        screen: "MonitorDetail",
+        initial: false,
+        params: {
+          monitorId,
+          projectId,
+        },
+      });
+    },
+    [navigation, projectId],
   );
 
   /*
@@ -596,6 +623,40 @@ export default function AlertDetailScreen({
             setPageOnCallSheetVisible(true);
           }}
         />
+        <GradientButton
+          testID="alert-open-web-button"
+          label="Open in Web"
+          accessibilityLabel="Open alert in web browser"
+          icon="open-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            void openRecordInWeb({
+              kind: "alert",
+              projectId,
+              recordId: alertId,
+            });
+          }}
+        />
+        <GradientButton
+          testID="alert-share-button"
+          label="Share"
+          accessibilityLabel="Share alert link"
+          icon="share-outline"
+          variant="secondary"
+          size="sm"
+          onPress={() => {
+            void shareRecord({
+              kind: "alert",
+              projectId,
+              recordId: alertId,
+              title: alert.title,
+              number:
+                alert.alertNumberWithPrefix ||
+                (alert.alertNumber ? `#${alert.alertNumber}` : undefined),
+            });
+          }}
+        />
       </View>
       {descriptionText ? (
         <ResponseSection title="Description" iconName="document-text-outline">
@@ -604,7 +665,11 @@ export default function AlertDetailScreen({
       ) : null}
       <ResponseSection title="Details" iconName="information-circle-outline">
         {alert.monitor ? (
-          <ResponseInfoRow label="Monitor" value={alert.monitor.name} />
+          <ResponseMonitorsRow
+            label="Monitor"
+            monitors={[alert.monitor]}
+            onPressMonitor={handleOpenMonitor}
+          />
         ) : null}
         <ResponseInfoRow
           label="Created"

@@ -690,6 +690,59 @@ export const getLogEntityDisplay: (data: {
   return { name: id || undefined, color, typeLabel: undefined };
 };
 
+/*
+ * Resolves the concrete ServiceType for a log's primary entity using the same
+ * precedence as getLogEntityDisplay: preloaded Service first, then preloaded
+ * host/cluster maps, then the generic entity resolver, then any explicit
+ * primaryEntityType stamped on the log row.
+ */
+export const getLogEntityType: (data: {
+  primaryEntityId: string | undefined;
+  primaryEntityType?: ServiceType | string | undefined;
+  serviceMap: Dictionary<Service>;
+  resourceMaps?: LogsResourceEntityMaps | undefined;
+  entityNameMap?: TelemetryEntityNameMap | undefined;
+}) => ServiceType | undefined = (data: {
+  primaryEntityId: string | undefined;
+  primaryEntityType?: ServiceType | string | undefined;
+  serviceMap: Dictionary<Service>;
+  resourceMaps?: LogsResourceEntityMaps | undefined;
+  entityNameMap?: TelemetryEntityNameMap | undefined;
+}): ServiceType | undefined => {
+  const id: string = data.primaryEntityId || "";
+  if (!id) {
+    return undefined;
+  }
+
+  if (nonEmpty(data.serviceMap[id]?.name)) {
+    return ServiceType.OpenTelemetry;
+  }
+
+  const loadedResource: LoadedLogsResourceEntity | undefined =
+    findLoadedLogsResourceEntity(id, data.resourceMaps);
+  if (loadedResource) {
+    return loadedResource.entityType;
+  }
+
+  const resolved: ResolvedTelemetryEntity | undefined =
+    data.entityNameMap?.[id];
+  if (resolved) {
+    return resolved.entityType;
+  }
+
+  if (
+    data.primaryEntityType &&
+    Object.prototype.hasOwnProperty.call(
+      TELEMETRY_ENTITY_TYPES,
+      `${data.primaryEntityType}`,
+    )
+  ) {
+    return `${data.primaryEntityType}` as ServiceType;
+  }
+
+  return undefined;
+};
+
 // id -> name for every entity the resolver named.
 export const buildEntityNameDisplayMap: (
   entityNameMap: TelemetryEntityNameMap | undefined,

@@ -23,6 +23,7 @@ import {
   DevicePollConfig,
   pollDevice,
 } from "../../../../Jobs/NetworkDevice/FetchList";
+import NetworkDeviceResponseBatcher from "../../../../Utils/NetworkDevice/NetworkDeviceResponseBatcher";
 
 /*
  * OneUptime issue #5185: a network device registered by its DNS name has no
@@ -316,6 +317,11 @@ describe("checkReachability reports the address a DNS name resolved to", () => {
 
 describe("the poll sends it to the server", () => {
   test("a DNS-named device's report carries the address in its ping response", async () => {
+    NetworkDeviceResponseBatcher.resetForTesting();
+    NetworkDeviceResponseBatcher.configure({
+      flushIntervalMs: 0,
+      maxRetries: 0,
+    });
     // eslint-disable-next-line @typescript-eslint/typedef
     const fetchSpy = jest
       .spyOn(API, "fetch")
@@ -329,29 +335,37 @@ describe("the poll sends it to the server", () => {
       resolvedAddress: "10.0.0.1",
     });
 
-    await pollDevice({
-      networkDeviceId: "device-1",
-      projectId: "project-1",
-      hostname: "core-fw-01.acme.example",
-      pollMode: "ping",
-      collectEndpoints: false,
-    } as unknown as DevicePollConfig);
+    try {
+      await pollDevice({
+        networkDeviceId: "device-1",
+        projectId: "project-1",
+        hostname: "core-fw-01.acme.example",
+        pollMode: "ping",
+        collectEndpoints: false,
+      } as unknown as DevicePollConfig);
 
-    const ingest: Array<JSONObject> = fetchSpy.mock.calls
-      .map((call: Array<unknown>) => {
-        return call[0] as JSONObject;
-      })
-      .filter((request: JSONObject) => {
-        return String(request["url"]).endsWith(
-          "/probe/network-device/response/ingest",
-        );
-      });
+      const ingest: Array<JSONObject> = fetchSpy.mock.calls
+        .map((call: Array<unknown>) => {
+          return call[0] as JSONObject;
+        })
+        .filter((request: JSONObject) => {
+          return String(request["url"]).endsWith(
+            "/probe/network-device/response/ingest-batch",
+          );
+        });
 
-    expect(ingest).toHaveLength(1);
-    const pingResponse: JSONObject = (ingest[0]!["data"] as JSONObject)[
-      "pingResponse"
-    ] as JSONObject;
-    expect(pingResponse["resolvedHost"]).toBe("core-fw-01.acme.example");
-    expect(pingResponse["resolvedAddress"]).toBe("10.0.0.1");
+      expect(ingest).toHaveLength(1);
+      const responses: Array<JSONObject> = (ingest[0]!["data"] as JSONObject)[
+        "responses"
+      ] as Array<JSONObject>;
+      expect(responses).toHaveLength(1);
+      const pingResponse: JSONObject = responses[0]![
+        "pingResponse"
+      ] as JSONObject;
+      expect(pingResponse["resolvedHost"]).toBe("core-fw-01.acme.example");
+      expect(pingResponse["resolvedAddress"]).toBe("10.0.0.1");
+    } finally {
+      NetworkDeviceResponseBatcher.resetForTesting();
+    }
   });
 });

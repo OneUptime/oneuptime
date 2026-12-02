@@ -43,7 +43,7 @@ import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
-import Navigation from "Common/UI/Utils/Navigation";
+import Toast from "Common/UI/Utils/Toast";
 import Project from "Common/Models/DatabaseModels/Project";
 import React, {
   Fragment,
@@ -89,6 +89,7 @@ const AIBillingSettings: FunctionComponent<
     useState<boolean>(false);
   // Saving Auto Recharge tries the card at once: ask again whether it failed.
   const [autoRechargeSaves, setAutoRechargeSaves] = useState<number>(0);
+  const [balanceRefresher, setBalanceRefresher] = useState<boolean>(false);
 
   /*
    * Read on every render rather than remembered: the permission snapshot
@@ -118,6 +119,7 @@ const AIBillingSettings: FunctionComponent<
       {/* Current Balance */}
       <CardModelDetail
         name="Current Balance"
+        refresher={balanceRefresher}
         cardProps={{
           title: "Current Balance",
           description: billingMarketplace
@@ -227,7 +229,13 @@ const AIBillingSettings: FunctionComponent<
               } else {
                 setIsRechargeBalanceLoading(false);
                 setShowRechargeBalanceModal(false);
-                Navigation.reload();
+                setBalanceRefresher((prev: boolean) => {
+                  return !prev;
+                });
+                setAutoRechargeSaves((prev: number) => {
+                  return prev + 1;
+                });
+                Toast.success(translator.translateText("Saved") || "Saved");
               }
             } catch (e) {
               setRechargeBalanceError(API.getFriendlyMessage(e));

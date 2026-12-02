@@ -63,6 +63,7 @@ Start from the top of the table: the higher a way is, the less there is to maint
 | [Google Workspace](/docs/integrations/google-workspace) | Inbound | Bring Google Workspace sign-ins, admin changes and Google's own findings into Security Events. |
 | [Cloudflare](/docs/integrations/cloudflare) | Inbound | Bring what Cloudflare's firewall blocked, challenged and logged into Security Events, beside what reached your app. |
 | [CrowdSec](/docs/integrations/crowdsec) | Inbound | Bring CrowdSec's alerts into Security Events, and ban the addresses you block in CrowdSec. |
+| [NeuVector](/docs/integrations/neuvector) | Inbound | Bring NeuVector container runtime alerts and CVE scan reports into Security Events, and quarantine compromised containers from playbooks. |
 
 ### Ticketing and IT service management
 

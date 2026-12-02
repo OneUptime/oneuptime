@@ -8,6 +8,7 @@ import {
   collectTableHealth,
   readClickHouseInsertLineage,
   readClickHouseKind,
+  readClickHouseViewLineage,
   readInsertTarget,
   readMaterializedViewTarget,
   TableHealthSnapshot,
@@ -468,6 +469,129 @@ describe("collecting a ClickHouse server", () => {
         return sql.includes("system.query_log");
       }),
     ).toBe(false);
+  });
+
+  test("regular SQL views: readClickHouseViewLineage and catalog collection capture ViewDefinition edges", async () => {
+    expect(
+      readClickHouseViewLineage([
+        {
+          database: "analytics",
+          name: "orders_v",
+          definition:
+            "CREATE VIEW analytics.orders_v AS WITH cte AS (SELECT * FROM orders) SELECT * FROM cte JOIN raw.customers ON true JOIN analytics.orders_v self ON false",
+        },
+      ]),
+    ).toEqual([
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: null,
+        upstreamSchema: "analytics",
+        upstreamTable: "orders",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_v",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: "raw",
+        upstreamSchema: "raw",
+        upstreamTable: "customers",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_v",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+    ]);
+
+    jest
+      .spyOn(DataSourceHttpFetch, "fetch")
+      .mockImplementation(
+        async (
+          request: DataSourceHttpRequest,
+        ): Promise<DataSourceHttpResponse> => {
+          const sql: string = String(request.body);
+
+          if (sql.startsWith("SELECT 1 AS reachable")) {
+            return json({ data: [{ reachable: 1 }] });
+          }
+
+          if (sql.includes("FROM system.part_log")) {
+            return json("not found", 404);
+          }
+
+          if (sql.includes("FROM system.tables AS t")) {
+            return json({
+              data: [
+                {
+                  table_schema: "analytics",
+                  table_name: "orders",
+                  engine: "MergeTree",
+                  total_rows: "10",
+                  total_bytes: "100",
+                  parts_table: "orders",
+                  write_count: "1",
+                },
+                {
+                  table_schema: "analytics",
+                  table_name: "orders_v",
+                  engine: "View",
+                  total_rows: null,
+                  total_bytes: null,
+                  parts_table: "",
+                  write_count: "0",
+                },
+              ],
+            });
+          }
+
+          if (sql.includes("FROM system.columns")) {
+            return json({ data: [] });
+          }
+
+          if (sql.includes("length(dependencies_table) > 0")) {
+            return json({ data: [] });
+          }
+
+          if (sql.includes("engine = 'MaterializedView'")) {
+            return json({ data: [] });
+          }
+
+          if (sql.includes("engine = 'View'")) {
+            return json({
+              data: [
+                {
+                  database: "analytics",
+                  name: "orders_v",
+                  definition:
+                    "CREATE VIEW analytics.orders_v AS SELECT * FROM analytics.orders",
+                },
+              ],
+            });
+          }
+
+          throw new Error(`Unexpected statement: ${sql.slice(0, 80)}`);
+        },
+      );
+
+    const snapshot: TableHealthSnapshot = await collectTableHealth({
+      engine: "clickhouse",
+      connectionString: URL_CONNECTION,
+    });
+
+    expect(snapshot.isViewLineageComplete).toBe(true);
+    expect(snapshot.lineage).toEqual([
+      {
+        source: DataAssetLineageSource.ViewDefinition,
+        upstreamDatabase: null,
+        upstreamSchema: "analytics",
+        upstreamTable: "orders",
+        downstreamSchema: "analytics",
+        downstreamTable: "orders_v",
+        secondsSinceSeen: null,
+        seenBy: null,
+      },
+    ]);
   });
 
   test("an error never carries the password", async () => {

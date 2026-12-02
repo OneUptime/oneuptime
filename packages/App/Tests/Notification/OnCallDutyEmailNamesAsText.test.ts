@@ -646,7 +646,7 @@ describe("the shift reminders", () => {
   );
 
   test.each(MESSAGES)(
-    "%s keeps its times and lead time as they read",
+    "%s keeps its times as they read",
     (_name: string, build: () => ShiftReminderMessage) => {
       const message: ShiftReminderMessage = build();
       const rows: Array<{ label: string; value: string }> = rowsOf(
@@ -656,14 +656,10 @@ describe("the shift reminders", () => {
       expect(rows).toEqual(
         expect.arrayContaining([
           {
-            label: "Shift Starts At:",
+            label: "Starts:",
             value: "Thu 3 Sep 18:00 Europe/Berlin",
           },
-          { label: "Shift Ends At:", value: "Fri 4 Sep 18:00 Europe/Berlin" },
-          {
-            label: "Reminder Lead Time:",
-            value: message.vars["leadText"]!,
-          },
+          { label: "Ends:", value: "Fri 4 Sep 18:00 Europe/Berlin" },
         ]),
       );
     },

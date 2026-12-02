@@ -73,9 +73,9 @@ const isPhone: (page: Page) => boolean = (page: Page): boolean => {
 // ٠-٩ and the Persian ۰-۹: Arabic in OneUptime writes Latin digits.
 const ARABIC_INDIC_DIGITS: RegExp = /[٠-٩۰-۹]/g;
 const LATIN_DIGIT: RegExp = /[0-9]/;
-// A date as the page writes it in Arabic: "09 نوفمبر 2026".
+// A date as the page writes it in Arabic: "1 ديسمبر 2026" or "09 نوفمبر 2026".
 const ARABIC_DATE: RegExp =
-  /\d{2} (يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|ديسمبر) \d{4}/;
+  /\d{1,2} (يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر|ديسمبر) \d{4}/;
 
 interface PageLanguage {
   lang: string;

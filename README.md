@@ -33,7 +33,7 @@ OneUptime is an open-source observability platform. It checks that your websites
 You can use it on [OneUptime Cloud](https://oneuptime.com) or run it on your own servers.
 
 <p align="center">
-  <img alt="OneUptime during an incident: its timeline, who is on call, the status page and OneUptime AI's investigation" width="100%" src="/packages/Home/Static/img/readme/hero-command-center.png">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="/packages/Home/Static/img/readme/hero-dark.png"><img alt="OneUptime during an incident: what needs attention, the root cause OneUptime AI found and the pull request it opened with the fix" width="100%" src="/packages/Home/Static/img/readme/hero.png"></picture>
 </p>
 
 ## What it does

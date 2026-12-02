@@ -42,6 +42,7 @@ enum ProviderLogo {
   MicrosoftEntraId = "microsoft-entra-id",
   GoogleWorkspace = "google-workspace",
   CrowdSec = "crowdsec",
+  NeuVector = "neuvector",
 
   // Clouds
   Aws = "aws",
@@ -184,6 +185,7 @@ export const PROVIDER_LOGO_NAMES: Readonly<Record<ProviderLogo, string>> = {
   [ProviderLogo.MicrosoftEntraId]: "Microsoft Entra ID",
   [ProviderLogo.GoogleWorkspace]: "Google Workspace",
   [ProviderLogo.CrowdSec]: "CrowdSec",
+  [ProviderLogo.NeuVector]: "NeuVector",
   [ProviderLogo.Aws]: "Amazon Web Services",
   [ProviderLogo.Azure]: "Microsoft Azure",
   [ProviderLogo.GoogleCloud]: "Google Cloud",

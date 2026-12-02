@@ -461,6 +461,22 @@ Lägg till dessa områden i en regel för att också filtrera mätvärden eller 
 
 Kubernetes-händelser filtreras inte efter namespace i agenten: den skickar alla, även de från systemnamespaces. Om du vill släppa några använder du **Loggar → Inställningar → Drop-filter** i OneUptime, som kan matcha en händelses `k8s.namespace.name`.
 
+### Hoppa över en podds loggar
+
+En podd som själv skickar sina loggar över OTLP skriver dem också till stdout, så agenten skulle skicka varje rad en gång till: utan dess trace-ID, med en allvarlighetsgrad gissad utifrån strömmen och under arbetslastens namn. Annoterar du poddmallen för en sådan arbetslast låter agenten dess stdout och stderr vara i båda loggmetoderna:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Nod-collectorn släpper poddens poster innan de lämnar noden, och loggläsaren öppnar ingen ström för den. Bara värdet `"false"` räknas. Poddens eBPF-spår, dess mätvärden och Kubernetes-händelserna om den påverkas inte.
+
+OneUptimes Helm-chart annoterar sina egna poddar så medan `openTelemetryExporter` skickar deras loggar; sätt `openTelemetryExporter.skipAgentPodLogs` till `false` för att behålla agentens kopia. Utdata som poddens egen logger aldrig ser, till exempel en körmiljös kraschmeddelande, finns då bara i `kubectl logs`; agenten rapporterar fortfarande omstarten och orsaken.
+
 ### Filtrering efter loggallvarlighetsgrad
 
 `filters.logs.minSeverity` släpper poddloggposter under en allvarlighetsgrad, i agenten, innan något skickas:

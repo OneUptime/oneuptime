@@ -610,7 +610,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
         {isMobileMenuOpen && (
           <div
             ref={mobileMenuRef}
-            className="absolute top-full left-0 right-0 z-50 mt-1 transition-all duration-200 ease-in-out"
+            className="absolute top-full left-0 right-0 z-50 mt-1 origin-top ou-animate-menu-in"
           >
             <div
               className="bg-white rounded-lg shadow-lg px-3 py-3 space-y-1 border border-gray-200 overflow-y-auto overscroll-contain"
@@ -711,7 +711,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
               >
                 <Icon
                   icon={activeMoreItem.icon}
-                  className="mr-1.5 h-4 w-4 text-indigo-600 transition-transform duration-150 group-hover:scale-110"
+                  className="mr-1.5 h-4 w-4 text-indigo-600 transition-colors duration-150 ease-out"
                   thick={ThickProp.Thick}
                 />
                 {/*
@@ -730,7 +730,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 </span>
                 <Icon
                   icon={IconProp.ChevronDown}
-                  className={`ml-1.5 h-3 w-3 text-indigo-500 transition-transform duration-200 ${
+                  className={`ml-1.5 h-3 w-3 text-indigo-500 transition-transform duration-150 ease-out motion-reduce:transition-none ${
                     isMoreMenuVisible ? "rotate-180" : ""
                   }`}
                 />
@@ -754,7 +754,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                 >
                   <Icon
                     icon={IconProp.Squares}
-                    className="mr-1.5 h-4 w-4 text-gray-500 transition-transform duration-150 group-hover:scale-110 group-hover:text-indigo-600"
+                    className="mr-1.5 h-4 w-4 text-gray-500 transition-colors duration-150 ease-out group-hover:text-indigo-600"
                     thick={ThickProp.Thick}
                   />
                   {/*
@@ -768,7 +768,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
                   </span>
                   <Icon
                     icon={IconProp.ChevronDown}
-                    className={`ml-1.5 h-3 w-3 text-gray-500 transition-transform duration-200 ${
+                    className={`ml-1.5 h-3 w-3 text-gray-500 transition-transform duration-150 ease-out motion-reduce:transition-none ${
                       isMoreMenuVisible ? "rotate-180" : ""
                     }`}
                   />

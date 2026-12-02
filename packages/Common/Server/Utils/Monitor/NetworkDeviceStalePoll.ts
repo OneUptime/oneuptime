@@ -8,6 +8,11 @@ import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInsta
 import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import ObjectID from "../../../Types/ObjectID";
 import { NetworkDeviceMonitoringMethodUtil } from "../../../Types/NetworkDevice/NetworkDeviceMonitoringMethod";
+import DeviceReachabilityUtil, {
+  DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES,
+  DEVICE_MIN_STALE_WINDOW_IN_MINUTES,
+  DEVICE_MISSED_POLL_ALLOWANCE,
+} from "../../../Utils/NetworkDevice/DeviceReachabilityUtil";
 
 /*
  * WHEN A NETWORK DEVICE'S POLLS STOP, ITS MONITORS SAY SO.
@@ -42,23 +47,23 @@ export interface StalePollDevice {
   createdAt?: Date | undefined;
 }
 
-export const DEFAULT_POLLING_INTERVAL_IN_MINUTES: number = 5;
-export const MISSED_POLLS_BEFORE_STALE: number = 3;
-export const MIN_STALE_AFTER_IN_MINUTES: number = 10;
+/*
+ * Shared with DeviceReachabilityUtil so the Devices page "Stale" qualifier
+ * and the stale-poll monitor sweep always agree on when polls have stopped.
+ */
+export const DEFAULT_POLLING_INTERVAL_IN_MINUTES: number =
+  DEFAULT_DEVICE_POLLING_INTERVAL_IN_MINUTES;
+export const MISSED_POLLS_BEFORE_STALE: number = DEVICE_MISSED_POLL_ALLOWANCE;
+export const MIN_STALE_AFTER_IN_MINUTES: number =
+  DEVICE_MIN_STALE_WINDOW_IN_MINUTES;
 
 export default class NetworkDeviceStalePoll {
   // How long a device may go without a poll before its monitors say so.
   public static getStaleAfterInMinutes(
     pollingIntervalInMinutes: number | undefined,
   ): number {
-    const interval: number =
-      pollingIntervalInMinutes && pollingIntervalInMinutes > 0
-        ? pollingIntervalInMinutes
-        : DEFAULT_POLLING_INTERVAL_IN_MINUTES;
-
-    return Math.max(
-      interval * MISSED_POLLS_BEFORE_STALE,
-      MIN_STALE_AFTER_IN_MINUTES,
+    return DeviceReachabilityUtil.getStaleWindowInMinutes(
+      pollingIntervalInMinutes,
     );
   }
 

@@ -998,6 +998,36 @@ export default class MonitorIncident {
             ),
           });
 
+          if (!text.title.trim()) {
+            /*
+             * IncidentService requires a non-blank title (and blank/whitespace
+             * titles would otherwise fail create or collide on an empty slug).
+             * Throwing here would fail the entire probe/telemetry ingest or
+             * stale-poll job and retry forever over a misconfiguration the
+             * worker cannot fix. Skip incident creation and log instead,
+             * matching missing severity.
+             */
+            logger.error(
+              `${input.monitor.id?.toString()} - Cannot create incident: rendered incident title is blank for criteria "${
+                input.criteriaInstance.data?.name
+              }". Skipping incident creation.`,
+            );
+
+            input.evaluationSummary?.events.push({
+              type: "incident-skipped",
+              ...EvaluationEventSeries.of(seriesFingerprint),
+              ...EvaluationEventText.from({
+                title: translatableSentence("Incident creation skipped"),
+                message: translatableSentence(
+                  "Skipped creating an incident because the incident title is blank.",
+                ),
+              }),
+              relatedCriteriaId: input.criteriaInstance.data?.id,
+              at: OneUptimeDate.getCurrentDate(),
+            });
+            continue;
+          }
+
           incident.title = text.title;
           incident.description = text.description;
 

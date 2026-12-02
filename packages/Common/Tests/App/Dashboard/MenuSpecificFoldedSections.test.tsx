@@ -275,7 +275,7 @@ describe("project Settings: only Basic starts open", () => {
      * Products (#6814) is a choice about the whole project, so it sits with
      * the project itself, between Project and Labels.
      */
-    test("Basic holds the project, its products, its labels, and Connect Data Sources, each with its icon", async () => {
+    test("Basic holds the project, its products, its labels, Connect Data Sources, and Member Onboarding, each with its icon", async () => {
       await renderSettingsMenuAt(PageMap.SETTINGS);
 
       expect(linksIn("Basic")).toEqual([
@@ -286,8 +286,12 @@ describe("project Settings: only Basic starts open", () => {
           title: "Connect Data Sources",
           href: routeFor(PageMap.SETTINGS_CONNECT),
         },
+        {
+          title: "Member Onboarding",
+          href: routeFor(PageMap.SETTINGS_MEMBER_ONBOARDING),
+        },
       ]);
-      expect(iconCountIn("Basic")).toBe(4);
+      expect(iconCountIn("Basic")).toBe(5);
     });
 
     test("on the Project page it is folded away in Advanced, and a click on Advanced shows it last", async () => {

@@ -280,7 +280,7 @@ Records that shared a name before the project required unique names keep it unti
 
 #### Values another record has
 
-Some values that are not a name belong to one record each too: a status page's, a dashboard's or a form's domain, a project domain, a host's or a Kubernetes cluster's identifier, an SSO provider's sign-on URL and an API key's permission among them. A create, or an update that changes one, onto a value another record has is refused with a `400` that says so:
+Some values that are not a name belong to one record each too: a status page's, a dashboard's or a form's domain, a project domain, a host's or a Kubernetes cluster's identifier and an API key's permission among them. A create, or an update that changes one, onto a value another record has is refused with a `400` that says so:
 
 ```text
 Status Page Domain with the same fullDomain already exists.

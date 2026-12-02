@@ -815,6 +815,12 @@ describe("Locales", () => {
         "Components",
         "OnCallPolicy",
         "CalendarFeed",
+        "ShiftReminderLeadChips.tsx",
+      ),
+      readSource(
+        "Components",
+        "OnCallPolicy",
+        "CalendarFeed",
         "ShiftRemindersCard.tsx",
       ),
       readSource(

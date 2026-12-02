@@ -3,11 +3,13 @@ import {
   SetupHeadlineStatus,
   SetupSection,
   SetupStep,
-  SetupStepStatus,
 } from "./ChecklistModel";
 import SetupChecklistTile from "./SetupChecklistTile";
 import SendTestPageButton from "../../OnCallTestPage/SendTestPageButton";
 import useSetupChecklist, { SetupChecklistState } from "./useSetupChecklist";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
+import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Button, {
@@ -20,6 +22,7 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import ProgressBar, {
   ProgressBarSize,
 } from "Common/UI/Components/ProgressBar/ProgressBar";
+import Navigation from "Common/UI/Utils/Navigation";
 import {
   PluralTemplate,
   translationKey,
@@ -208,6 +211,20 @@ const SetupChecklist: FunctionComponent<ComponentProps> = (
       description="Everything you need for OneUptime to reach you, in the order it matters."
       rightElement={
         <div className="flex flex-wrap items-center justify-end gap-2">
+          <Button
+            title="Guided setup"
+            icon={IconProp.RocketLaunch}
+            buttonStyle={ButtonStyleType.SECONDARY_LINK}
+            buttonSize={ButtonSize.Small}
+            onClick={() => {
+              Navigation.navigate(
+                RouteUtil.populateRouteParams(
+                  RouteMap[PageMap.USER_SETTINGS_ONBOARDING] as Route,
+                ),
+              );
+            }}
+            dataTestId="setup-checklist-guided-onboarding"
+          />
           {/*
            * The step every checklist ends on: see it work. A test page goes
            * through the person's own rules, as a real page would
@@ -326,23 +343,3 @@ const SetupChecklist: FunctionComponent<ComponentProps> = (
 };
 
 export default SetupChecklist;
-
-/*
- * Re-exported so a caller can ask "is there anything outstanding?" without
- * reaching into the model module. Used by nothing today; kept out of the
- * component so a future banner elsewhere in the product cannot end up with its
- * own definition of "outstanding".
- */
-export type HasOutstandingStepsFunction = (
-  checklist: SetupChecklistData,
-) => boolean;
-
-export const hasOutstandingSteps: HasOutstandingStepsFunction = (
-  checklist: SetupChecklistData,
-): boolean => {
-  return checklist.sections.some((section: SetupSection): boolean => {
-    return section.steps.some((step: SetupStep): boolean => {
-      return step.status === SetupStepStatus.Incomplete;
-    });
-  });
-};

@@ -114,6 +114,7 @@ const XcpNgPoolLogs: FunctionComponent<
        * touching the filter.
        */}
       <DashboardLogsViewer
+        offersCreateMonitor={true}
         id={`xcp-ng-pool-logs-${modelId.toString()}`}
         savedViewScope={buildSavedViewScope(
           SavedViewScopeKind.XcpNgPool,

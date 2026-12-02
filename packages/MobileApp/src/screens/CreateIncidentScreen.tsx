@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -28,10 +28,14 @@ import type { ContentGutters } from "../layout/windowLayout";
 import { countTypingAsActivity } from "../auth/userActivity";
 import {
   createIncident,
+  DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS,
   fetchIncidentSeverities,
+  fetchProjectDeclareIncidentSettings,
   fetchProjectOnCallPolicies,
+  isForbiddenError,
   type CreatedIncidentRef,
   type OnCallDutyPolicySummary,
+  type ProjectDeclareIncidentSettings,
   type SeverityOption,
 } from "../api/incidentCommander";
 import { fetchMonitors } from "../api/monitors";
@@ -41,9 +45,11 @@ import type {
   IncidentsStackParamList,
 } from "../navigation/types";
 import AppText from "../components/AppText";
+import Banner from "../components/Banner";
 import Card from "../components/Card";
 import EmptyState from "../components/EmptyState";
 import GradientButton from "../components/GradientButton";
+import StatusPill from "../components/StatusPill";
 import { CaseSheetOption } from "../components/security/CaseSheet";
 
 type Props =
@@ -73,13 +79,27 @@ export default function CreateIncidentScreen({
   const [loadingSeverities, setLoadingSeverities] = useState<boolean>(true);
   const [severitiesError, setSeveritiesError] = useState<string | null>(null);
 
+  const [declareSettings, setDeclareSettings] =
+    useState<ProjectDeclareIncidentSettings>(
+      DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS,
+    );
+  const [loadingDeclareSettings, setLoadingDeclareSettings] =
+    useState<boolean>(true);
+
   // Advanced / optional links folded by default to keep declaration fast.
   const [showMoreOptions, setShowMoreOptions] = useState<boolean>(false);
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
-  const [policies, setPolicies] = useState<OnCallDutyPolicySummary[]>([]);
-  const [loadingOptions, setLoadingOptions] = useState<boolean>(false);
-  const [optionsLoadedForProject, setOptionsLoadedForProject] =
+  const [loadingMonitors, setLoadingMonitors] = useState<boolean>(false);
+  const [monitorsLoadedForProject, setMonitorsLoadedForProject] =
     useState<string>("");
+
+  const [policies, setPolicies] = useState<OnCallDutyPolicySummary[]>([]);
+  const [loadingPolicies, setLoadingPolicies] = useState<boolean>(false);
+  const [policiesLoadedForProject, setPoliciesLoadedForProject] =
+    useState<string>("");
+  const [policiesError, setPoliciesError] = useState<string | null>(null);
+  const [policiesForbidden, setPoliciesForbidden] = useState<boolean>(false);
+
   const [selectedMonitorIds, setSelectedMonitorIds] = useState<string[]>([]);
   const [selectedPolicyIds, setSelectedPolicyIds] = useState<string[]>([]);
 
@@ -88,6 +108,12 @@ export default function CreateIncidentScreen({
     "title" | "description" | null
   >(null);
 
+  // Guard async loads against stale answers after switching projects.
+  const severitiesLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const settingsLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const policiesLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const monitorsLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
+
   useEffect(() => {
     if (!projectId && initialProjectId) {
       setProjectId(initialProjectId);
@@ -95,58 +121,187 @@ export default function CreateIncidentScreen({
   }, [initialProjectId, projectId]);
 
   const loadSeverities: () => Promise<void> = useCallback(async () => {
+    const loadId: number = severitiesLoadIdRef.current + 1;
+    severitiesLoadIdRef.current = loadId;
+
     if (!projectId) {
       setLoadingSeverities(false);
       return;
     }
+
     setLoadingSeverities(true);
     setSeveritiesError(null);
     try {
       const list: SeverityOption[] = await fetchIncidentSeverities(projectId);
+      if (severitiesLoadIdRef.current !== loadId) {
+        return;
+      }
       setSeverities(list);
       setSelectedSeverityId(list[0]?._id ?? "");
     } catch (err: unknown) {
+      if (severitiesLoadIdRef.current !== loadId) {
+        return;
+      }
       setSeveritiesError(getFriendlyErrorMessage(err));
     } finally {
-      setLoadingSeverities(false);
+      if (severitiesLoadIdRef.current === loadId) {
+        setLoadingSeverities(false);
+      }
     }
   }, [projectId]);
 
-  useEffect(() => {
-    setSelectedMonitorIds([]);
-    setSelectedPolicyIds([]);
-    setOptionsLoadedForProject("");
-    void loadSeverities();
-  }, [loadSeverities]);
+  const loadDeclareSettings: () => Promise<void> = useCallback(async () => {
+    const loadId: number = settingsLoadIdRef.current + 1;
+    settingsLoadIdRef.current = loadId;
 
-  const loadOptionalResources: () => Promise<void> = useCallback(async () => {
-    if (!projectId || optionsLoadedForProject === projectId) {
+    if (!projectId) {
+      setDeclareSettings(DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS);
+      setLoadingDeclareSettings(false);
       return;
     }
-    setLoadingOptions(true);
+
+    setLoadingDeclareSettings(true);
     try {
-      const [monitorRes, policyList]: [
-        { data: MonitorItem[] },
-        OnCallDutyPolicySummary[],
-      ] = await Promise.all([
-        fetchMonitors(projectId, { skip: 0, limit: 50 }),
-        fetchProjectOnCallPolicies(projectId),
-      ]);
-      setMonitors(monitorRes.data ?? []);
-      setPolicies(policyList);
-      setOptionsLoadedForProject(projectId);
+      const settings: ProjectDeclareIncidentSettings =
+        await fetchProjectDeclareIncidentSettings(projectId);
+      if (settingsLoadIdRef.current !== loadId) {
+        return;
+      }
+      setDeclareSettings(settings);
     } catch {
-      // Optional resources failing should never block declaring an incident.
+      if (settingsLoadIdRef.current !== loadId) {
+        return;
+      }
+      setDeclareSettings(DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS);
     } finally {
-      setLoadingOptions(false);
+      if (settingsLoadIdRef.current === loadId) {
+        setLoadingDeclareSettings(false);
+      }
     }
-  }, [projectId, optionsLoadedForProject]);
+  }, [projectId]);
+
+  const loadPolicies: (options?: { force?: boolean }) => Promise<void> =
+    useCallback(
+      async (options?: { force?: boolean }) => {
+        if (
+          !projectId ||
+          (!options?.force && policiesLoadedForProject === projectId)
+        ) {
+          return;
+        }
+
+        const loadId: number = policiesLoadIdRef.current + 1;
+        policiesLoadIdRef.current = loadId;
+
+        setLoadingPolicies(true);
+        setPoliciesError(null);
+        setPoliciesForbidden(false);
+        try {
+          const policyList: OnCallDutyPolicySummary[] =
+            await fetchProjectOnCallPolicies(projectId);
+          if (policiesLoadIdRef.current !== loadId) {
+            return;
+          }
+          setPolicies(policyList);
+          setPoliciesLoadedForProject(projectId);
+        } catch (err: unknown) {
+          if (policiesLoadIdRef.current !== loadId) {
+            return;
+          }
+          setPolicies([]);
+          if (isForbiddenError(err)) {
+            setPoliciesForbidden(true);
+            setPoliciesLoadedForProject(projectId);
+          } else {
+            setPoliciesError(getFriendlyErrorMessage(err));
+          }
+        } finally {
+          if (policiesLoadIdRef.current === loadId) {
+            setLoadingPolicies(false);
+          }
+        }
+      },
+      [projectId, policiesLoadedForProject],
+    );
+
+  const loadMonitors: () => Promise<void> = useCallback(async () => {
+    if (!projectId || monitorsLoadedForProject === projectId) {
+      return;
+    }
+
+    const loadId: number = monitorsLoadIdRef.current + 1;
+    monitorsLoadIdRef.current = loadId;
+
+    setLoadingMonitors(true);
+    try {
+      const monitorRes: { data: MonitorItem[] } = await fetchMonitors(
+        projectId,
+        { skip: 0, limit: 50 },
+      );
+      if (monitorsLoadIdRef.current !== loadId) {
+        return;
+      }
+      setMonitors(monitorRes.data ?? []);
+      setMonitorsLoadedForProject(projectId);
+    } catch {
+      // Optional monitors failing should never block declaring an incident.
+      if (monitorsLoadIdRef.current === loadId) {
+        setMonitors([]);
+      }
+    } finally {
+      if (monitorsLoadIdRef.current === loadId) {
+        setLoadingMonitors(false);
+      }
+    }
+  }, [projectId, monitorsLoadedForProject]);
 
   useEffect(() => {
-    if (showMoreOptions) {
-      void loadOptionalResources();
+    // Invalidate any in-flight option loads from the previous project.
+    policiesLoadIdRef.current += 1;
+    monitorsLoadIdRef.current += 1;
+    setSelectedMonitorIds([]);
+    setSelectedPolicyIds([]);
+    setMonitors([]);
+    setPolicies([]);
+    setMonitorsLoadedForProject("");
+    setPoliciesLoadedForProject("");
+    setPoliciesError(null);
+    setPoliciesForbidden(false);
+    setLoadingPolicies(false);
+    setLoadingMonitors(false);
+    setDeclareSettings(DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS);
+    void loadSeverities();
+    void loadDeclareSettings();
+  }, [loadSeverities, loadDeclareSettings]);
+
+  const isOnCallPolicyRequired: boolean =
+    declareSettings.isOnCallPolicyRequired;
+  /*
+   * Requiring an on-call policy overrides "start incidents declared by hand
+   * acknowledged" for open declarations because every incident declared here
+   * pages an on-call policy.
+   */
+  const isDeclaredByHandAcknowledgedActive: boolean =
+    declareSettings.isDeclaredByHandAcknowledged && !isOnCallPolicyRequired;
+
+  // Load policies immediately once we know this project requires one.
+  useEffect(() => {
+    if (isOnCallPolicyRequired) {
+      void loadPolicies();
     }
-  }, [showMoreOptions, loadOptionalResources]);
+  }, [isOnCallPolicyRequired, loadPolicies]);
+
+  // Load optional folded resources when the user expands More options.
+  useEffect(() => {
+    if (!showMoreOptions) {
+      return;
+    }
+
+    void loadMonitors();
+    if (!isOnCallPolicyRequired) {
+      void loadPolicies();
+    }
+  }, [showMoreOptions, isOnCallPolicyRequired, loadMonitors, loadPolicies]);
 
   const toggleId: (
     list: string[],
@@ -172,6 +327,8 @@ export default function CreateIncidentScreen({
     Boolean(projectId) &&
     title.trim().length > 0 &&
     Boolean(selectedSeverityId) &&
+    !loadingDeclareSettings &&
+    (!isOnCallPolicyRequired || selectedPolicyIds.length > 0) &&
     !submitting;
 
   const handleSubmit: () => Promise<void> = async (): Promise<void> => {
@@ -213,6 +370,94 @@ export default function CreateIncidentScreen({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const renderPolicyChips: () => React.JSX.Element = (): React.JSX.Element => {
+    return (
+      <View
+        style={{
+          flexDirection: "row",
+          flexWrap: "wrap",
+          gap: spacing.sm,
+        }}
+      >
+        {policies.map((policy: OnCallDutyPolicySummary) => {
+          const selected: boolean = selectedPolicyIds.includes(policy._id);
+          return (
+            <Pressable
+              key={policy._id}
+              testID={`create-incident-policy-${policy._id}`}
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: selected }}
+              disabled={submitting}
+              onPress={() => {
+                toggleId(selectedPolicyIds, setSelectedPolicyIds, policy._id);
+              }}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: spacing.xs,
+                minHeight: 40,
+                paddingHorizontal: spacing.md,
+                paddingVertical: spacing.sm,
+                borderRadius: radius.pill,
+                borderWidth: 1,
+                borderColor: selected
+                  ? theme.colors.actionPrimary
+                  : theme.colors.borderDefault,
+                backgroundColor: selected
+                  ? withAlpha(
+                      theme.colors.actionPrimary,
+                      theme.dark ? 0.22 : 0.1,
+                    )
+                  : theme.colors.backgroundPrimary,
+              }}
+            >
+              <Ionicons
+                name={selected ? "checkbox" : "square-outline"}
+                size={16}
+                color={
+                  selected
+                    ? theme.colors.actionPrimary
+                    : theme.colors.textTertiary
+                }
+              />
+              <Text
+                style={{
+                  ...typography.footnote,
+                  fontWeight: selected ? "600" : "400",
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                {policy.name}
+              </Text>
+            </Pressable>
+          );
+        })}
+      </View>
+    );
+  };
+
+  const getMoreOptionsSubtitle: () => string = (): string => {
+    if (isOnCallPolicyRequired) {
+      return selectedMonitorIds.length > 0
+        ? `${selectedMonitorIds.length} monitor(s) selected`
+        : "Optional: attach affected monitors";
+    }
+
+    if (selectedPolicyIds.length + selectedMonitorIds.length > 0) {
+      const base: string = `${selectedMonitorIds.length} monitor(s), ${selectedPolicyIds.length} on-call policy(ies) selected`;
+      return isDeclaredByHandAcknowledgedActive &&
+        selectedPolicyIds.length === 0
+        ? `${base} · Starts acknowledged (no one paged)`
+        : base;
+    }
+
+    if (isDeclaredByHandAcknowledgedActive) {
+      return "Leave empty to start acknowledged — no one will be paged.";
+    }
+
+    return "Optional: attach affected monitors or page an on-call policy";
   };
 
   if (!projectId && projects.length === 0) {
@@ -444,6 +689,92 @@ export default function CreateIncidentScreen({
           )}
         </Card>
 
+        {isOnCallPolicyRequired ? (
+          <Card
+            testID="create-incident-required-policy-card"
+            style={{ gap: spacing.sm }}
+          >
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: spacing.sm,
+              }}
+            >
+              <AppText variant="headline">On-Call Policy</AppText>
+              <StatusPill
+                testID="create-incident-policy-required-pill"
+                label="Required"
+                tone="accent"
+                size="sm"
+              />
+            </View>
+            <AppText variant="footnote" tone="secondary">
+              Choose at least one on-call policy to page when this incident is
+              declared.
+            </AppText>
+            {loadingPolicies ? (
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: spacing.sm,
+                  paddingVertical: spacing.sm,
+                }}
+              >
+                <ActivityIndicator
+                  size="small"
+                  color={theme.colors.actionPrimary}
+                />
+                <AppText variant="subhead" tone="secondary">
+                  Loading on-call policies…
+                </AppText>
+              </View>
+            ) : policiesForbidden ? (
+              <Banner
+                testID="create-incident-policy-permission-banner"
+                tone="warning"
+                message="This project requires an on-call policy when declaring an incident, but your role cannot view on-call policies. Ask a Project Owner or Project Admin for On-Call Viewer access."
+              />
+            ) : policiesError ? (
+              <View style={{ gap: spacing.sm }}>
+                <AppText variant="subhead" color={theme.colors.statusError}>
+                  {policiesError}
+                </AppText>
+                <GradientButton
+                  testID="create-incident-policy-retry"
+                  label="Retry"
+                  variant="secondary"
+                  size="sm"
+                  onPress={() => {
+                    void loadPolicies({ force: true });
+                  }}
+                />
+              </View>
+            ) : policies.length === 0 ? (
+              <Banner
+                testID="create-incident-policy-empty-banner"
+                tone="warning"
+                message="This project requires an on-call policy when declaring an incident, but no active on-call policies are available to your account."
+              />
+            ) : (
+              <View style={{ gap: spacing.sm }}>
+                {renderPolicyChips()}
+                {selectedPolicyIds.length === 0 ? (
+                  <AppText
+                    testID="create-incident-policy-required-hint"
+                    variant="footnote"
+                    tone="secondary"
+                  >
+                    Select at least one on-call policy to declare this incident.
+                  </AppText>
+                ) : null}
+              </View>
+            )}
+          </Card>
+        ) : null}
+
         <Card style={{ gap: spacing.md }}>
           <Pressable
             testID="create-incident-more-options"
@@ -463,12 +794,12 @@ export default function CreateIncidentScreen({
           >
             <View style={{ flex: 1, gap: 2 }}>
               <AppText variant="headline">
-                More options (On-Call & Monitors)
+                {isOnCallPolicyRequired
+                  ? "More options (Monitors)"
+                  : "More options (On-Call & Monitors)"}
               </AppText>
               <AppText variant="footnote" tone="secondary">
-                {selectedPolicyIds.length + selectedMonitorIds.length > 0
-                  ? `${selectedMonitorIds.length} monitor(s), ${selectedPolicyIds.length} on-call policy(ies) selected`
-                  : "Optional: attach affected monitors or page an on-call policy"}
+                {getMoreOptionsSubtitle()}
               </AppText>
             </View>
             <Ionicons
@@ -479,7 +810,7 @@ export default function CreateIncidentScreen({
           </Pressable>
 
           {showMoreOptions ? (
-            loadingOptions ? (
+            loadingMonitors || (!isOnCallPolicyRequired && loadingPolicies) ? (
               <View
                 style={{
                   flexDirection: "row",
@@ -493,87 +824,41 @@ export default function CreateIncidentScreen({
                   color={theme.colors.actionPrimary}
                 />
                 <AppText variant="subhead" tone="secondary">
-                  Loading monitors and policies…
+                  {isOnCallPolicyRequired
+                    ? "Loading monitors…"
+                    : "Loading monitors and policies…"}
                 </AppText>
               </View>
             ) : (
               <View style={{ gap: spacing.lg }}>
-                <View style={{ gap: spacing.sm }}>
-                  <AppText variant="subhead" weight="600">
-                    Page On-Call Policies
-                  </AppText>
-                  {policies.length === 0 ? (
-                    <AppText variant="footnote" tone="secondary">
-                      No active on-call policies in this project.
+                {!isOnCallPolicyRequired ? (
+                  <View style={{ gap: spacing.sm }}>
+                    <AppText variant="subhead" weight="600">
+                      Page On-Call Policies
                     </AppText>
-                  ) : (
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        flexWrap: "wrap",
-                        gap: spacing.sm,
-                      }}
-                    >
-                      {policies.map((policy: OnCallDutyPolicySummary) => {
-                        const selected: boolean = selectedPolicyIds.includes(
-                          policy._id,
-                        );
-                        return (
-                          <Pressable
-                            key={policy._id}
-                            testID={`create-incident-policy-${policy._id}`}
-                            accessibilityRole="checkbox"
-                            accessibilityState={{ checked: selected }}
-                            onPress={() => {
-                              toggleId(
-                                selectedPolicyIds,
-                                setSelectedPolicyIds,
-                                policy._id,
-                              );
-                            }}
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: spacing.xs,
-                              paddingHorizontal: spacing.md,
-                              paddingVertical: spacing.sm,
-                              borderRadius: radius.pill,
-                              borderWidth: 1,
-                              borderColor: selected
-                                ? theme.colors.actionPrimary
-                                : theme.colors.borderDefault,
-                              backgroundColor: selected
-                                ? withAlpha(
-                                    theme.colors.actionPrimary,
-                                    theme.dark ? 0.22 : 0.1,
-                                  )
-                                : theme.colors.backgroundPrimary,
-                            }}
-                          >
-                            <Ionicons
-                              name={selected ? "checkbox" : "square-outline"}
-                              size={16}
-                              color={
-                                selected
-                                  ? theme.colors.actionPrimary
-                                  : theme.colors.textTertiary
-                              }
-                            />
-                            <Text
-                              style={{
-                                ...typography.footnote,
-                                fontWeight: selected ? "600" : "400",
-                                color: theme.colors.textPrimary,
-                              }}
-                            >
-                              {policy.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
-                    </View>
-                  )}
-                </View>
+                    {isDeclaredByHandAcknowledgedActive ? (
+                      <AppText
+                        testID="create-incident-policy-acknowledged-hint"
+                        variant="footnote"
+                        tone="secondary"
+                      >
+                        Leave empty and this incident starts acknowledged, so no
+                        one is paged. Pick a policy to page on-call instead.
+                      </AppText>
+                    ) : null}
+                    {policiesForbidden ? (
+                      <AppText variant="footnote" tone="secondary">
+                        Your role cannot view on-call policies in this project.
+                      </AppText>
+                    ) : policies.length === 0 ? (
+                      <AppText variant="footnote" tone="secondary">
+                        No active on-call policies in this project.
+                      </AppText>
+                    ) : (
+                      renderPolicyChips()
+                    )}
+                  </View>
+                ) : null}
 
                 <View style={{ gap: spacing.sm }}>
                   <AppText variant="subhead" weight="600">
@@ -601,6 +886,7 @@ export default function CreateIncidentScreen({
                             testID={`create-incident-monitor-${monitor._id}`}
                             accessibilityRole="checkbox"
                             accessibilityState={{ checked: selected }}
+                            disabled={submitting}
                             onPress={() => {
                               toggleId(
                                 selectedMonitorIds,
@@ -612,6 +898,7 @@ export default function CreateIncidentScreen({
                               flexDirection: "row",
                               alignItems: "center",
                               gap: spacing.xs,
+                              minHeight: 40,
                               paddingHorizontal: spacing.md,
                               paddingVertical: spacing.sm,
                               borderRadius: radius.pill,
@@ -655,6 +942,15 @@ export default function CreateIncidentScreen({
             )
           ) : null}
         </Card>
+
+        {isDeclaredByHandAcknowledgedActive &&
+        selectedPolicyIds.length === 0 ? (
+          <Banner
+            testID="create-incident-starts-acknowledged-banner"
+            tone="info"
+            message="Starts acknowledged, so no one is paged. Pick an on-call policy above to page instead."
+          />
+        ) : null}
 
         <GradientButton
           testID="create-incident-submit"

@@ -122,6 +122,56 @@ export default class NetworkDevicePollLatestStore {
   }
 
   /*
+   * Store a batch of newest device polls in a single Redis pipeline round
+   * trip (#11922). Items are written in order (last write wins if a device
+   * repeats in the same batch). Throws if Redis is unavailable or any command
+   * in the pipeline fails, so the caller never enqueues jobs without stored
+   * payloads.
+   */
+  public static async storeMany(
+    items: Array<{
+      probeId: string;
+      networkDeviceId: string;
+      pollId: string;
+      payload: ProbeIngestJobData;
+    }>,
+  ): Promise<void> {
+    if (items.length === 0) {
+      return;
+    }
+
+    const client: ClientType =
+      NetworkDevicePollLatestStore.getConnectedClient();
+    const pipeline: ReturnType<ClientType["pipeline"]> = client.pipeline();
+
+    for (const item of items) {
+      pipeline.eval(
+        STORE_SCRIPT,
+        1,
+        NetworkDevicePollLatestStore.getKey(item.probeId, item.networkDeviceId),
+        item.pollId,
+        JSON.stringify(item.payload),
+        String(TTL_SECONDS),
+      );
+    }
+
+    const results: Array<[Error | null, unknown]> | null =
+      await pipeline.exec();
+
+    if (!results) {
+      throw new Error(
+        "Redis pipeline did not return results while storing network device polls.",
+      );
+    }
+
+    for (const [err] of results) {
+      if (err) {
+        throw err;
+      }
+    }
+  }
+
+  /*
    * The device's newest poll no worker has processed, or null when there is
    * none. Throws when Redis is unavailable, so the job is retried instead of
    * completing without processing anything.

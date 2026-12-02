@@ -507,7 +507,6 @@
   "packages/Common/Server/Utils/Telemetry/MessageQueueTopology.ts": 5,
   "packages/Common/Server/Utils/Telemetry/SimilarExceptionsReader.ts": 1,
   "packages/Common/Server/Utils/Telemetry/TelemetryExceptionMerge.ts": 8,
-  "packages/Common/Server/Utils/Telemetry/TelemetryIngestionBudgetValidation.ts": 1,
   "packages/Common/Server/Utils/Telemetry/TelemetryReadAccess.ts": 1,
   "packages/Common/Server/Utils/Telemetry/TelemetryReadScope.ts": 1,
   "packages/Common/Server/Utils/Telemetry/TraceHealth.ts": 6,

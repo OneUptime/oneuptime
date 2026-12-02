@@ -39,6 +39,7 @@ Volledig uitgeschreven leest OneUptime deze instellingen in deze volgorde, en de
 - **Een wijziging geldt voor nieuwe telemetrie.** Een record houdt de datum waarmee het is voorzien: een kortere bewaring verwijdert het niet eerder, en een langere bewaart het niet langer. Nieuwe records volgen een wijziging binnen ongeveer vijf minuten.
 - **Uitzonderingen volgen waarin ze zijn gevonden.** Een uitzondering wordt even lang bewaard als de span of logboekregel waar ze vandaan komt. Session Replays hebben een eigen bewaring: zie [Andere gegevens met een eigen bewaring](#andere-gegevens-met-een-eigen-bewaring).
 - **Beveiligingsgebeurtenissen worden op dezelfde manier bewaard.** Detectieregels, Uitvoeren op eerdere gebeurtenissen en hunts lezen alleen zo ver terug als beveiligingsgebeurtenissen worden bewaard, en zeggen het waar ze meer nodig zouden hebben: zie [Beveiligingsgebeurtenissen](/docs/telemetry/security-events).
+- **Serverbrede maximale bewaring.** Op een zelfgehoste installatie kan de instantiebeheerder **Maximale telemetriebewaring (dagen)** en **Standaard telemetriebewaring (dagen)** instellen in het Admin Dashboard (met optionele uitzonderingen per project). Nieuwe records overschrijden het geldende maximum nooit, terwijl opgeslagen instellingen ongewijzigd blijven.
 
 ## Voordat u begint
 

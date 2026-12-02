@@ -547,8 +547,10 @@ describe("probe ingest: the request is the authenticated probe's", () => {
     const calls: Array<QueueCall> = queueCalls().filter((call: QueueCall) => {
       return [
         "addProbeIngestJob",
+        "addProbeIngestBatchJob",
         "addSnmpTrapIngestJob",
         "addNetworkDeviceWalkJob",
+        "addNetworkDeviceWalkJobBatch",
       ].includes(call.method);
     });
 

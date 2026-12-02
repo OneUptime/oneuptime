@@ -12,8 +12,9 @@ import DashboardCanvas from "../../Components/DashboardCanvas";
 import DashboardViewConfig, {
   AutoRefreshInterval,
   getAutoRefreshIntervalInMs,
-  getAutoRefreshIntervalLabel,
 } from "Common/Types/Dashboard/DashboardViewConfig";
+import { formatAutoRefreshInterval } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import OneUptimeDate from "Common/Types/Date";
 import { JSONObject, ObjectType } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import API from "../../Utils/API";
@@ -66,12 +67,19 @@ import {
 } from "Common/UI/Utils/DashboardWidgetLanding";
 import Toast from "Common/UI/Utils/Toast";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { writeReaderTimeOfDay } from "Common/UI/Utils/ReaderMoments";
+import {
+  ComposedValue,
+  Translator,
+  composedValue,
+} from "Common/UI/Utils/TranslateTemplate";
 import {
   PUBLIC_AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID,
   PUBLIC_AUTO_REFRESH_MENU_LABEL,
   PUBLIC_AUTO_REFRESH_MENU_TEST_ID,
   PUBLIC_FULLSCREEN_BUTTON_TEST_ID,
+  PUBLIC_LAST_UPDATED_TEST_ID,
+  PUBLIC_REFRESH_BUTTON_TEST_ID,
 } from "./DashboardToolbarCopy";
 import {
   PUBLIC_DASHBOARD_BOARD_TEST_ID,
@@ -204,6 +212,10 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
   const autoRefreshInterval: AutoRefreshInterval =
     viewerSettings.autoRefreshInterval;
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null);
+  const refreshTimeoutRef: React.MutableRefObject<ReturnType<
+    typeof setTimeout
+  > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dashboardVariables, setDashboardVariables] = useState<
     Array<DashboardVariable>
   >([]);
@@ -330,6 +342,8 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
           );
         setDashboardVariables(withUrl);
       }
+
+      setLastUpdatedAt(OneUptimeDate.getCurrentDate());
     };
 
   /*
@@ -379,17 +393,26 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     return () => {
       // Stop routing widget reads to the public endpoints once this page unmounts.
       setPublicDashboardContext(null);
+      if (refreshTimeoutRef.current) {
+        clearTimeout(refreshTimeoutRef.current);
+        refreshTimeoutRef.current = null;
+      }
     };
   }, []);
 
-  // Auto-refresh
+  // Manual and auto-refresh
   const triggerRefresh: () => void = useCallback(() => {
+    if (refreshTimeoutRef.current) {
+      clearTimeout(refreshTimeoutRef.current);
+    }
     setIsRefreshing(true);
     setRefreshTick((prev: number) => {
       return prev + 1;
     });
-    setTimeout(() => {
+    setLastUpdatedAt(OneUptimeDate.getCurrentDate());
+    refreshTimeoutRef.current = setTimeout(() => {
       setIsRefreshing(false);
+      refreshTimeoutRef.current = null;
     }, 500);
   }, []);
 
@@ -480,6 +503,24 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
     rawDashboardName ||
     translator.translateText("Untitled Dashboard") ||
     "Untitled Dashboard";
+
+  const defaultAutoRefreshChoiceValue: string | ComposedValue =
+    viewerSettings.defaultAutoRefreshInterval === AutoRefreshInterval.OFF
+      ? "Off"
+      : composedValue((sentence: Translator): string => {
+          return (
+            formatAutoRefreshInterval(
+              viewerSettings.defaultAutoRefreshInterval,
+              sentence.language,
+            ) || ""
+          );
+        });
+
+  const activeAutoRefreshLabel: string =
+    autoRefreshInterval !== AutoRefreshInterval.OFF
+      ? formatAutoRefreshInterval(autoRefreshInterval, translator.language) ||
+        ""
+      : "";
 
   const toggleFullscreen: VoidFunction = (): void => {
     if (document.fullscreenElement) {
@@ -599,13 +640,12 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
               className="ml-auto flex items-center gap-2 flex-shrink-0"
               data-testid={PUBLIC_DASHBOARD_TOOLBAR_TEST_ID}
             >
-              {isRefreshing &&
-                autoRefreshInterval !== AutoRefreshInterval.OFF && (
-                  <span className="inline-flex items-center gap-1.5 text-xs text-blue-600">
-                    <span className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></span>
-                    {translator.translateText("Refreshing")}
-                  </span>
-                )}
+              {isRefreshing && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-blue-600">
+                  <span className="w-1.5 h-1.5 bg-blue-500 rounded-full animate-pulse"></span>
+                  {translator.translateText("Refreshing")}
+                </span>
+              )}
 
               {timeRangeZoom.isZoomed && (
                 <Button
@@ -620,13 +660,21 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
               )}
 
               {hasComponents && (
+                <Button
+                  icon={IconProp.Refresh}
+                  buttonStyle={ButtonStyleType.ICON}
+                  dataTestId={PUBLIC_REFRESH_BUTTON_TEST_ID}
+                  onClick={triggerRefresh}
+                  tooltip="Refresh now"
+                  ariaLabel="Refresh"
+                  disabled={isRefreshing}
+                />
+              )}
+
+              {hasComponents && (
                 <MoreMenu
                   menuIcon={IconProp.Refresh}
-                  text={
-                    autoRefreshInterval !== AutoRefreshInterval.OFF
-                      ? getAutoRefreshIntervalLabel(autoRefreshInterval)
-                      : ""
-                  }
+                  text={activeAutoRefreshLabel}
                   ariaLabel={PUBLIC_AUTO_REFRESH_MENU_LABEL}
                   dataTestId={PUBLIC_AUTO_REFRESH_MENU_TEST_ID}
                 >
@@ -640,10 +688,9 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                       key="default"
                       text={getDefaultChoiceLabel({
                         translator,
-                        value: getAutoRefreshIntervalLabel(
-                          viewerSettings.defaultAutoRefreshInterval,
-                        ),
+                        value: defaultAutoRefreshChoiceValue,
                       })}
+                      isUserContent={true}
                       icon={
                         viewerSettings.isOnDefaultAutoRefresh
                           ? IconProp.Check
@@ -669,11 +716,21 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                         const isInUse: boolean =
                           !viewerSettings.isOnDefaultAutoRefresh &&
                           interval === autoRefreshInterval;
+                        const isOff: boolean =
+                          interval === AutoRefreshInterval.OFF;
 
                         return (
                           <MoreMenuItem
                             key={interval}
-                            text={getAutoRefreshIntervalLabel(interval)}
+                            text={
+                              isOff
+                                ? "Off"
+                                : formatAutoRefreshInterval(
+                                    interval,
+                                    translator.language,
+                                  ) || ""
+                            }
+                            isUserContent={!isOff}
                             icon={isInUse ? IconProp.Check : undefined}
                             isIconSpaceReserved={true}
                             isChecked={isInUse}
@@ -773,9 +830,21 @@ const DashboardViewPage: FunctionComponent<ComponentProps> = (
                       setRefreshTick((prev: number) => {
                         return prev + 1;
                       });
+                      setLastUpdatedAt(OneUptimeDate.getCurrentDate());
                     }}
                   />
                 </>
+              )}
+
+              {lastUpdatedAt && (
+                <span
+                  className="ml-auto text-xs text-gray-500 whitespace-nowrap"
+                  data-testid={PUBLIC_LAST_UPDATED_TEST_ID}
+                >
+                  {translator.translateTemplate("Updated {{time}}", {
+                    time: writeReaderTimeOfDay(lastUpdatedAt),
+                  })}
+                </span>
               )}
             </div>
           )}

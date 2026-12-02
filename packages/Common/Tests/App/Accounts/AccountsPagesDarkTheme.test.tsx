@@ -410,8 +410,6 @@ describe("signing in", () => {
 
     const user: UserEvent = setupUser();
 
-    await user.click(await screen.findByText("Phone"));
-
     expect(await screen.findByTestId("code")).toBeInTheDocument();
     expect(lightOnlyColours()).toEqual([]);
 
@@ -558,7 +556,6 @@ describe("signing in", () => {
 
     const user: UserEvent = setupUser();
 
-    await user.click(await screen.findByText("Phone"));
     await user.type(await screen.findByTestId("code"), "123456");
 
     await act(async () => {
@@ -581,7 +578,6 @@ describe("signing in", () => {
 
     const user: UserEvent = setupUser();
 
-    await user.click(await screen.findByText("Phone"));
     await user.type(await screen.findByTestId("code"), "123456");
 
     await act(async () => {

@@ -280,7 +280,7 @@ Another monitor in this project is already called API Health Check, and the proj
 
 #### 其他記錄已在使用的值
 
-一些不是名稱的值也各自只屬於一筆記錄，其中包括狀態頁面、儀表板或表單的網域、專案網域、主機或 Kubernetes 叢集的識別碼、SSO 提供者的登入 URL 以及 API 金鑰的權限。建立記錄，或變更其中某個值的更新，如果使用了其他記錄已有的值，就會被拒絕，並傳回一個說明這一點的 `400`：
+一些不是名稱的值也各自只屬於一筆記錄，其中包括狀態頁面、儀表板或表單的網域、專案網域、主機或 Kubernetes 叢集的識別碼以及 API 金鑰的權限。建立記錄，或變更其中某個值的更新，如果使用了其他記錄已有的值，就會被拒絕，並傳回一個說明這一點的 `400`：
 
 ```text
 Status Page Domain with the same fullDomain already exists.

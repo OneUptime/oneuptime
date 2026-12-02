@@ -330,8 +330,9 @@ const WITH_A_HEARTBEAT: Partial<Record<MonitorType, HeartbeatCase>> = {
      * Each platform's heartbeat series, in the order the platforms are
      * registered: Pure's FlashArray and FlashBlade, Dell PowerStore's
      * cluster (#11227), NetApp ONTAP's cluster status (#11189), Dell
-     * PowerMax's array (#11242) and Dell PowerScale's cluster health
-     * (#11233).
+     * PowerMax's array (#11242), Dell PowerScale's cluster health
+     * (#11233), HPE 3PAR / Primera / Alletra's array (#11857) and HPE
+     * Alletra 6000 / 5000 / Nimble's array (#11867).
      */
     metricNames: [
       "purefa_info",
@@ -340,6 +341,8 @@ const WITH_A_HEARTBEAT: Partial<Record<MonitorType, HeartbeatCase>> = {
       "netapp_cluster_new_status",
       "powermax_array_info",
       "powerscale_cluster_health",
+      "hpewsapi_array_info",
+      "hpenimble_array_info",
     ],
     scope: { "resource.storage.array.name": "array-01" },
   },

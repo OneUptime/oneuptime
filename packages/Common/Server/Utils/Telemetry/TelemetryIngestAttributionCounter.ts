@@ -158,7 +158,11 @@ export interface TelemetryIngestAttributionSettle {
   // What the request path counted that a team or label budget dropped.
   refund: {
     bytes: number;
-    scopes: Array<{ scope: TelemetryIngestionBudgetScope; scopeId: string }>;
+    scopes: Array<{
+      scope: TelemetryIngestionBudgetScope;
+      scopeId: string;
+      signalSlug?: string | undefined;
+    }>;
   } | null;
   usage: Array<TelemetryIngestAttributionUsage>;
 }
@@ -316,7 +320,7 @@ export default class TelemetryIngestAttributionCounter {
           dayId: data.dayId,
           scope: scope.scope,
           scopeId: scope.scopeId,
-          signalSlug: data.signalSlug,
+          signalSlug: scope.signalSlug || data.signalSlug,
         }),
       );
     }

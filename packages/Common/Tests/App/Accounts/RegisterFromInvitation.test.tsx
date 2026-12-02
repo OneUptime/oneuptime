@@ -886,4 +886,28 @@ describe("picking a provider tells the server the invitation's link first", () =
 
     expect(told).toEqual([]);
   });
+
+  test("hides the Cloud credit-card notice when signing up from a team invitation (#11895)", async () => {
+    const uiConfig: { BILLING_ENABLED: boolean } = jest.requireActual(
+      "../../../UI/Config",
+    ) as { BILLING_ENABLED: boolean };
+    const previousBilling: boolean = uiConfig.BILLING_ENABLED;
+    Object.defineProperty(uiConfig, "BILLING_ENABLED", {
+      value: true,
+      configurable: true,
+    });
+
+    try {
+      answer = "pending";
+      await renderPage();
+
+      expect(screen.queryByTestId("register-no-credit-card")).toBeNull();
+      expect(screen.queryByText(english.register.noCreditCard)).toBeNull();
+    } finally {
+      Object.defineProperty(uiConfig, "BILLING_ENABLED", {
+        value: previousBilling,
+        configurable: true,
+      });
+    }
+  });
 });

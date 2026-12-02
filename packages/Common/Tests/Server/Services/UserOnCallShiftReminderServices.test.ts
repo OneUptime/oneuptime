@@ -21,6 +21,7 @@ jest.mock("../../../Server/Utils/PasswordHash", () => {
 import UserOnCallShiftReminderService from "../../../Server/Services/UserOnCallShiftReminderService";
 import UserOnCallShiftReminderLogService from "../../../Server/Services/UserOnCallShiftReminderLogService";
 import UserOnCallShiftReminder, {
+  DEFAULT_MINUTES_BEFORE_SHIFT,
   MAX_MINUTES_BEFORE_SHIFT,
   MIN_MINUTES_BEFORE_SHIFT,
 } from "../../../Models/DatabaseModels/UserOnCallShiftReminder";
@@ -579,5 +580,96 @@ describe("UserOnCallShiftReminderLogService", () => {
         return logStatics.validateMinutesBeforeShift(bad);
       }).toThrow(BadDataException);
     }
+  });
+});
+
+describe("UserOnCallShiftReminderService.addDefaultReminderForUser", () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("seeds the 24-hour (1440 min) default reminder when a member has none", async () => {
+    const countSpy: jest.SpyInstance = getJestSpyOn(
+      UserOnCallShiftReminderService,
+      "countBy",
+    ).mockResolvedValue(new PositiveNumber(0));
+    const createSpy: jest.SpyInstance = getJestSpyOn(
+      UserOnCallShiftReminderService,
+      "create",
+    ).mockResolvedValue(reminder({ minutesBeforeShift: 1440 }));
+
+    const created: boolean =
+      await UserOnCallShiftReminderService.addDefaultReminderForUser(
+        USER_ID,
+        PROJECT_ID,
+      );
+
+    expect(created).toBe(true);
+    expect(DEFAULT_MINUTES_BEFORE_SHIFT).toBe(24 * 60);
+    expect(countSpy).toHaveBeenCalledWith({
+      query: { projectId: PROJECT_ID, userId: USER_ID },
+      props: { isRoot: true },
+    });
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    const createdModel: UserOnCallShiftReminder = (
+      createSpy.mock.calls[0]![0] as { data: UserOnCallShiftReminder }
+    ).data;
+    expect(createdModel.userId?.toString()).toBe(USER_ID.toString());
+    expect(createdModel.projectId?.toString()).toBe(PROJECT_ID.toString());
+    expect(createdModel.minutesBeforeShift).toBe(DEFAULT_MINUTES_BEFORE_SHIFT);
+  });
+
+  test("is a no-op when the user already has any shift reminder in that project", async () => {
+    getJestSpyOn(UserOnCallShiftReminderService, "countBy").mockResolvedValue(
+      new PositiveNumber(1),
+    );
+    const createSpy: jest.SpyInstance = getJestSpyOn(
+      UserOnCallShiftReminderService,
+      "create",
+    );
+
+    const created: boolean =
+      await UserOnCallShiftReminderService.addDefaultReminderForUser(
+        USER_ID,
+        PROJECT_ID,
+      );
+
+    expect(created).toBe(false);
+    expect(createSpy).not.toHaveBeenCalled();
+  });
+
+  test("treats a concurrent duplicate insert as an idempotent no-op", async () => {
+    getJestSpyOn(UserOnCallShiftReminderService, "countBy").mockResolvedValue(
+      new PositiveNumber(0),
+    );
+    getJestSpyOn(UserOnCallShiftReminderService, "create").mockRejectedValue(
+      new BadDataException(
+        "You already have a reminder 1440 minutes before your shifts.",
+      ),
+    );
+
+    const created: boolean =
+      await UserOnCallShiftReminderService.addDefaultReminderForUser(
+        USER_ID,
+        PROJECT_ID,
+      );
+
+    expect(created).toBe(false);
+  });
+
+  test("re-throws unexpected errors from create", async () => {
+    getJestSpyOn(UserOnCallShiftReminderService, "countBy").mockResolvedValue(
+      new PositiveNumber(0),
+    );
+    getJestSpyOn(UserOnCallShiftReminderService, "create").mockRejectedValue(
+      new Error("connection lost"),
+    );
+
+    await expect(
+      UserOnCallShiftReminderService.addDefaultReminderForUser(
+        USER_ID,
+        PROJECT_ID,
+      ),
+    ).rejects.toThrow("connection lost");
   });
 });

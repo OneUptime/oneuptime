@@ -125,6 +125,9 @@ import { getIncidentCreatedPreviewRequest } from "../../Components/Incident/Subs
 import useDeclareIncidentDefaults, {
   DeclareIncidentDefaults,
 } from "../../Components/Incident/useDeclareIncidentDefaults";
+import useIncidentStatesForOnCallPolicyRequirement, {
+  IncidentStatesForOnCallPolicyRequirement,
+} from "../../Components/Incident/useIncidentStatesForOnCallPolicyRequirement";
 import { getNotifyBoxDescription } from "../../Components/Incident/NewIncidentNotifyDefaultCopy";
 import {
   getInitialStateDescription,
@@ -136,6 +139,15 @@ import {
 import IncidentDeclaredByHandStart, {
   INCIDENT_DECLARED_BY_HAND_KEY,
 } from "Common/Types/Incident/IncidentDeclaredByHandStart";
+import IncidentOnCallPolicyRequirement from "Common/Types/Incident/IncidentOnCallPolicyRequirement";
+import { STATE_LISTS, StateListType } from "Common/Utils/StateOrder";
+import StartingStageUtil, { StartingStage } from "Common/Utils/StartingStage";
+import {
+  NO_ON_CALL_POLICY_READ_ACCESS_NOTE,
+  NO_ON_CALL_POLICY_READ_ACCESS_NOTE_TEST_ID,
+  OPTIONAL_FOR_NON_OPEN_STATE_NOTE,
+  OPTIONAL_FOR_NON_OPEN_STATE_NOTE_TEST_ID,
+} from "../../Components/Incident/IncidentOnCallPolicyRequirementCopy";
 import NotifySubscribersChangeToYes from "../../Components/Incident/NotifySubscribersChangeToYes";
 import IncidentStatusPageScopeCopy from "../../Components/Incident/IncidentStatusPageScopeCopy";
 import {
@@ -677,18 +689,92 @@ const IncidentCreate: FunctionComponent<
    */
   const [doesTemplateNameState, setDoesTemplateNameState] =
     useState<boolean>(false);
+  const [templateInitialStateId, setTemplateInitialStateId] = useState<
+    string | null
+  >(null);
+
+  /*
+   * The project's incident states, read only when the project requires an
+   * on-call policy on declare (#11488), so the form knows whether a picked
+   * (or template's) Initial State starts already acknowledged or resolved
+   * (which never pages on-call and leaves On-Call Policy optional).
+   */
+  const incidentStatesForRequirement: IncidentStatesForOnCallPolicyRequirement =
+    useIncidentStatesForOnCallPolicyRequirement(
+      declareDefaults.isOnCallPolicyRequired,
+    );
+  const incidentStates: Array<IncidentState> =
+    incidentStatesForRequirement.incidentStates;
+
+  const canReadOnCallPolicies: PermissionGateResult = PermissionGate.check(
+    new OnCallDutyPolicy(),
+    ModelAction.Read,
+  );
+
+  // When an on-call policy is required, every open incident declared by hand pages.
+  const isDeclaredByHandAcknowledgedActive: boolean =
+    declareDefaults.isDeclaredByHandAcknowledged &&
+    !declareDefaults.isOnCallPolicyRequired;
+
+  const getEffectiveStartingStage: (
+    values: FormValues<Incident>,
+  ) => StartingStage = (values: FormValues<Incident>): StartingStage => {
+    const rawPickedState: unknown = (values as Record<string, unknown>)[
+      "currentIncidentState"
+    ];
+    const pickedStateId: string =
+      typeof rawPickedState === "string"
+        ? rawPickedState.trim()
+        : rawPickedState instanceof ObjectID
+          ? rawPickedState.toString()
+          : rawPickedState &&
+              typeof rawPickedState === "object" &&
+              "_id" in rawPickedState
+            ? String((rawPickedState as { _id?: unknown })._id || "").trim()
+            : "";
+
+    const effectiveStateId: string =
+      pickedStateId || templateInitialStateId || "";
+
+    if (!effectiveStateId || incidentStates.length === 0) {
+      return StartingStage.Open;
+    }
+
+    return (
+      StartingStageUtil.getStage({
+        definition: STATE_LISTS[StateListType.IncidentState],
+        states: incidentStates,
+        stateId: effectiveStateId,
+      }) || StartingStage.Open
+    );
+  };
+
+  /*
+   * Whether On-Call Policy is required for the incident as the form stands
+   * (#11488): true when the project switch is on and the incident starts open;
+   * false when recording an already acknowledged or resolved incident.
+   */
+  const isOnCallPolicyRequiredForValues: IncidentFormPredicate = (
+    values: FormValues<Incident>,
+  ): boolean => {
+    return IncidentOnCallPolicyRequirement.isRequiredForDeclaration({
+      isSwitchOn: declareDefaults.isOnCallPolicyRequired,
+      startingStage: getEffectiveStartingStage(values),
+    });
+  };
 
   /*
    * Whether the incident, declared as the form stands, starts acknowledged:
-   * the switch is on, no state is picked (or named by the template), and no
-   * on-call policy is picked to page - the rule the server applies
-   * (IncidentDeclaredByHandStart).
+   * the switch is on, an on-call policy is not required, no state is picked
+   * (or named by the template), and no on-call policy is picked to page - the
+   * rule the server applies (IncidentDeclaredByHandStart).
    */
   const startsAcknowledged: IncidentFormPredicate = (
     values: FormValues<Incident>,
   ): boolean => {
     return IncidentDeclaredByHandStart.startsAcknowledged({
       isSwitchOn: declareDefaults.isDeclaredByHandAcknowledged,
+      isOnCallPolicyRequired: declareDefaults.isOnCallPolicyRequired,
       hasStartingState:
         Boolean((values as Record<string, unknown>)["currentIncidentState"]) ||
         doesTemplateNameState,
@@ -1261,6 +1347,9 @@ const IncidentCreate: FunctionComponent<
       });
 
     setDoesTemplateNameState(Boolean(incidentTemplate?.initialIncidentStateId));
+    setTemplateInitialStateId(
+      incidentTemplate?.initialIncidentStateId?.toString() || null,
+    );
 
     setTemplateCustomFields(
       incidentTemplate?.customFields &&
@@ -1565,7 +1654,8 @@ const IncidentCreate: FunctionComponent<
     isLoading ||
     isLoadingCustomFieldDefinitions ||
     recordToCreateFrom.isLoading ||
-    declareDefaults.isLoading;
+    declareDefaults.isLoading ||
+    incidentStatesForRequirement.isLoading;
 
   return (
     <Fragment>
@@ -1977,6 +2067,7 @@ const IncidentCreate: FunctionComponent<
                   stepId: "incident-details",
                   description: getInitialStateDescription(
                     declareDefaults.isDeclaredByHandAcknowledged,
+                    declareDefaults.isOnCallPolicyRequired,
                   ),
                   glossaryTerm: GlossaryTerm.State,
                   fieldType: FormFieldSchemaType.Dropdown,
@@ -1997,7 +2088,7 @@ const IncidentCreate: FunctionComponent<
                    * the incident pages anyone is the one thing to read
                    * before declaring.
                    */
-                  alwaysInSummary: declareDefaults.isDeclaredByHandAcknowledged,
+                  alwaysInSummary: isDeclaredByHandAcknowledgedActive,
                   getSummaryElement: (item: FormValues<Incident>) => {
                     if (!item.currentIncidentState) {
                       if (startsAcknowledged(item)) {
@@ -2012,7 +2103,7 @@ const IncidentCreate: FunctionComponent<
 
                       // Started where incidents usually start, to page.
                       if (
-                        declareDefaults.isDeclaredByHandAcknowledged &&
+                        isDeclaredByHandAcknowledgedActive &&
                         !doesTemplateNameState
                       ) {
                         return (
@@ -2829,14 +2920,58 @@ const IncidentCreate: FunctionComponent<
                     labelField: "name",
                     valueField: "_id",
                   },
-                  required: false,
+                  required: isOnCallPolicyRequiredForValues,
                   placeholder: "Select on-call policies",
                   /*
-                   * Where it is decided: while none is picked, and the
-                   * project starts incidents declared by hand acknowledged,
-                   * leaving it empty starts the incident acknowledged.
+                   * Where it is decided: says why it is optional when the
+                   * project requires one but the incident starts acknowledged
+                   * or resolved, warns when required and the declarer cannot
+                   * read policies, or notes that leaving it empty starts
+                   * acknowledged when that switch is active.
                    */
                   getFooterElement: (values: FormValues<Incident>) => {
+                    if (
+                      declareDefaults.isOnCallPolicyRequired &&
+                      !isOnCallPolicyRequiredForValues(values)
+                    ) {
+                      return (
+                        <p
+                          role="note"
+                          className="mt-2 text-sm text-gray-500"
+                          data-testid={OPTIONAL_FOR_NON_OPEN_STATE_NOTE_TEST_ID}
+                        >
+                          {translator.translateText(
+                            OPTIONAL_FOR_NON_OPEN_STATE_NOTE,
+                          )}
+                        </p>
+                      );
+                    }
+
+                    if (
+                      isOnCallPolicyRequiredForValues(values) &&
+                      !canReadOnCallPolicies.isAllowed &&
+                      Boolean(canReadOnCallPolicies.disabledReason) &&
+                      IncidentOnCallPolicyRequirement.countOnCallPolicies(
+                        (values as Record<string, unknown>)[
+                          "onCallDutyPolicies"
+                        ],
+                      ) === 0
+                    ) {
+                      return (
+                        <p
+                          role="note"
+                          className="mt-2 text-sm text-amber-700"
+                          data-testid={
+                            NO_ON_CALL_POLICY_READ_ACCESS_NOTE_TEST_ID
+                          }
+                        >
+                          {translator.translateText(
+                            NO_ON_CALL_POLICY_READ_ACCESS_NOTE,
+                          )}
+                        </p>
+                      );
+                    }
+
                     if (!startsAcknowledged(values)) {
                       return undefined;
                     }

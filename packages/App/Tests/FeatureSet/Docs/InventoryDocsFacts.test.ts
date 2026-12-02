@@ -956,16 +956,32 @@ describe("Inventory Overview: finding your way around", () => {
     expect(boldIn(line)).toEqual(expected);
   });
 
-  it("shows the incidents, alerts and maintenance of a service, host or Kubernetes cluster only", () => {
+  it("shows the incidents, alerts and maintenance of the linked resource an item stands for", () => {
     const linked: Array<string> = Array.from(
       readRepoFile(LINKED_RESOURCE).matchAll(LINKED_RESOURCE_ENTRY),
     ).map((match: RegExpMatchArray): string => {
       return match[1] as string;
     });
 
-    expect(linked).toEqual(["Service", "Host", "KubernetesCluster"]);
+    expect(linked).toEqual([
+      "Service",
+      "Host",
+      "KubernetesCluster",
+      "DockerHost",
+      "PodmanHost",
+      "ProxmoxCluster",
+      "OpenStackCloud",
+      "VMwareVCenter",
+      "XcpNgPool",
+      "CephCluster",
+      "StorageArray",
+      "DockerSwarmCluster",
+      "Database",
+      "DatabaseServer",
+      "CloudResource",
+    ]);
     expect(findYourWay()).toContain(
-      "The incidents, alerts and maintenance events are those of the service, host or Kubernetes cluster the item stands for; on any other item, those pages say which resource to look at instead.",
+      "The incidents, alerts and maintenance events are those of the linked resource the item stands for — a service, host, Kubernetes, Proxmox, Ceph or Docker Swarm cluster, Docker or Podman host, vCenter, XCP-ng pool, OpenStack cloud, storage array, database or cloud resource; on any other item, those pages say which resource to look at instead.",
     );
   });
 

@@ -118,6 +118,117 @@ function stateSelect(machine: CliStateMachine): JSONObject {
   return select;
 }
 
+interface FriendlyIdColumns {
+  withPrefixColumn: string;
+  numberColumn: string;
+  example: string;
+}
+
+const FRIENDLY_ID_COLUMNS: Readonly<Record<string, FriendlyIdColumns>> = {
+  Incident: {
+    withPrefixColumn: "incidentNumberWithPrefix",
+    numberColumn: "incidentNumber",
+    example: "INC-18",
+  },
+  Alert: {
+    withPrefixColumn: "alertNumberWithPrefix",
+    numberColumn: "alertNumber",
+    example: "ALT-12",
+  },
+  IncidentEpisode: {
+    withPrefixColumn: "episodeNumberWithPrefix",
+    numberColumn: "episodeNumber",
+    example: "IE-4",
+  },
+  AlertEpisode: {
+    withPrefixColumn: "episodeNumberWithPrefix",
+    numberColumn: "episodeNumber",
+    example: "AE-7",
+  },
+  ScheduledMaintenance: {
+    withPrefixColumn: "scheduledMaintenanceNumberWithPrefix",
+    numberColumn: "scheduledMaintenanceNumber",
+    example: "SM-5",
+  },
+};
+
+const PREFIXED_FRIENDLY_ID: RegExp = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
+const NUMERIC_FRIENDLY_ID: RegExp = /^#?(\d+)$/;
+
+/*
+ * Resolves either a UUID or a human-friendly record identifier (such as
+ * INC-18, ALT-12, SM-5, or #18) into the record's UUID. Unrecognized strings
+ * fail immediately before hitting the API.
+ */
+export async function resolveRecordId(data: {
+  credentials: ResolvedCredentials;
+  resource: ResourceInfo;
+  id: string;
+}): Promise<string> {
+  const { credentials, resource } = data;
+  const trimmed: string = data.id.trim();
+
+  if (ObjectID.isValidUUID(trimmed)) {
+    return trimmed;
+  }
+
+  const columns: FriendlyIdColumns | undefined =
+    FRIENDLY_ID_COLUMNS[resource.tableName];
+
+  if (!columns) {
+    throw new Error(
+      `"${data.id}" is not an ID. IDs look like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11: \`oneuptime ${resource.name} list\` shows them.`,
+    );
+  }
+
+  let query: JSONObject | null = null;
+
+  if (PREFIXED_FRIENDLY_ID.test(trimmed)) {
+    query = { [columns.withPrefixColumn]: trimmed.toUpperCase() };
+  } else {
+    const numericMatch: RegExpMatchArray | null =
+      trimmed.match(NUMERIC_FRIENDLY_ID);
+
+    if (numericMatch && numericMatch[1]) {
+      const parsedNumber: number = Number.parseInt(numericMatch[1], 10);
+
+      if (Number.isFinite(parsedNumber) && parsedNumber > 0) {
+        query = { [columns.numberColumn]: parsedNumber };
+      }
+    }
+  }
+
+  if (!query) {
+    throw new Error(
+      `"${data.id}" is not a valid ID. Pass a UUID (like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11) or friendly ID (like ${columns.example}): \`oneuptime ${resource.name} list\` shows them.`,
+    );
+  }
+
+  const matches: Array<JSONValue> = rowsOf(
+    await executeApiRequest({
+      apiUrl: credentials.apiUrl,
+      apiKey: credentials.apiKey,
+      apiPath: resource.apiPath,
+      operation: "list",
+      query,
+      select: { _id: true },
+      skip: 0,
+      limit: 1,
+    }),
+  );
+  const matchedId: string = idOf(
+    (matches[0] as JSONObject | undefined)?.["_id"],
+  );
+
+  if (!matchedId) {
+    throw new Error(
+      `No ${resource.singularName} found with ID "${trimmed}". Run \`oneuptime ${resource.name} list\` to see available records.`,
+    );
+  }
+
+  return matchedId;
+}
+
 export interface StateChangeResult {
   // The record's ID.
   _id: string;
@@ -140,12 +251,11 @@ export async function changeRecordState(data: {
   id: string;
 }): Promise<StateChangeResult> {
   const { credentials, resource, machine, change } = data;
-
-  if (!ObjectID.isValidUUID(data.id)) {
-    throw new Error(
-      `"${data.id}" is not an ID. IDs look like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11: \`oneuptime ${resource.name} list\` shows them.`,
-    );
-  }
+  const recordId: string = await resolveRecordId({
+    credentials,
+    resource,
+    id: data.id,
+  });
 
   const states: Array<JSONValue> = rowsOf(
     await executeApiRequest({
@@ -175,7 +285,7 @@ export async function changeRecordState(data: {
     apiKey: credentials.apiKey,
     apiPath: resource.apiPath,
     operation: "read",
-    id: data.id,
+    id: recordId,
     select: { _id: true, [machine.currentStateRelation]: stateSelect(machine) },
   });
   const current: JSONObject | undefined = (record as JSONObject | null)?.[
@@ -204,7 +314,7 @@ export async function changeRecordState(data: {
 
   if (current && isThereAlready) {
     return {
-      _id: data.id,
+      _id: recordId,
       action: change.action,
       changed: false,
       state: {
@@ -220,13 +330,13 @@ export async function changeRecordState(data: {
     apiPath: getModelApiPathOf(machine.timelineModelType),
     operation: "create",
     data: {
-      [machine.recordColumn]: data.id,
+      [machine.recordColumn]: recordId,
       [machine.stateColumn]: targetId,
     },
   });
 
   return {
-    _id: data.id,
+    _id: recordId,
     action: change.action,
     changed: true,
     state: { _id: targetId, name: targetName },
@@ -333,18 +443,17 @@ function registerAddNoteCommand(
         cmd: Command,
       ) => {
         try {
-          if (!ObjectID.isValidUUID(id)) {
-            throw new Error(
-              `"${id}" is not an ID. IDs look like 6f1c2a40-3b1e-4c55-9a0b-3e2f8d7c1a11: \`oneuptime ${resource.name} list\` shows them.`,
-            );
-          }
-
           if (!options.note.trim()) {
             throw new Error("--note needs the note's text.");
           }
 
           const parentOpts: CLIOptions = getParentOptions(resourceCmd);
           const creds: ResolvedCredentials = getResolvedCredentials(parentOpts);
+          const recordId: string = await resolveRecordId({
+            credentials: creds,
+            resource,
+            id,
+          });
           const isPublic: boolean = Boolean(
             options.public && target.publicNoteModelType,
           );
@@ -358,13 +467,13 @@ function registerAddNoteCommand(
             ),
             operation: "create",
             data: {
-              [target.recordColumn]: id,
+              [target.recordColumn]: recordId,
               [CLI_NOTE_COLUMN]: options.note,
             },
           });
           const result: AddedNote = {
             _id: idOf((created as JSONObject | null)?.["_id"]),
-            recordId: id,
+            recordId,
             visibility: isPublic ? "public" : "internal",
           };
 

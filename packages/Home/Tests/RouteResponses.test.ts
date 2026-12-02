@@ -899,7 +899,9 @@ describe("the route table over HTTP", () => {
       expect(answer.body).toContain(
         "  - [OneUptime Cloud](https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw): Hosted by OneUptime",
       );
-      expect(answer.body).toContain("- Google Cloud Marketplace: coming soon");
+      expect(answer.body).toContain(
+        "  - [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise): Self-hosted on Google Kubernetes Engine",
+      );
       // After the resellers, before how to become one.
       expect(answer.body.indexOf("## Resellers by region")).toBeLessThan(
         answer.body.indexOf("## Buy through your cloud marketplace"),
@@ -914,7 +916,7 @@ describe("the route table over HTTP", () => {
 
       expect(answer.status).toBe(200);
       expect(answer.body).toContain(
-        "Prefer to pay on your cloud bill? Buy OneUptime Cloud on [AWS Marketplace](https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw) or [Microsoft Marketplace](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud), at the same prices. Every marketplace: https://oneuptime.com/resellers#cloud-marketplaces",
+        "Prefer to pay on your cloud bill? Buy OneUptime Cloud on [AWS Marketplace](https://aws.amazon.com/marketplace/pp/prodview-ttfnc3eqofayw), [Microsoft Marketplace](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-cloud) or [Google Cloud Marketplace](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-cloud), at the same prices. Every marketplace: https://oneuptime.com/resellers#cloud-marketplaces",
       );
     });
   });

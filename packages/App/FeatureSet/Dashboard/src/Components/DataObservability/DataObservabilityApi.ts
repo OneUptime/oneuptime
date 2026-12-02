@@ -11,6 +11,7 @@ import { JSONObject, JSONValue } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import {
   DATA_OBSERVABILITY_API_ROUTES,
+  DataObservabilityBiConnectionSummary,
   DataObservabilityBiRefreshAlertResponse,
   DataObservabilityBiSyncResponse,
   DataObservabilityCheckAlertResponse,
@@ -271,6 +272,19 @@ export default class DataObservabilityApi {
     )) as unknown as DataObservabilityBiRefreshAlertResponse;
   }
 
+  // Connected BI and reverse ETL tools in the project, for the Lineage Map picker.
+  public static async getBiConnections(): Promise<
+    Array<DataObservabilityBiConnectionSummary>
+  > {
+    const response: JSONObject = (await post(
+      DATA_OBSERVABILITY_API_ROUTES.biConnections,
+    )) as JSONObject;
+
+    return (Array.isArray(response["biConnections"])
+      ? response["biConnections"]
+      : []) as unknown as Array<DataObservabilityBiConnectionSummary>;
+  }
+
   // Reads a BI tool's dashboards now, and says how it went.
   public static async syncBiConnection(
     dataBiConnectionId: ObjectID,
@@ -374,14 +388,17 @@ export default class DataObservabilityApi {
 
   /*
    * The project's lineage map: who writes and reads which tables, and what
-   * feeds what - or, asked for, the flows of one database's tables, or of
-   * what a search of the whole project names.
+   * feeds what - or, asked for, the flows of one database's tables, one BI
+   * tool's dashboards, or what a search of the whole project names.
    */
   public static async getLineageMap(
     request: DataLineageMapRequest = {},
   ): Promise<DataLineageMap> {
     return (await post(DATA_OBSERVABILITY_API_ROUTES.lineageMap, {
       ...(request.dataStoreId ? { dataStoreId: request.dataStoreId } : {}),
+      ...(request.dataBiConnectionId
+        ? { dataBiConnectionId: request.dataBiConnectionId }
+        : {}),
       ...(request.search ? { search: request.search } : {}),
     })) as unknown as DataLineageMap;
   }

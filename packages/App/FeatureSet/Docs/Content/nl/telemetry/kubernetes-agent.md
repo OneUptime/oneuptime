@@ -461,6 +461,22 @@ Voeg die scopes toe aan een regel om ook metrics of spans met een namespace te f
 
 Kubernetes-events worden bij de agent niet op namespace gefilterd: hij stuurt ze allemaal, die van de systeemnamespaces inbegrepen. Om er een paar te laten vallen, gebruik je **Logboeken → Instellingen → Drop-filters** in OneUptime, die de `k8s.namespace.name` van een event kunnen matchen.
 
+### De logs van een pod overslaan
+
+Een pod die zijn logs zelf via OTLP verstuurt, schrijft ze ook naar stdout, dus de agent zou elke regel een tweede keer versturen: zonder trace-ID, met een severity die uit de stream is geraden en onder de naam van de workload. Annoteer je de podtemplate van zo'n workload, dan laat de agent zijn stdout en stderr in beide logmodi met rust:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+De nodecollector verwijdert de records van de pod voordat ze de node verlaten, en de logtailer opent er geen stream voor. Alleen de waarde `"false"` telt. De eBPF-traces van de pod, zijn metrics en de Kubernetes-events over de pod worden niet beïnvloed.
+
+De Helm-chart van OneUptime annoteert zijn eigen pods zo zolang `openTelemetryExporter` hun logs verstuurt; zet `openTelemetryExporter.skipAgentPodLogs` op `false` om de kopie van de agent te houden. Uitvoer die de eigen logger van een pod nooit ziet, zoals de crashmelding van een runtime, staat dan alleen in `kubectl logs`; de agent meldt de herstart en de reden ervan nog steeds.
+
 ### Filteren op log-severity
 
 `filters.logs.minSeverity` laat podlogrecords onder een bepaalde severity vallen, bij de agent, voordat er iets wordt verstuurd:

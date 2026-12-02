@@ -228,7 +228,11 @@ import ServerlessSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/S
 import ServiceSettings from "../../../../App/FeatureSet/Dashboard/src/Pages/Service/View/Settings";
 import TelemetrySettings, {
   PROJECT_TELEMETRY_MORE_SETTINGS_TEST_ID,
+  TELEMETRY_RETENTION_MAX_NOTICE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/Settings/TelemetrySettings";
+import HTTPResponse from "../../../Types/API/HTTPResponse";
+import { JSONObject } from "../../../Types/JSON";
+import API from "../../../UI/Utils/API/API";
 import { TELEMETRY_RESOURCE_MORE_SETTINGS_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/TelemetryResource/TelemetryResourceMoreSettings";
 import {
   RETENTION_BY_TELEMETRY_TYPE_PLACE,
@@ -566,6 +570,18 @@ beforeEach(() => {
     return {};
   });
   jest.spyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
+  jest.spyOn(API, "get").mockResolvedValue(
+    new HTTPResponse<JSONObject>(
+      200,
+      {
+        effectiveMaxInDays: null,
+        source: null,
+        serverMaxInDays: null,
+        projectMaxOverrideInDays: null,
+      },
+      {},
+    ),
+  );
   jest
     .spyOn(ProjectUtil, "getCurrentPlan")
     .mockImplementation((): PlanType | null => {
@@ -1319,4 +1335,58 @@ describe("Settings > Telemetry: retention by type under More settings", () => {
       );
     },
   );
+
+  test("shows server-wide maximum retention notice when server cap is active, and warns when saved default exceeds it", async () => {
+    storedOverrides = { defaultTelemetryRetentionInDays: 90 };
+    jest.spyOn(API, "get").mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          effectiveMaxInDays: 30,
+          source: "instance",
+          serverMaxInDays: 30,
+          projectMaxOverrideInDays: null,
+        },
+        {},
+      ),
+    );
+
+    await renderTelemetrySettings();
+
+    const notice: HTMLElement = screen.getByTestId(
+      TELEMETRY_RETENTION_MAX_NOTICE_TEST_ID,
+    );
+    expect(notice).toHaveTextContent(
+      "This server caps telemetry retention at 30 days. New telemetry is kept for at most 30 days.",
+    );
+    expect(notice).toHaveTextContent(
+      "Saved setting (90 days) is capped for new records.",
+    );
+  });
+
+  test("shows project-specific cap wording when instance admin set a per-project limit", async () => {
+    storedOverrides = { defaultTelemetryRetentionInDays: 15 };
+    jest.spyOn(API, "get").mockResolvedValue(
+      new HTTPResponse<JSONObject>(
+        200,
+        {
+          effectiveMaxInDays: 60,
+          source: "project",
+          serverMaxInDays: 30,
+          projectMaxOverrideInDays: 60,
+        },
+        {},
+      ),
+    );
+
+    await renderTelemetrySettings();
+
+    const notice: HTMLElement = screen.getByTestId(
+      TELEMETRY_RETENTION_MAX_NOTICE_TEST_ID,
+    );
+    expect(notice).toHaveTextContent(
+      "This project's telemetry retention is capped at 60 days by an instance admin. New telemetry is kept for at most 60 days.",
+    );
+    expect(notice).not.toHaveTextContent("Saved setting");
+  });
 });

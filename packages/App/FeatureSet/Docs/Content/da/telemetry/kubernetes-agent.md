@@ -461,6 +461,22 @@ Føj disse områder til en regel for også at filtrere metrikker eller spans med
 
 Kubernetes-hændelser filtreres ikke efter namespace ved agenten: den sender dem alle, også dem fra systemnamespaces. For at droppe nogle skal du bruge **Protokoller → Indstillinger → Drop-filtre** i OneUptime, som kan matche en hændelses `k8s.namespace.name`.
 
+### Spring en pods logs over
+
+En pod, der selv sender sine logs over OTLP, skriver dem også til stdout, så agenten ville sende hver linje en gang til: uden dens trace-ID, med en alvorlighed gættet ud fra strømmen og under workloadens navn. Annotér pod-skabelonen for sådan en workload, så lader agenten dens stdout og stderr være i begge logtilstande:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        oneuptime.com/pod-logs: "false"
+```
+
+Node-collectoren dropper podens poster, før de forlader noden, og log-taileren åbner ingen strøm for den. Kun værdien `"false"` tæller. Podens eBPF-traces, dens metrikker og Kubernetes-hændelserne om den påvirkes ikke.
+
+OneUptimes Helm-chart annoterer sine egne pods på denne måde, mens `openTelemetryExporter` sender deres logs; sæt `openTelemetryExporter.skipAgentPodLogs` til `false` for at beholde agentens kopi. Output, som podens egen logger aldrig ser, såsom en runtimes nedbrudsmeddelelse, findes så kun i `kubectl logs`; agenten rapporterer stadig genstarten og dens årsag.
+
 ### Filtrering efter log-alvorlighed
 
 `filters.logs.minSeverity` dropper pod-logposter under en alvorlighed, ved agenten, før noget sendes:

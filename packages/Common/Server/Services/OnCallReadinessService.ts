@@ -14,6 +14,7 @@ import UserEmailService from "./UserEmailService";
 import UserNotificationRuleService from "./UserNotificationRuleService";
 import CustomNotificationChannelService from "./CustomNotificationChannelService";
 import GlobalConfigService from "./GlobalConfigService";
+import { isPhoneNotificationMethodUsableForDelivery } from "../../Types/UserNotification/AdminPhoneVerificationPolicy";
 import { PUSH_TURNED_OFF_READINESS_CLAUSE } from "../../Types/PushNotification/PushNotificationsTurnedOff";
 import UserPushService from "./UserPushService";
 import UserService from "./UserService";
@@ -2218,6 +2219,14 @@ export default class OnCallReadinessService {
       },
     });
 
+    let allowUnverifiedAdminPhoneNotifications: boolean = false;
+    try {
+      allowUnverifiedAdminPhoneNotifications =
+        await GlobalConfigService.getAllowUnverifiedAdminPhoneNotifications();
+    } catch {
+      allowUnverifiedAdminPhoneNotifications = false;
+    }
+
     await this.readEveryPage<UserSMS>({
       description: "SMS notification methods",
       projectId: projectId,
@@ -2232,16 +2241,30 @@ export default class OnCallReadinessService {
         userId: true,
         phone: true,
         isVerified: true,
+        isAddedByAdmin: true,
       },
       consumePage: (rows: Array<UserSMS>): void => {
         for (const row of rows) {
+          const isVerified: boolean = Boolean(row.isVerified);
+          const isAddedByAdmin: boolean = Boolean(row.isAddedByAdmin);
+          const isUsableUnverified: boolean =
+            !isVerified &&
+            isPhoneNotificationMethodUsableForDelivery({
+              isVerified: false,
+              isAddedByAdmin: isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
+            });
+
           addMethod(row, {
             methodType: ReadinessMethodType.SMS,
             maskedIdentifier: maskIdentifier(
               row.phone?.toString(),
               MaskedIdentifierKind.Phone,
             ),
-            isVerified: Boolean(row.isVerified),
+            isVerified: isVerified,
+            ...(isAddedByAdmin ? { isAddedByAdmin: true } : {}),
+            ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
           });
         }
       },
@@ -2261,16 +2284,30 @@ export default class OnCallReadinessService {
         userId: true,
         phone: true,
         isVerified: true,
+        isAddedByAdmin: true,
       },
       consumePage: (rows: Array<UserCall>): void => {
         for (const row of rows) {
+          const isVerified: boolean = Boolean(row.isVerified);
+          const isAddedByAdmin: boolean = Boolean(row.isAddedByAdmin);
+          const isUsableUnverified: boolean =
+            !isVerified &&
+            isPhoneNotificationMethodUsableForDelivery({
+              isVerified: false,
+              isAddedByAdmin: isAddedByAdmin,
+              allowUnverifiedAdminPhoneNotifications:
+                allowUnverifiedAdminPhoneNotifications,
+            });
+
           addMethod(row, {
             methodType: ReadinessMethodType.Call,
             maskedIdentifier: maskIdentifier(
               row.phone?.toString(),
               MaskedIdentifierKind.Phone,
             ),
-            isVerified: Boolean(row.isVerified),
+            isVerified: isVerified,
+            ...(isAddedByAdmin ? { isAddedByAdmin: true } : {}),
+            ...(isUsableUnverified ? { isUsableUnverified: true } : {}),
           });
         }
       },
@@ -2765,7 +2802,7 @@ export default class OnCallReadinessService {
      */
     const verifiedMethods: Array<ReadinessMethod> = methods.filter(
       (method: ReadinessMethod): boolean => {
-        return method.isVerified;
+        return method.isVerified || Boolean(method.isUsableUnverified);
       },
     );
 

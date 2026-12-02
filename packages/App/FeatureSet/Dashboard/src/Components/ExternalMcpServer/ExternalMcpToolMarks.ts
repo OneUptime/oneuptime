@@ -49,7 +49,7 @@ export interface ExternalMcpToolRow {
   status: ExternalMcpToolReadOnlyStatus;
   // The tool's newest mark, when it has one (held or lapsed).
   mark?: ExternalMcpToolReadOnlyMark | undefined;
-  // A Project Admin may mark it now (the server says nothing, nothing refuses it).
+  // A Project Admin may mark it now (the server says nothing about it).
   canBeMarked: boolean;
 }
 

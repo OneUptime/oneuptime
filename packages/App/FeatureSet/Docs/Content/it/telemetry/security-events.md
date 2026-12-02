@@ -130,6 +130,7 @@ Apri **Prodotti → Eventi di sicurezza → Eventi**. Gli eventi compaiono in po
 | `udm` | Eventi UDM di Google SecOps (Chronicle) (`metadata.event_type` e così via) | `chronicle`, `google-secops` |
 | `google-secops-alert` | Rilevamenti e avvisi di Google SecOps: webhook SOAR e il flusso dei rilevamenti | `secops-alert`, `detection` |
 | `crowdsec` | Avvisi di CrowdSec, così come li invia il suo plugin di notifica `http` (vedi [CrowdSec](/docs/integrations/crowdsec)) | `crowdsec-alert` |
+| `neuvector` | Payload webhook JSON e syslog di NeuVector (SUSE Security): minacce runtime, incidenti, violazioni, report di scansione CVE e rilevamenti di conformità (vedi [NeuVector](/docs/integrations/neuvector)) | `neuvector-webhook` |
 | `generic` | Qualsiasi altro JSON, letto tramite nomi di campo comuni | Nessuno |
 
 Indica il formato con `?format=`, con l'intestazione `x-oneuptime-security-event-format` o con un campo `"format"` di primo livello. Se lo ometti, il formato di ogni evento viene ricavato a parte, così un webhook può mescolare rilevamenti ed eventi grezzi.
@@ -268,6 +269,7 @@ Viene conservato come evento informativo, `oneuptime-probe-traffic`, che nomina 
 | Google Workspace | Accessi, i rilevamenti di Google, le modifiche di amministrazione e gli accessi concessi alle app, e le condivisioni in Drive | [Google Workspace](/docs/integrations/google-workspace) |
 | Cloudflare | Ciò che il suo firewall ha bloccato, sottoposto a challenge e registrato all'edge, come HTTP Activity | [Cloudflare](/docs/integrations/cloudflare) |
 | CrowdSec | Gli avvisi che il suo plugin di notifica invia, come Detection Findings, e il ban degli indirizzi che blocchi | [CrowdSec](/docs/integrations/crowdsec) |
+| NeuVector | Avvisi runtime sui container e report di scansione CVE inviati tramite webhook JSON, più quarantena dei container dai playbook | [NeuVector](/docs/integrations/neuvector) |
 
 - Gli avvisi propri del prodotto di livello pari o superiore a **Apri casi da** (**Alta e superiori** a meno che tu non scelga un altro livello, oppure **Mai**) aprono [casi](/docs/telemetry/security-cases), raggruppati per l'utente, l'host o l'indirizzo che riguardano.
 - Una connessione legge i record in base al momento in cui il prodotto li ha creati, non al momento dell'attività che descrivono. Una regola SIEM che gira ogni ora crea rilevamenti molto dopo gli eventi corrispondenti, e vengono comunque importati.

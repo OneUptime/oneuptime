@@ -556,9 +556,6 @@ describe("the page a sign-in link opens", () => {
 
       const user: UserEvent = setupUser();
 
-      await user.click(
-        screen.getByText(english.login.twoFactor.authenticatorApp),
-      );
       await user.type(await screen.findByTestId("code"), "123456");
 
       await act(async () => {

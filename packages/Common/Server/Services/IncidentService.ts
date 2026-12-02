@@ -58,6 +58,7 @@ import { applyIncidentSelfPrivacyFilter } from "../Utils/Incident/IncidentPrivac
 import IncidentDeclaredByHandStartReader, {
   IncidentDeclaredByHandStartingState,
 } from "../Utils/Incident/IncidentDeclaredByHandStartReader";
+import IncidentOnCallPolicyRequirementReader from "../Utils/Incident/IncidentOnCallPolicyRequirementReader";
 import { INCIDENT_DECLARED_BY_HAND_KEY } from "../../Types/Incident/IncidentDeclaredByHandStart";
 import ProjectScopedReferenceValidator, {
   getWrittenRelationReferences,
@@ -3381,6 +3382,24 @@ export class Service extends ProjectReferencesService<Model> {
       createBy: createBy,
       isScopedToNothingByTemplate: isScopedToNothingByTemplate,
     });
+
+    /*
+     * Declared by hand, starting open (pages on-call): enforce the project's
+     * "Require an on-call policy when declaring an incident" setting (#11488,
+     * IncidentOnCallPolicyRequirement). Runs after template defaults are
+     * merged (so a template's policies count) and BEFORE
+     * IncidentDeclaredByHandStartReader and the incident counter increment, so
+     * a refused declare neither starts acknowledged instead nor burns an
+     * incident number. Incidents starting acknowledged or resolved never page
+     * anyone and stay exempt.
+     */
+    if (isDeclaredByHand) {
+      await IncidentOnCallPolicyRequirementReader.assertOnCallPolicyIfRequired({
+        projectId: projectId,
+        startingStage: startingStage,
+        onCallPolicies: createBy.data.onCallDutyPolicies,
+      });
+    }
 
     /*
      * Declared by hand, with no state picked and none from a template: where

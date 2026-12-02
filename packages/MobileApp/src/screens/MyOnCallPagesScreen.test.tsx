@@ -88,7 +88,7 @@ describe("My pages response workflow", () => {
     };
   });
 
-  test("filters by acknowledgement even when notification delivery completed or failed", async (): Promise<void> => {
+  test("defaults to unacknowledged and filters by acknowledgement even when notification delivery completed or failed", async (): Promise<void> => {
     mockPages.current.pages = [
       page({
         _id: "unanswered",
@@ -99,12 +99,14 @@ describe("My pages response workflow", () => {
     ];
     await render(<MyOnCallPagesScreen />);
     expect(screen.getByText("2 pages need a response")).toBeTruthy();
-    await fireEvent.press(screen.getByText("Unacknowledged (2)"));
+    // Opens directly on the unacknowledged shortlist.
     expect(screen.queryByTestId("page-card-answered")).toBeNull();
     expect(screen.getByTestId("page-card-unanswered")).toBeTruthy();
     expect(screen.getByTestId("page-card-failed")).toBeTruthy();
     await fireEvent.press(screen.getByText("All (3)"));
     expect(screen.getByTestId("page-card-answered")).toBeTruthy();
+    await fireEvent.press(screen.getByText("Unacknowledged (2)"));
+    expect(screen.queryByTestId("page-card-answered")).toBeNull();
   });
 
   test.each([
@@ -199,7 +201,6 @@ describe("My pages response workflow", () => {
       page({ acknowledgedAt: "2026-09-10T09:05:00Z" }),
     ];
     await render(<MyOnCallPagesScreen />);
-    await fireEvent.press(screen.getByText("Unacknowledged (0)"));
     expect(
       screen.getByText("Every page in this list has been acknowledged."),
     ).toBeTruthy();
@@ -207,6 +208,8 @@ describe("My pages response workflow", () => {
       screen.getByTestId("my-pages-scroll").props.contentContainerStyle
         .paddingBottom,
     ).toBeGreaterThanOrEqual(124);
+    await fireEvent.press(screen.getByText("Show All Pages"));
+    expect(screen.getByTestId("page-card-page-1")).toBeTruthy();
   });
 
   test("offers retry for a failed read without claiming all pages were answered", async (): Promise<void> => {
@@ -304,17 +307,16 @@ describe("an observer's page in My pages", () => {
     await render(<MyOnCallPagesScreen />);
 
     expect(screen.getByText("1 page needs a response")).toBeTruthy();
-    expect(screen.getByTestId("page-observer-observer")).toBeTruthy();
-    expect(screen.getByText("FYI (observer)")).toBeTruthy();
-    expect(screen.getByText("Not seen yet")).toBeTruthy();
-    expect(screen.queryByTestId("page-observer-responder")).toBeNull();
-
-    await fireEvent.press(screen.getByText("Unacknowledged (1)"));
+    // Default unacknowledged view excludes observer pages.
     expect(screen.queryByTestId("page-card-observer")).toBeNull();
     expect(screen.getByTestId("page-card-responder")).toBeTruthy();
 
     await fireEvent.press(screen.getByText("All (2)"));
     expect(screen.getByTestId("page-card-observer")).toBeTruthy();
+    expect(screen.getByTestId("page-observer-observer")).toBeTruthy();
+    expect(screen.getByText("FYI (observer)")).toBeTruthy();
+    expect(screen.getByText("Not seen yet")).toBeTruthy();
+    expect(screen.queryByTestId("page-observer-responder")).toBeNull();
   });
 
   test("with only observers' pages waiting, nothing needs a response - and the summary does not call them acknowledged", async (): Promise<void> => {
@@ -346,6 +348,7 @@ describe("an observer's page in My pages", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
+    await fireEvent.press(screen.getByText("All (1)"));
 
     expect(screen.getByText("Seen")).toBeTruthy();
     expect(screen.queryByText("Acknowledged")).toBeNull();
@@ -361,6 +364,7 @@ describe("an observer's page in My pages", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
+    await fireEvent.press(screen.getByText("All (1)"));
     await fireEvent.press(screen.getByTestId("page-card-observer"));
 
     expect(mockNavigate).toHaveBeenCalledTimes(1);
@@ -411,19 +415,17 @@ describe("a page merged into another of theirs in My pages", () => {
     await render(<MyOnCallPagesScreen />);
 
     expect(screen.getByText("1 page needs a response")).toBeTruthy();
+    expect(screen.queryByTestId("page-card-billing")).toBeNull();
+    expect(screen.getByTestId("page-card-payments")).toBeTruthy();
+
+    await fireEvent.press(screen.getByText("All (2)"));
+    expect(screen.getByTestId("page-card-billing")).toBeTruthy();
     expect(screen.getByText("Already paged")).toBeTruthy();
     expect(
       screen.getByText(
         "Answering your page from Payments answers this one too.",
       ),
     ).toBeTruthy();
-
-    await fireEvent.press(screen.getByText("Unacknowledged (1)"));
-    expect(screen.queryByTestId("page-card-billing")).toBeNull();
-    expect(screen.getByTestId("page-card-payments")).toBeTruthy();
-
-    await fireEvent.press(screen.getByText("All (2)"));
-    expect(screen.getByTestId("page-card-billing")).toBeTruthy();
   });
 
   test("with only a merged page waiting, nothing needs a response - and the summary does not call it acknowledged", async (): Promise<void> => {
@@ -467,6 +469,7 @@ describe("a page merged into another of theirs in My pages", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
+    await fireEvent.press(screen.getByText("All (1)"));
     await fireEvent.press(screen.getByTestId("page-card-billing"));
 
     expect(mockNavigate).toHaveBeenCalledTimes(1);
@@ -522,6 +525,7 @@ describe("My pages layout", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
+    await fireEvent.press(screen.getByText("All (2)"));
 
     expect(
       within(screen.getByTestId("pages-list"))
@@ -547,7 +551,6 @@ describe("My pages layout", () => {
     ];
 
     await render(<MyOnCallPagesScreen />);
-    await fireEvent.press(screen.getByText("Unacknowledged (0)"));
 
     const empty: HostElement = screen.getByTestId("pages-filter-empty");
     expect(within(empty).getByText("All caught up")).toBeTruthy();

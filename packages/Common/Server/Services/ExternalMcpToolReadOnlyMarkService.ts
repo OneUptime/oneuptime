@@ -13,8 +13,6 @@ import {
   readExternalMcpServerTools,
 } from "../../Types/AI/ExternalMcpServer/ExternalMcpServerTool";
 import {
-  ExternalMcpToolMarkRefusal,
-  ExternalMcpToolMarkRefusalKind,
   ExternalMcpToolReadOnlyStatus,
   getExternalMcpToolReadOnlyStatus,
 } from "../../Types/AI/ExternalMcpServer/ExternalMcpToolReadOnlyMark";
@@ -40,8 +38,12 @@ import ObjectID from "../../Types/ObjectID";
  *   - for a server of the project the request is made in (the references
  *     are checked first, ProjectReferencesService), and a tool OneUptime has
  *     read on it;
- *   - for a tool its server says nothing about, and nothing about which
- *     says it changes something (getExternalMcpToolReadOnlyStatus);
+ *   - for a tool its server says nothing about
+ *     (getExternalMcpToolReadOnlyStatus): tools whose server explicitly
+ *     marks them as changing or destructive cannot be marked, while any
+ *     unannotated tool can be marked at the admin's discretion (the
+ *     Dashboard warns and requires explicit confirmation when the tool's
+ *     name or arguments suggest it may change something);
  *   - holding the tool as OneUptime last read it: its fingerprint is taken
  *     from the server's tools here, never from the request.
  *
@@ -86,23 +88,6 @@ export const getExternalMcpToolNotFingerprintedMessage: (
 ) => string = (toolName: string): string => {
   return `Test the connection again first: OneUptime read ${toolName} before it kept what a mark holds.`;
 };
-
-// Why OneUptime never lets a tool be marked, in the words the server answers with.
-export function describeExternalMcpToolMarkRefusal(data: {
-  toolName: string;
-  refusal: ExternalMcpToolMarkRefusal;
-}): string {
-  switch (data.refusal.kind) {
-    case ExternalMcpToolMarkRefusalKind.NameSaysItChanges:
-      return `${data.toolName} cannot be marked read-only: "${data.refusal.word}" in its name says it changes something.`;
-    case ExternalMcpToolMarkRefusalKind.RunsWhatItIsGiven:
-      return `${data.toolName} cannot be marked read-only: it runs what it is given in its ${data.refusal.word} argument.`;
-    case ExternalMcpToolMarkRefusalKind.ArgumentCanChange:
-      return data.refusal.argument
-        ? `${data.toolName} cannot be marked read-only: its ${data.refusal.argument} argument can ask it to "${data.refusal.word}".`
-        : `${data.toolName} cannot be marked read-only: its ${data.refusal.word} argument can make it change something.`;
-  }
-}
 
 function readToolName(value: unknown): string {
   if (typeof value !== "string" || !value.trim()) {
@@ -216,18 +201,6 @@ export class Service extends ProjectReferencesService<Model> {
     if (status === ExternalMcpToolReadOnlyStatus.ServerMarksChange) {
       throw new BadDataException(
         getExternalMcpToolServerMarksChangeMessage(tool.name),
-      );
-    }
-
-    if (
-      status === ExternalMcpToolReadOnlyStatus.CannotBeMarked &&
-      tool.markRefusal
-    ) {
-      throw new BadDataException(
-        describeExternalMcpToolMarkRefusal({
-          toolName: tool.name,
-          refusal: tool.markRefusal,
-        }),
       );
     }
 

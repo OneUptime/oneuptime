@@ -74,6 +74,45 @@ export const MICROSOFT_IDENTITY_PLATFORM_HOSTNAMES: ReadonlyArray<string> = [
 export const ID_TOKEN_CLOCK_TOLERANCE_IN_SECONDS: number = 60;
 
 /*
+ * Standard asymmetric JWS algorithms (RFC 7518 and RFC 8037) that an OpenID
+ * Provider may sign ID tokens with against keys published at its jwks_uri.
+ *
+ * Symmetric algorithms (HS256/HS384/HS512) and unsigned tokens ("none") are
+ * intentionally excluded:
+ *  - "none" disables signature verification altogether;
+ *  - HS* verifies with the shared client_secret instead of the provider's
+ *    JWKS, which would let a holder of the client secret forge ID tokens
+ *    even when the provider signs asymmetrically (e.g., Auth0 and Keycloak
+ *    list HS256 alongside RS256 in discovery metadata).
+ */
+export const ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS: ReadonlyArray<string> = [
+  "RS256",
+  "RS384",
+  "RS512",
+  "PS256",
+  "PS384",
+  "PS512",
+  "ES256",
+  "ES384",
+  "ES512",
+  "EdDSA",
+];
+
+const ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHM_SET: ReadonlySet<string> = new Set(
+  ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHMS,
+);
+
+const DEFAULT_ID_TOKEN_SIGNING_ALGORITHM: string = "RS256";
+
+type ValidateIdTokenFn = (
+  tokenSet: TokenSet | string,
+  nonce?: string,
+  returnedBy?: string,
+  maxAge?: number,
+  state?: string,
+) => Promise<TokenSet>;
+
+/*
  * Put the egress guard on every socket openid-client opens.
  *
  * Validating discoveryURL on its own would be theatre: Issuer.discover fetches
@@ -185,6 +224,160 @@ export interface OidcCallbackResult {
 }
 
 export default class OIDCUtil {
+  /*
+   * Which ID token signing algorithms this client accepts from `issuer`: the
+   * intersection of the provider's advertised
+   * `id_token_signing_alg_values_supported` and our asymmetric allowlist.
+   *
+   * When discovery omits `id_token_signing_alg_values_supported`, OpenID
+   * Connect Core 1.0 defaults to RS256. When discovery DOES publish the list,
+   * only asymmetric algorithms in that list are accepted — if none survive
+   * filtering (for example, a provider advertising only "none" or "HS256"),
+   * this returns an empty list so `createClient` refuses the provider instead
+   * of falling back.
+   */
+  public static resolveAllowedIdTokenSigningAlgorithms(
+    issuer: Issuer,
+  ): Array<string> {
+    const advertised: unknown =
+      issuer.metadata?.["id_token_signing_alg_values_supported"];
+
+    if (advertised === undefined || advertised === null) {
+      return [DEFAULT_ID_TOKEN_SIGNING_ALGORITHM];
+    }
+
+    if (!Array.isArray(advertised)) {
+      return [];
+    }
+
+    const allowed: Array<string> = [];
+    const seen: Set<string> = new Set<string>();
+
+    for (const entry of advertised) {
+      if (
+        typeof entry === "string" &&
+        ALLOWED_ASYMMETRIC_ID_TOKEN_ALGORITHM_SET.has(entry) &&
+        !seen.has(entry)
+      ) {
+        seen.add(entry);
+        allowed.push(entry);
+      }
+    }
+
+    return allowed;
+  }
+
+  /*
+   * Reads the unverified `alg` field from a compact JWS header solely to pick
+   * which already-allowed asymmetric algorithm to pass to openid-client's full
+   * JWT and JWKS signature verification. Any malformed token or non-allowed
+   * algorithm falls through to openid-client's default check and is rejected.
+   */
+  private static readJwtHeaderAlg(rawToken: unknown): string | null {
+    if (typeof rawToken !== "string" || !rawToken) {
+      return null;
+    }
+
+    const parts: Array<string> = rawToken.split(".");
+    if (parts.length !== 3 || !parts[0]) {
+      return null;
+    }
+
+    try {
+      const headerJson: string = Buffer.from(parts[0], "base64url").toString(
+        "utf8",
+      );
+      const header: unknown = JSON.parse(headerJson);
+
+      if (
+        header !== null &&
+        typeof header === "object" &&
+        !Array.isArray(header) &&
+        Object.prototype.hasOwnProperty.call(header, "alg")
+      ) {
+        const alg: unknown = (header as Record<string, unknown>)["alg"];
+        if (typeof alg === "string" && alg.length > 0) {
+          return alg;
+        }
+      }
+    } catch {
+      return null;
+    }
+
+    return null;
+  }
+
+  /*
+   * openid-client v5 compares a single client-level
+   * `id_token_signed_response_alg` against `header.alg`. Many providers
+   * (Keycloak, Authentik, Authelia, or any provider mid-rotation between RSA
+   * and EC keys) advertise several asymmetric algorithms including RS256 while
+   * signing a client's ID tokens with ES256, ES384, PS256 or EdDSA.
+   *
+   * When discovery advertises more than one allowed asymmetric algorithm,
+   * delegate validation for any other algorithm in that intersection to a
+   * verifier client on the same issuer (inheriting its JWKS cache, egress
+   * guard, AAD issuer validation and clock tolerance) so every signature and
+   * claim check still runs inside openid-client itself.
+   */
+  private static enableMultiAlgorithmIdTokenValidation(
+    client: Client,
+    allowedAlgorithms: ReadonlyArray<string>,
+  ): void {
+    const allowedSet: ReadonlySet<string> = new Set<string>(allowedAlgorithms);
+    const clientWithValidate: { validateIdToken: ValidateIdTokenFn } =
+      client as unknown as { validateIdToken: ValidateIdTokenFn };
+    const baseValidateIdToken: ValidateIdTokenFn =
+      clientWithValidate.validateIdToken.bind(client);
+
+    clientWithValidate.validateIdToken = async (
+      tokenSet: TokenSet | string,
+      nonce?: string,
+      returnedBy?: string,
+      maxAge?: number,
+      state?: string,
+    ): Promise<TokenSet> => {
+      const rawIdToken: unknown =
+        typeof tokenSet === "string" ? tokenSet : tokenSet?.id_token;
+      const tokenAlg: string | null = OIDCUtil.readJwtHeaderAlg(rawIdToken);
+
+      if (
+        tokenAlg &&
+        tokenAlg !== client.metadata.id_token_signed_response_alg &&
+        allowedSet.has(tokenAlg)
+      ) {
+        const verifierClient: Client = new client.issuer.Client({
+          ...client.metadata,
+          id_token_signed_response_alg: tokenAlg,
+        });
+
+        verifierClient[custom.clock_tolerance] = client[custom.clock_tolerance];
+
+        const clientHttpOptions: HttpOptionsHook | undefined = (
+          client as unknown as Record<symbol, HttpOptionsHook | undefined>
+        )[custom.http_options];
+
+        if (clientHttpOptions) {
+          (verifierClient as unknown as Record<symbol, HttpOptionsHook>)[
+            custom.http_options
+          ] = clientHttpOptions;
+        }
+
+        return await (
+          verifierClient as unknown as { validateIdToken: ValidateIdTokenFn }
+        ).validateIdToken(tokenSet, nonce, returnedBy, maxAge, state);
+      }
+
+      return await baseValidateIdToken(
+        tokenSet,
+        nonce,
+        returnedBy,
+        maxAge,
+        state,
+      );
+    };
+  }
+
   public static async createClient(config: OidcClientConfig): Promise<Client> {
     const issuer: Issuer = await Issuer.discover(
       config.discoveryURL.toString(),
@@ -195,11 +388,27 @@ export default class OIDCUtil {
       custom.http_options
     ] = guardLiteralHost;
 
+    const allowedIdTokenAlgorithms: Array<string> =
+      OIDCUtil.resolveAllowedIdTokenSigningAlgorithms(issuer);
+
+    if (allowedIdTokenAlgorithms.length === 0) {
+      throw new BadRequestException(
+        "OIDC provider does not advertise any supported asymmetric ID token signing algorithm.",
+      );
+    }
+
+    const defaultIdTokenAlgorithm: string = allowedIdTokenAlgorithms.includes(
+      DEFAULT_ID_TOKEN_SIGNING_ALGORITHM,
+    )
+      ? DEFAULT_ID_TOKEN_SIGNING_ALGORITHM
+      : allowedIdTokenAlgorithms[0]!;
+
     const client: Client = new issuer.Client({
       client_id: config.clientId,
       client_secret: config.clientSecret,
       redirect_uris: [config.redirectUri.toString()],
       response_types: ["code"],
+      id_token_signed_response_alg: defaultIdTokenAlgorithm,
     });
 
     /*
@@ -211,6 +420,13 @@ export default class OIDCUtil {
     ] = guardLiteralHost;
 
     client[custom.clock_tolerance] = ID_TOKEN_CLOCK_TOLERANCE_IN_SECONDS;
+
+    if (allowedIdTokenAlgorithms.length > 1) {
+      OIDCUtil.enableMultiAlgorithmIdTokenValidation(
+        client,
+        allowedIdTokenAlgorithms,
+      );
+    }
 
     return client;
   }

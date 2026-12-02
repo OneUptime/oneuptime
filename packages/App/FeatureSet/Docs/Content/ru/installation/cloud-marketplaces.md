@@ -28,7 +28,7 @@ flowchart TB
 
 | | AWS | Microsoft | Google Cloud |
 | --- | --- | --- | --- |
-| Листинг | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) |
+| Листинг | Пока не опубликован: [свяжитесь с нами](https://oneuptime.com/enterprise/demo) | [OneUptime Enterprise](https://marketplace.microsoft.com/en-us/product/oneupitme.oneuptime-enterprise) | [OneUptime Enterprise](https://console.cloud.google.com/marketplace/product/oneuptime-marketplace/oneuptime-enterprise) |
 | Работает на | Amazon EKS | Azure Kubernetes Service (AKS) | Google Kubernetes Engine (GKE) |
 | Установка через | Helm, из реестра листинга | Портал Azure | Консоль Google Cloud |
 | OneUptime отправляет отчёты через | Роль IAM своего сервисного аккаунта Kubernetes | Управляемое удостоверение, которое Azure выдаёт установке | Секрет для отчётов, который Google Cloud Marketplace создаёт для развёртывания |

@@ -45,6 +45,7 @@ const DESTINATION_KEYS: ReadonlyArray<string> = [
   "scheduledMaintenanceViewLink",
   "onCallPolicyViewLink",
   "scheduleViewLink",
+  "getCoverLink",
   "statusPageViewLink",
   "viewAIAgentLink",
   "viewAIAgentsLink",
@@ -586,12 +587,6 @@ const SINGLE_ACTION_CONTRACTS: Array<
     "onCallPolicyViewLink",
   ],
   [
-    "UserNextOnOnCallRoster",
-    "onCallPolicyViewLink",
-    "View on Dashboard",
-    "onCallPolicyViewLink",
-  ],
-  [
     "UserNoLongerActiveOnOnCallRoster",
     "onCallPolicyViewLink",
     "View on Dashboard",
@@ -599,12 +594,6 @@ const SINGLE_ACTION_CONTRACTS: Array<
   ],
   [
     "UserOnCallShiftReassigned",
-    "scheduleViewLink",
-    "View on Dashboard",
-    "scheduleViewLink",
-  ],
-  [
-    "UserOnCallShiftReminder",
     "scheduleViewLink",
     "View on Dashboard",
     "scheduleViewLink",
@@ -683,6 +672,52 @@ describe.each(PAGE_OUT_CONTRACTS)(
       (passOnLink: unknown) => {
         expectNavigation(
           render(template, { passOnLink }),
+          [action(key, label)],
+          [copyable(key)],
+        );
+      },
+    );
+  },
+);
+
+/*
+ * Upcoming shift emails: view the schedule/policy first, and - when the
+ * shift can be covered - a secondary "Get Cover" button pre-filled with the
+ * shift window (#11840). Without a cover link (e.g. a covering shift), the
+ * primary button stands alone.
+ */
+const UPCOMING_SHIFT_CONTRACTS: Array<[string, DestinationKey, string]> = [
+  ["UserOnCallShiftReminder", "scheduleViewLink", "View Schedule"],
+  ["UserNextOnOnCallRoster", "onCallPolicyViewLink", "View on Dashboard"],
+];
+
+describe.each(UPCOMING_SHIFT_CONTRACTS)(
+  "%s",
+  (template: string, key: DestinationKey, label: string) => {
+    test("opens the schedule/policy first, then offers Get Cover", () => {
+      expectNavigation(
+        render(template),
+        [action(key, label), action("getCoverLink", "Get Cover")],
+        [copyable(key)],
+      );
+    });
+
+    test("Get Cover is the quieter, secondary button", () => {
+      const getCover: Anchor | undefined = anchors(render(template)).find(
+        (anchor: Anchor): boolean => {
+          return anchor.text === "Get Cover";
+        },
+      );
+
+      expect(getCover).toBeDefined();
+      expect(render(template)).toContain("#f1f5f9");
+    });
+
+    test.each([undefined, "", null])(
+      "keeps the primary action alone when the cover link is %s",
+      (getCoverLink: unknown) => {
+        expectNavigation(
+          render(template, { getCoverLink }),
           [action(key, label)],
           [copyable(key)],
         );

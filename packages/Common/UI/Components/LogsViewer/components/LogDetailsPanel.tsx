@@ -44,12 +44,14 @@ import { APP_API_URL } from "../../../Config";
 import HTTPResponse from "../../../../Types/API/HTTPResponse";
 import HTTPErrorResponse from "../../../../Types/API/HTTPErrorResponse";
 import ObjectID from "../../../../Types/ObjectID";
+import ServiceType from "../../../../Types/Telemetry/ServiceType";
 import {
   DEFAULT_TELEMETRY_ENTITY_LABEL,
   TelemetryEntityNameMap,
 } from "../../../Utils/Telemetry/TelemetryEntityNames";
 import {
   getLogEntityDisplay,
+  getLogEntityType,
   LogEntityDisplay,
   LogsResourceEntityMaps,
 } from "../LogsEntityNames";
@@ -74,6 +76,9 @@ export interface LogDetailsPanelProps {
    */
   resourceEntityMaps?: LogsResourceEntityMaps | undefined;
   onClose?: () => void;
+  getEntityRoute?:
+    | ((log: Log, resolvedEntityType?: ServiceType) => Route | URL | undefined)
+    | undefined;
   getTraceRoute?:
     | ((traceId: string, log: Log) => Route | URL | undefined)
     | undefined;
@@ -292,6 +297,20 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
     resourceMaps: props.resourceEntityMaps,
     entityNameMap: props.entityNameMap,
   });
+  const resolvedEntityType: ServiceType | undefined = getLogEntityType({
+    primaryEntityId,
+    primaryEntityType: props.log.primaryEntityType,
+    serviceMap: props.serviceMap,
+    resourceMaps: props.resourceEntityMaps,
+    entityNameMap: props.entityNameMap,
+  });
+  const entityRoute: Route | URL | undefined = useMemo(() => {
+    if (!props.getEntityRoute) {
+      return undefined;
+    }
+
+    return props.getEntityRoute(props.log, resolvedEntityType);
+  }, [props.getEntityRoute, props.log, resolvedEntityType]);
   const serviceName: string = entityDisplay.name || "Unknown service";
   const serviceColor: string = entityDisplay.color || "#64748b";
   /*
@@ -695,7 +714,17 @@ const LogDetailsPanel: FunctionComponent<LogDetailsPanelProps> = (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-3">
               <h3 className="text-lg font-semibold text-gray-900">
-                {serviceName}
+                {entityRoute ? (
+                  <Link
+                    to={entityRoute}
+                    className="hover:text-indigo-600 hover:underline"
+                    dataTestId="log-details-entity-link"
+                  >
+                    {serviceName}
+                  </Link>
+                ) : (
+                  serviceName
+                )}
               </h3>
               <SeverityBadge severity={props.log.severityText} />
             </div>

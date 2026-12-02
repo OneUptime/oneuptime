@@ -11,7 +11,9 @@ import {
   SUPPORTED_PROTOCOL_VERSIONS,
 } from "@modelcontextprotocol/sdk/types.js";
 import {
+  ContentTypeNegotiationResult,
   KNOWN_PROTOCOL_VERSIONS,
+  MEDIA_TYPES_READ_AS_JSON,
   NORMALIZED_ACCEPT_HEADER,
   ProtocolNegotiationOutcome,
   ProtocolNegotiationResult,
@@ -21,10 +23,12 @@ import {
   getLatestSupportedProtocolVersion,
   isInitializeRequestBody,
   negotiateProtocolVersion,
+  negotiateRequestContentType,
   negotiateResponseFormat,
   readHeaderValue,
   readSingleValueHeader,
   removeRequestHeader,
+  requestHasBody,
   sanitizeForLog,
   setRequestHeader,
 } from "../Utils/TransportNegotiation";
@@ -958,5 +962,119 @@ describe("negotiateProtocolVersion — repeated headers as Node delivers them", 
 
     expect(result.outcome).toBe(ProtocolNegotiationOutcome.Supported);
     expect(result.negotiatedVersion).toBe(LATEST_PROTOCOL_VERSION);
+  });
+});
+
+describe("negotiateRequestContentType", () => {
+  const readAs: (
+    contentTypeHeader: string | undefined,
+    hasBody?: boolean,
+  ) => ContentTypeNegotiationResult = (
+    contentTypeHeader: string | undefined,
+    hasBody: boolean = true,
+  ): ContentTypeNegotiationResult => {
+    return negotiateRequestContentType({ contentTypeHeader, hasBody });
+  };
+
+  describe("the reported failure: OpenAI's plugin review scan posts with aiohttp", () => {
+    it("reads a body aiohttp labels for a string, text/plain, as JSON", () => {
+      expect(readAs("text/plain; charset=utf-8")).toEqual({
+        readAsJson: true,
+        requestedContentType: "text/plain; charset=utf-8",
+      });
+    });
+
+    it("reads a body aiohttp labels for bytes, application/octet-stream, as JSON", () => {
+      expect(readAs("application/octet-stream")).toEqual({
+        readAsJson: true,
+        requestedContentType: "application/octet-stream",
+      });
+    });
+
+    it("reads a body sent with no Content-Type as JSON", () => {
+      for (const header of [undefined, "", "   "]) {
+        expect(readAs(header)).toEqual({
+          readAsJson: true,
+          requestedContentType: undefined,
+        });
+      }
+    });
+  });
+
+  it("matches the media type whatever its case and parameters", () => {
+    for (const header of [
+      "TEXT/PLAIN",
+      "Text/Plain;charset=UTF-8",
+      " text/plain ; charset=utf-8",
+      "text/plain;",
+      "application/octet-stream; name=body.json",
+    ]) {
+      expect(readAs(header).readAsJson).toBe(true);
+    }
+  });
+
+  it("leaves a body labelled JSON as it is", () => {
+    for (const header of [
+      "application/json",
+      "application/json; charset=utf-8",
+      "APPLICATION/JSON",
+    ]) {
+      expect(readAs(header).readAsJson).toBe(false);
+    }
+  });
+
+  it("leaves a label that says the body is something else for the SDK to refuse", () => {
+    for (const header of [
+      "application/x-www-form-urlencoded",
+      "multipart/form-data; boundary=x",
+      "application/xml",
+      "text/html",
+      "text/plain-ish",
+      "application/x-protobuf",
+    ]) {
+      expect(readAs(header).readAsJson).toBe(false);
+    }
+  });
+
+  it("reads the media type, never a substring of the header", () => {
+    expect(readAs("application/xml; note=text/plain").readAsJson).toBe(false);
+  });
+
+  it("leaves a request with no body as it came", () => {
+    for (const header of [
+      undefined,
+      "text/plain",
+      "application/octet-stream",
+    ]) {
+      expect(readAs(header, false).readAsJson).toBe(false);
+    }
+  });
+
+  it("reports the label exactly as the client sent it", () => {
+    expect(readAs("Text/Plain; charset=UTF-8").requestedContentType).toBe(
+      "Text/Plain; charset=UTF-8",
+    );
+  });
+
+  it("reads only text/plain and application/octet-stream under another label", () => {
+    expect([...MEDIA_TYPES_READ_AS_JSON].sort()).toEqual([
+      "application/octet-stream",
+      "text/plain",
+    ]);
+  });
+});
+
+describe("requestHasBody", () => {
+  it("is true for a body sent chunked or with a Content-Length over zero", () => {
+    expect(requestHasBody({ "transfer-encoding": "chunked" })).toBe(true);
+    expect(requestHasBody({ "content-length": "42" })).toBe(true);
+  });
+
+  it("is false for no body, an empty one, or a Content-Length that is no number", () => {
+    expect(requestHasBody({})).toBe(false);
+    expect(requestHasBody({ "content-length": "0" })).toBe(false);
+    expect(requestHasBody({ "content-length": "" })).toBe(false);
+    expect(requestHasBody({ "content-length": "abc" })).toBe(false);
+    expect(requestHasBody({ "content-length": "-1" })).toBe(false);
   });
 });

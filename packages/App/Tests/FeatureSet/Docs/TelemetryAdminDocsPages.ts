@@ -194,6 +194,8 @@ export const PROSE: Readonly<Record<string, ReadonlyArray<string>>> = {
     "Exceptions follow what they were found in.",
     // What Security Events reads back to under this retention (issue #10432).
     "Security events are kept the same way.",
+    // Server-wide maximum and default telemetry retention (issue #11838).
+    "Server-wide maximum retention.",
     "A role that changes the project.",
     "For overrides, the Enterprise Edition or the Scale plan.",
     "On a self-hosted installation",

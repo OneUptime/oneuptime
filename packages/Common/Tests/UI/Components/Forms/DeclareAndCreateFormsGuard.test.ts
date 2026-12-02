@@ -545,7 +545,7 @@ describe("the state a record starts in", () => {
 
       if (shape === INCIDENT_CREATE) {
         expect(field).toContain(
-          "description: getInitialStateDescription( declareDefaults.isDeclaredByHandAcknowledged, ),",
+          "description: getInitialStateDescription( declareDefaults.isDeclaredByHandAcknowledged, declareDefaults.isOnCallPolicyRequired, ),",
         );
         expect(dense(INCIDENT_INITIAL_STATE_COPY)).toContain(
           `export const INITIAL_STATE_DESCRIPTION: string = translationKey( "${help}", );`,

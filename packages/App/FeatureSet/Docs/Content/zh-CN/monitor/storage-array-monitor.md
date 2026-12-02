@@ -6,6 +6,10 @@
 
 它也适用于 Dell PowerScale（`dell.powerscale`），基于 Dell 的 `powerscale_*` 序列。
 
+它也适用于 HPE 3PAR / Primera / Alletra（`hpe.3par`），基于 OneUptime 通过 HPE 的 Web Services API 读取的 `hpewsapi_*` 序列。
+
+它也适用于 HPE Alletra 6000 / Nimble（`hpe.nimble`），基于 OneUptime 通过 Nimble OS REST API 读取的 `hpenimble_*` 序列。
+
 :::cards
 - [创建监视器](#创建存储阵列监视器): 在仪表板中的六个步骤。
 - [模板](#预置警报模板): 现成的警报，每个卷、主机、专用设备或组件一个事件。
@@ -17,7 +21,7 @@
 
 OneUptime Storage Array Agent 运行在能够访问阵列管理接口的机器上。它使用只读 API 令牌读取阵列的指标(PowerScale 的指标则通过 SNMP 读取，使用只读团体字符串或 SNMPv3 用户)，为指标打上阵列的名称 `storage.array.name` 和平台 `storage.system` 标签，并通过 OTLP 发送到 OneUptime。第一批数据到达时会注册该阵列。
 
-Dell PowerMax (`dell.powermax`) 无需代理：OneUptime 探测器每 5 分钟使用只读帐户登录一次 Unisphere for PowerMax，并以同样的方式发送它管理的每个阵列，阵列在你重命名之前以其 Symmetrix ID 命名([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))。
+Dell PowerMax (`dell.powermax`) 无需代理：OneUptime 探测器每 5 分钟使用只读帐户登录一次 Unisphere for PowerMax，并以同样的方式发送它管理的每个阵列，阵列在你重命名之前以其 Symmetrix ID 命名([Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax))。HPE 3PAR / Primera / Alletra（`hpe.3par`）通过 WSAPI 使用 `browse` 用户（[HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra)），以及 HPE Alletra 6000 / Nimble（`hpe.nimble`）通过 Nimble OS REST API 使用 `guest` 用户（[HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)），工作方式相同。
 
 存储阵列监视器绑定到一个阵列。它每分钟对该阵列的指标运行一次查询，并将结果与其条件进行比较。
 
@@ -39,7 +43,7 @@ flowchart TB
 
 - **安装 Storage Array Agent**，安装在能通过 HTTPS 访问阵列的位置，并使用拥有阵列 **readonly** 角色的用户的 API 令牌。[Storage Array Agent 指南](/docs/telemetry/storage-arrays) 介绍了用户、令牌和安装，涉及 `ONEUPTIME_URL`、`ONEUPTIME_INGESTION_KEY`、`STORAGE_ARRAY_NAME`，以及阵列的地址和令牌(`PURE_FA_ENDPOINT` 和 `PURE_FA_API_TOKEN`，或 `PURE_FB_ENDPOINT` 和 `PURE_FB_API_TOKEN`)，对于 ONTAP 则涉及集群的地址和一个只读 REST 用户(`NETAPP_ONTAP_ENDPOINT`、`NETAPP_ONTAP_USERNAME` 和 `NETAPP_ONTAP_PASSWORD`)。
 - **确认阵列已注册。** 在第一次采集后大约一分钟，它会以代理的 `STORAGE_ARRAY_NAME` 命名，出现在 **产品 → 基础设施 → 存储阵列 → 所有存储阵列** 下。
-- **对于 Dell PowerMax**，请改为在 **产品 → 基础设施 → 存储阵列 → 连接** 下连接管理它的 Unisphere for PowerMax，详见 [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)。
+- **对于 Dell PowerMax、HPE 3PAR / Primera / Alletra 或 HPE Alletra 6000 / Nimble**，请改为在 **产品 → 基础设施 → 存储阵列 → 连接** 下连接服务器或阵列，详见 [Dell PowerMax](/docs/telemetry/storage-arrays#dell-powermax)、[HPE 3PAR / Primera / Alletra](/docs/telemetry/storage-arrays#hpe-3par-primera-alletra) 和 [HPE Alletra 6000 / Nimble](/docs/telemetry/storage-arrays#hpe-alletra-6000-nimble)。
 
 ## 创建存储阵列监视器
 
@@ -81,10 +85,10 @@ flowchart TB
 | 字段 | 选项卡 | 作用 |
 | --- | --- | --- |
 | **存储阵列** | 全部 | 必填。把每个查询限定到 `resource.storage.array.name`，因此两个都有名为 `vol-01` 的卷的阵列永远不会混在一起。 |
-| **卷** | Custom Metric、高级 | 一个卷：在 FlashArray 上按 `name` 标签，例如 `vol-db-01`(Pod 或卷组中的卷命名为 `pod::volume` 或 `group/volume`)；在 ONTAP 上按 `volume` 标签，两个 SVM 可以共用同一个卷名；在 PowerMax 上按 `volume` 标签，即其设备 ID，例如 `00847`。 |
-| **主机** | Custom Metric、高级 | 仅限 FlashArray。阵列所知的一台主机，按 `host` 标签，例如 `esxi-01`。 |
+| **卷** | Custom Metric、高级 | 一个卷：在 FlashArray 上按 `name` 标签，例如 `vol-db-01`(Pod 或卷组中的卷命名为 `pod::volume` 或 `group/volume`)；在 ONTAP 上按 `volume` 标签，两个 SVM 可以共用同一个卷名；在 PowerMax 上按 `volume` 标签，即其设备 ID，例如 `00847`；在 HPE 3PAR / Primera / Alletra 和 HPE Alletra 6000 / Nimble 上按 `volume` 标签。 |
+| **主机** | Custom Metric、高级 | FlashArray、HPE 3PAR / Primera / Alletra 和 HPE Alletra 6000 / Nimble。阵列所知的一台主机或一个启动器组，按 `host` 标签，例如 `esxi-01`。 |
 | **Pod** | Custom Metric、高级 | 仅限 FlashArray。一个 ActiveCluster 或 ActiveDR Pod，按 `name` 标签，在副本链接序列上则按 `local_pod`。 |
-| **硬件组件** | Custom Metric、高级 | 一个硬件组件，例如 `CH0.BAY1` 或 `CT0`：在 FlashArray 上是 `component_name` 标签，在 FlashBlade 上是 `name`，在 ONTAP 上则是其序列用来命名它的标签(`node`、`disk`、`shelf` 或 `port`)，在 PowerMax 上是 `component`，即导向器(例如 `FA-1D`)或端口(例如 `FA-1D:4`)；在 PowerScale 上是 `node`，即节点(例如 `ps-prod-2`)。 |
+| **硬件组件** | Custom Metric、高级 | 一个硬件组件，例如 `CH0.BAY1` 或 `CT0`：在 FlashArray 上是 `component_name` 标签，在 FlashBlade 上是 `name`，在 ONTAP 上则是其序列用来命名它的标签(`node`、`disk`、`shelf` 或 `port`)，在 PowerMax 上是 `component`（导向器，例如 `FA-1D`，或端口，例如 `FA-1D:4`），在 HPE 3PAR / Primera / Alletra（节点、物理驱动器或 `node:slot:port` 端口）和 HPE Alletra 6000 / Nimble（控制器、物理驱动器、磁盘架或端口）上也是如此；在 PowerScale 上是 `node`，即节点(例如 `ps-prod-2`)。 |
 | **文件系统** | Custom Metric、高级 | FlashBlade 和 PowerScale。在 FlashBlade 上是一个文件系统，按 `name` 标签；在 PowerScale 上是一个配额，按 `quota` 标签，例如 `/ifs/data/home`。 |
 | **存储桶** | Custom Metric、高级 | 仅限 FlashBlade。一个对象存储桶，按 `name` 标签。 |
 | **Storage Array Metric** | Custom Metric | [目录](#采集的指标) 中的一个指标。表单会添加赋予其含义的标签过滤器，并按它描述的对象分组，因此每个卷、主机或组件都会单独判断。 |
@@ -138,7 +142,7 @@ ONTAP 的状态有三种表示方式：
 
 ## 预置警报模板
 
-OneUptime 提供 93 个模板——12 个用于 FlashArray，8 个用于 FlashBlade，16 个用于 PowerStore，31 个用于 ONTAP，13 个用于 PowerMax，13 个用于 PowerScale——**警报内容** 列表会提供适用于阵列平台的那些模板。每个模板都会构建一个完整的监视器：指标查询、其标签过滤器、按对象自身标签的分组、一个触发条件和一个恢复条件。阈值是可以编辑的起点。
+OneUptime 提供 122 个模板——12 个用于 FlashArray，8 个用于 FlashBlade，16 个用于 PowerStore，31 个用于 ONTAP，13 个用于 PowerMax，13 个用于 PowerScale，15 个用于 3PAR / Primera / Alletra，14 个用于 Alletra 6000 / Nimble——**警报内容** 列表会提供适用于阵列平台的那些模板。每个模板都会构建一个完整的监视器：指标查询、其标签过滤器、按对象自身标签的分组、一个触发条件和一个恢复条件。阈值是可以编辑的起点。
 
 只有当条件对窗口中的 **每个** 值都成立时，条件才会触发，但 ONTAP EMS 模板的条件除外：Harvest 只在一次轮询中导出某个事件，因此一个读数就够了。在容量、延迟、滞后或比率阈值上触发的监视器，只有越过阈值 10% 后才会恢复，因此在阈值附近徘徊的值不会来回切换。警报、硬件和连接模板在某个状态在其整个 5 分钟窗口内都出现后才会触发，并在状态消失约 5 分钟后恢复。
 
@@ -275,6 +279,45 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | Quota Full | 容量 | 严重 | `powerscale_quota_used_percent`，按 `quota` 取 Max，过去 5 分钟 | ≥ 100 — 在硬限制下，配额路径下的写入会失败。每个配额一个事件；< 90 时恢复 |
 | High Protocol Latency | 性能 | 警告 | `powerscale_protocol_latency_microseconds`，按 `protocol` 取 Max，过去 10 分钟 | > 20000 µs (20 ms)，在最慢的节点上。每个协议一个事件；≤ 18000 时恢复 |
 
+### 3PAR / Primera / Alletra
+
+| 模板 | 类别 | 严重程度 | 监视内容 | 触发条件 |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | 可用性 | 严重 | `hpewsapi_array_info`，Count，过去 10 分钟 | 整个窗口内都没有数据 — 探测器已停止采集该阵列：其连接失败（其在 **连接** 下的页面会说明原因）、探测器已断开，或 WSAPI 不再响应；再次收到数据时恢复 |
+| Critical HPE Array Alert | 阵列健康状况 | 严重 | `hpewsapi_alert_open` 过滤到 `severity=critical`，按 `description` 取 Max，过去 10 分钟 | > 0 — 阵列有一条未关闭且未确认的 Fatal、Critical 或 Major 警报。每个警报一个事件；警报修复或确认后恢复 |
+| Warning HPE Array Alert | 阵列健康状况 | 警告 | `hpewsapi_alert_open` 过滤到 `severity=warning`，按 `description` 取 Max，过去 10 分钟 | > 0 — 阵列有一条未关闭且未确认的 Minor 或 Degraded 警报。每个警报一个事件；警报修复或确认后恢复 |
+| Controller Node Offline | 硬件 | 严重 | `hpewsapi_node_offline`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个控制器节点离线、降级或故障，导致该节点上的缓存冗余和主机路径丢失。每个控制器节点一个事件；节点重新在线时恢复 |
+| Physical Drive Failed or Degraded | 硬件 | 严重 | `hpewsapi_disk_unhealthy`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个物理驱动器降级或故障。每个驱动器一个事件；驱动器恢复正常时恢复 |
+| Port Down | 硬件 | 警告 | `hpewsapi_port_offline`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个已配置的主机、磁盘或 Remote Copy 端口未就绪。空闲端口会被忽略。每个端口一个事件；端口重新就绪时恢复 |
+| CPG Degraded or Failed | 阵列健康状况 | 严重 | `hpewsapi_cpg_not_normal`，按 `cpg` 取 Max，过去 10 分钟 | > 0 — 某个 Common Provisioning Group 降级或故障。每个 CPG 一个事件；它报告正常时恢复 |
+| Array Capacity Above 80% | 容量 | 警告 | `hpewsapi_array_capacity_used_percent`，Max，过去 15 分钟 | > 80 — 阵列跨各驱动器层的空间正在填满；≤ 72 时恢复 |
+| Array Capacity Above 90% | 容量 | 严重 | `hpewsapi_array_capacity_used_percent`，Max，过去 15 分钟 | > 90 — 空闲块区（chunklet）耗尽时，精简卷将不再接受写入；≤ 81 时恢复 |
+| Failed Physical Capacity Detected | 硬件 | 严重 | `hpewsapi_array_capacity_failed_bytes`，Max，过去 10 分钟 | > 0 — 阵列报告由于驱动器或块区故障导致的不可用容量；≤ 0 时恢复 |
+| CPG Growth Limit Above 80% | 容量 | 警告 | `hpewsapi_cpg_capacity_used_percent`，按 `cpg` 取 Max，过去 15 分钟 | > 80 — 某个 Common Provisioning Group 已使用超过其增长限制的 80%。每个 CPG 一个事件；≤ 72 时恢复 |
+| Remote Copy Group Not Replicating | 复制 | 严重 | `hpewsapi_rcg_not_healthy`，按 `rcg` 取 Max，过去 10 分钟 | > 0 — 某个 Remote Copy 组处于已停止、failsafe、日志记录、未同步或陈旧状态。每个组一个事件；复制恢复健康时恢复 |
+| High Read Latency | 性能 | 警告 | `hpewsapi_array_latency_usec` 过滤到 `operation=read`，Avg，过去 15 分钟 | > 5000 µs (5 ms) — 整个阵列上主机读取的平均延迟超过 5 ms；≤ 4500 时恢复 |
+| High Write Latency | 性能 | 警告 | `hpewsapi_array_latency_usec` 过滤到 `operation=write`，Avg，过去 15 分钟 | > 5000 µs (5 ms) — 整个阵列上主机写入的平均延迟超过 5 ms；≤ 4500 时恢复 |
+| High Controller CPU Utilization | 性能 | 警告 | `hpewsapi_array_cpu_busy_percent`，Avg，过去 15 分钟 | > 85 — 控制器节点峰值 CPU 利用率持续高于 85%；≤ 76.5 时恢复 |
+
+### Alletra 6000 / Nimble
+
+| 模板 | 类别 | 严重程度 | 监视内容 | 触发条件 |
+| --- | --- | --- | --- | --- |
+| Array Stopped Reporting | 可用性 | 严重 | `hpenimble_array_info`，Count，过去 10 分钟 | 整个窗口内都没有数据 — 探测器已停止采集该阵列组：其连接失败（其在 **连接** 下的页面会说明原因）、探测器已断开，或端口 5392 不再响应；再次收到数据时恢复 |
+| Critical Nimble Alarm | 阵列健康状况 | 严重 | `hpenimble_alarm_open` 过滤到 `severity=critical`，按 `description` 取 Max，过去 10 分钟 | > 0 — 阵列组有一条未关闭且未确认的严重警报。每个警报一个事件；警报确认或关闭后恢复 |
+| Warning Nimble Alarm | 阵列健康状况 | 警告 | `hpenimble_alarm_open` 过滤到 `severity=warning`，按 `description` 取 Max，过去 10 分钟 | > 0 — 阵列组有一条未关闭且未确认的警告警报。每个警报一个事件；警报确认或关闭后恢复 |
+| Controller Unhealthy | 硬件 | 严重 | `hpenimble_controller_unhealthy`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个控制器报告降级或故障状态、电源、风扇、温度或 NVDIMM 异常。每个控制器一个事件；恢复健康时恢复 |
+| Controller Temperature Above 65 °C | 硬件 | 警告 | `hpenimble_controller_temperature_celsius`，按 `component` 取 Max，过去 10 分钟 | > 65 — 某个控制器的温度传感器持续高于 65 °C；≤ 58.5 时恢复 |
+| Physical Drive Failed or Degraded | 硬件 | 严重 | `hpenimble_disk_unhealthy`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个物理 SSD 或 HDD 发生故障、异常或降级。每个驱动器一个事件；更换或恢复健康时恢复 |
+| Drive Shelf Unhealthy | 硬件 | 严重 | `hpenimble_shelf_unhealthy`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个主磁盘架或扩展磁盘架报告 PSU、风扇、温度或机箱故障。每个磁盘架一个事件；恢复健康时恢复 |
+| Network or FC Port Down | 硬件 | 警告 | `hpenimble_port_offline`，按 `component` 取 Max，过去 10 分钟 | > 0 — 某个已配置的以太网接口或 Fibre Channel 端口链路断开。未配置的端口会被忽略。每个端口一个事件；链路恢复时恢复 |
+| Array Capacity Above 80% | 容量 | 警告 | `hpenimble_array_capacity_used_percent`，Max，过去 15 分钟 | > 80 — 整个组的可用存储容量使用率超过 80%；≤ 72 时恢复 |
+| Array Capacity Above 90% | 容量 | 严重 | `hpenimble_array_capacity_used_percent`，Max，过去 15 分钟 | > 90 — 整个组的可用存储容量使用率超过 90%；≤ 81 时恢复 |
+| Pool Capacity Above 85% | 容量 | 警告 | `hpenimble_pool_capacity_used_percent`，按 `pool` 取 Max，过去 15 分钟 | > 85 — 某个存储池的可用容量使用率超过 85%。每个存储池一个事件；≤ 76.5 时恢复 |
+| Replication Partner Unhealthy | 复制 | 严重 | `hpenimble_partner_unhealthy`，按 `partner` 取 Max，过去 10 分钟 | > 0 — 某个复制伙伴不可达、已暂停或报告同步错误。每个伙伴一个事件；恢复可达并正常同步时恢复 |
+| High Read Latency | 性能 | 警告 | `hpenimble_array_latency_usec` 过滤到 `operation=read`，Avg，过去 15 分钟 | > 10000 µs (10 ms) — 15 分钟内阵列平均读取延迟超过 10 ms；≤ 9000 时恢复 |
+| High Write Latency | 性能 | 警告 | `hpenimble_array_latency_usec` 过滤到 `operation=write`，Avg，过去 15 分钟 | > 10000 µs (10 ms) — 15 分钟内阵列平均写入延迟超过 10 ms；≤ 9000 时恢复 |
+
 **严重程度** 是选择器显示的标签。模板创建的事件和警报以项目中最严重的事件和警报严重程度开始；可以在条件中修改。
 
 - **Array Stopped Reporting** 统计平台的标识序列(`purefa_info` 或 `purefb_info`，代理采集的每个端点在每次采集时都会导出该序列；或 `powermax_array_info`，每次 PowerMax 采集都会写入该序列)；PowerScale 的标识序列是 `powerscale_cluster_health`，代理对集群的轮询每分钟发送一次。数据中断时，其他模板没有可比较的数据，会保持最后的状态，因此要靠这个模板告诉你。
@@ -305,6 +348,10 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powermax_array_performance_collection` | — | PowerMax | `count` | Unisphere 正在为该阵列采集 5 分钟性能数据时为 1，否则为 0。关闭时，OneUptime 仍会列出该阵列的清单和警报，但不会绘制任何性能图表。请在 Unisphere 的 Settings > Performance > System Registrations 中开启 |
 | `powerscale_cluster_health` | — | PowerScale | — | OneFS 报告的集群健康状况：0 表示 OK，1 表示需要关注，2 表示宕机，3 表示无效。取最大值即可看到任何变化 |
 | `powerscale_cluster_offline_nodes` | — | PowerScale | `count` | 集群中离线的节点数；`offline_nodes` 标签列出它们的逻辑节点编号 |
+| `hpewsapi_alert_open` | — | 3PAR / Primera / Alletra | `count` | 阵列通过 WSAPI 报告的每条未关闭且未确认警报对应一个序列（值为 1），级别为 Minor 或更高，带有 `severity`、`component`、`message_code` 和 `description` 标签 |
+| `hpewsapi_array_performance_collection` | — | 3PAR / Primera / Alletra | `count` | 成功从阵列读取 System Reporter 高分辨率性能数据时为 1，不可用或未返回样本时为 0 |
+| `hpewsapi_cpg_not_normal` | — | 3PAR / Primera / Alletra | `count` | 状态为降级或故障的每个 Common Provisioning Group 对应一个序列（值为 1），按其 `cpg` 标签区分 |
+| `hpenimble_alarm_open` | — | Alletra 6000 / Nimble | `count` | 通过 Nimble OS REST API 报告的每条未关闭且未确认警报对应一个序列（值为 1），级别为 warning 或 critical，带有 `severity`、`category`、`object_name` 和 `description` 标签 |
 
 ### 容量
 
@@ -346,6 +393,27 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powerscale_ifs_total_bytes` | — | PowerScale | `bytes` | 整个集群 `/ifs` 的大小 |
 | `powerscale_quota_used_percent` | — | PowerScale | `%` | 每个配额的用量占其硬限制的比例，没有硬限制时则占其软限制的比例(`limit` 标签说明是哪一种)——按 `quota` 分组 |
 | `powerscale_quota_usage_bytes` | — | PowerScale | `bytes` | 每个配额的用量，按 OneFS 计入该配额的数值 |
+| `hpewsapi_array_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | 阵列总可用容量中当前已分配的比例，以百分比表示 |
+| `hpewsapi_array_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 阵列跨所有驱动器层的总容量，以字节为单位 |
+| `hpewsapi_array_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 跨卷、CPG 和系统元数据的已分配容量，以字节为单位 |
+| `hpewsapi_array_capacity_free_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 阵列上剩余的未分配空闲容量，以字节为单位 |
+| `hpewsapi_array_capacity_failed_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 因驱动器或块区故障而不可用的物理容量，以字节为单位 |
+| `hpewsapi_array_data_reduction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | 阵列报告的综合重复数据删除和压缩比率 |
+| `hpewsapi_array_compaction_ratio` | — | 3PAR / Primera / Alletra | `ratio` | 阵列报告的精简配置和零检测压缩比率 |
+| `hpewsapi_cpg_capacity_used_percent` | — | 3PAR / Primera / Alletra | `%` | 每个 Common Provisioning Group 的增长限制（或已分配池大小）当前已使用的比例，按其 `cpg` 标签区分 |
+| `hpewsapi_cpg_capacity_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 每个 Common Provisioning Group 中用户、快照和管理分配所占用的空间，按其 `cpg` 标签区分 |
+| `hpewsapi_cpg_capacity_total_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 分配给每个 Common Provisioning Group 的总空间，按其 `cpg` 标签区分 |
+| `hpenimble_array_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 整个组中压缩卷和快照当前消耗的可用容量占比，以百分比表示 |
+| `hpenimble_array_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 阵列组的总可用存储容量，以字节为单位 |
+| `hpenimble_array_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 整个组中压缩卷和快照消耗的物理容量，以字节为单位 |
+| `hpenimble_array_capacity_free_bytes` | — | Alletra 6000 / Nimble | `bytes` | 整个组中可用于新写入的剩余可用容量，以字节为单位 |
+| `hpenimble_array_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 整个组中快照消耗的压缩物理容量，以字节为单位 |
+| `hpenimble_array_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 整个组的综合重复数据删除和压缩数据缩减率 |
+| `hpenimble_array_compression_ratio` | — | Alletra 6000 / Nimble | `ratio` | 整个组的在线压缩率 |
+| `hpenimble_array_dedupe_ratio` | — | Alletra 6000 / Nimble | `ratio` | 整个组的在线重复数据删除率 |
+| `hpenimble_pool_capacity_used_percent` | — | Alletra 6000 / Nimble | `%` | 每个存储池的可用容量中当前已消耗的比例，按其 `pool` 标签区分 |
+| `hpenimble_pool_capacity_total_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每个存储池的总可用容量，按其 `pool` 标签区分 |
+| `hpenimble_pool_capacity_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每个存储池中已消耗的物理容量，按其 `pool` 标签区分 |
 
 ### 性能
 
@@ -413,6 +481,19 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powerscale_protocol_operations_per_second` | — | PowerScale | `ops/s` | 每个节点上各协议每秒的操作数；最大值即最繁忙的节点 |
 | `powerscale_protocol_in_bytes_per_second` | — | PowerScale | `bytes/s` | 客户端通过各协议发送到每个节点的每秒字节数：写入和请求 |
 | `powerscale_protocol_out_bytes_per_second` | — | PowerScale | `bytes/s` | 每个节点通过各协议发送给客户端的每秒字节数：读取和应答 |
+| `hpewsapi_array_latency_usec` | `operation=read` | 3PAR / Primera / Alletra | `µs` | 整个阵列上按 IOPS 加权的主机读取平均服务时间，以微秒为单位，来自 System Reporter |
+| `hpewsapi_array_latency_usec` | `operation=write` | 3PAR / Primera / Alletra | `µs` | 整个阵列上按 IOPS 加权的主机写入平均服务时间，以微秒为单位，来自 System Reporter |
+| `hpewsapi_array_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 整个阵列上每秒的主机读操作总数，来自 System Reporter |
+| `hpewsapi_array_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 整个阵列上每秒的主机写操作总数，来自 System Reporter |
+| `hpewsapi_array_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 主机每秒从阵列读取的字节数，来自 System Reporter |
+| `hpewsapi_array_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 主机每秒写入阵列的字节数，来自 System Reporter |
+| `hpewsapi_array_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 整个阵列上控制器节点的峰值 CPU 利用率，以百分比表示，来自 System Reporter |
+| `hpenimble_array_latency_usec` | `operation=read` | Alletra 6000 / Nimble | `µs` | 过去 5 分钟内整个阵列按 IOPS 加权的平均读取延迟，以微秒为单位 |
+| `hpenimble_array_latency_usec` | `operation=write` | Alletra 6000 / Nimble | `µs` | 过去 5 分钟内整个阵列按 IOPS 加权的平均写入延迟，以微秒为单位 |
+| `hpenimble_array_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 过去 5 分钟内整个阵列每秒的读取 I/O 操作总数 |
+| `hpenimble_array_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 过去 5 分钟内整个阵列每秒的写入 I/O 操作总数 |
+| `hpenimble_array_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 过去 5 分钟内整个阵列的总读取带宽，以字节每秒为单位 |
+| `hpenimble_array_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 过去 5 分钟内整个阵列的总写入带宽，以字节每秒为单位 |
 
 ### 卷
 
@@ -481,6 +562,23 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powermax_volume_response_time_usec` | — | PowerMax | `µs` | 每个卷的 I/O 平均耗时，以微秒为单位，按其 volume 标签区分。Unisphere 仅为已注册实时采集的存储组中的卷报告此值 |
 | `powermax_volume_iops` | — | PowerMax | `ops/s` | 每个卷每秒的主机 I/O 数，按其 volume 标签区分，仅限已注册实时采集的存储组中的卷 |
 | `powermax_volume_used_bytes` | — | PowerMax | `bytes` | 每个卷使用的容量，以字节为单位，按其 volume 标签区分 |
+| `hpewsapi_volume_read_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | 每个虚拟卷的平均读取服务时间，以微秒为单位，按其 `volume` 标签区分 |
+| `hpewsapi_volume_write_latency_usec` | — | 3PAR / Primera / Alletra | `µs` | 每个虚拟卷的平均写入服务时间，以微秒为单位，按其 `volume` 标签区分 |
+| `hpewsapi_volume_read_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 每个虚拟卷每秒的读取 I/O 数，按其 `volume` 标签区分 |
+| `hpewsapi_volume_write_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 每个虚拟卷每秒的写入 I/O 数，按其 `volume` 标签区分 |
+| `hpewsapi_volume_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒从每个虚拟卷读取的字节数，按其 `volume` 标签区分 |
+| `hpewsapi_volume_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒写入每个虚拟卷的字节数，按其 `volume` 标签区分 |
+| `hpewsapi_volume_used_bytes` | — | 3PAR / Primera / Alletra | `bytes` | 每个虚拟卷跨用户、快照和管理空间所占用的空间，按其 `volume` 标签区分 |
+| `hpenimble_volume_capacity_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每个卷的预配大小，按其 `volume` 标签区分 |
+| `hpenimble_volume_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每个卷及其快照消耗的压缩物理空间，按其 `volume` 标签区分 |
+| `hpenimble_volume_snapshot_used_bytes` | — | Alletra 6000 / Nimble | `bytes` | 每个卷的快照消耗的压缩空间，按其 `volume` 标签区分 |
+| `hpenimble_volume_data_reduction_ratio` | — | Alletra 6000 / Nimble | `ratio` | 每个卷的有效数据缩减率，按其 `volume` 标签区分 |
+| `hpenimble_volume_read_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 每个卷的 5 分钟平均读取延迟，以微秒为单位，按其 `volume` 标签区分 |
+| `hpenimble_volume_write_latency_usec` | — | Alletra 6000 / Nimble | `µs` | 每个卷的 5 分钟平均写入延迟，以微秒为单位，按其 `volume` 标签区分 |
+| `hpenimble_volume_read_iops` | — | Alletra 6000 / Nimble | `ops/s` | 每个卷的 5 分钟平均读取 IOPS，按其 `volume` 标签区分 |
+| `hpenimble_volume_write_iops` | — | Alletra 6000 / Nimble | `ops/s` | 每个卷的 5 分钟平均写入 IOPS，按其 `volume` 标签区分 |
+| `hpenimble_volume_read_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 每个卷的 5 分钟平均读取带宽，以字节每秒为单位，按其 `volume` 标签区分 |
+| `hpenimble_volume_write_throughput_bytes` | — | Alletra 6000 / Nimble | `bytes/s` | 每个卷的 5 分钟平均写入带宽，以字节每秒为单位，按其 `volume` 标签区分 |
 
 ### 主机
 
@@ -491,6 +589,8 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `purefa_host_performance_latency_usec` | `dimension=usec_per_write_op` | FlashArray | `µs` | 每台主机看到的写入平均延迟 |
 | `purefa_host_performance_throughput_iops` | `dimension=reads_per_sec` | FlashArray | `ops/s` | 每台主机的每秒读操作数 |
 | `purefa_host_performance_throughput_iops` | `dimension=writes_per_sec` | FlashArray | `ops/s` | 每台主机的每秒写操作数 |
+| `hpewsapi_host_active_paths` | — | 3PAR / Primera / Alletra | `count` | 每台主机已登录的活动光纤通道和 iSCSI 启动器路径数，按其 `host` 标签区分 |
+| `hpenimble_host_initiators` | — | Alletra 6000 / Nimble | `count` | 每个启动器组中注册的 Fibre Channel 或 iSCSI 启动器数量，按其 `host` 标签区分 |
 
 ### 复制
 
@@ -511,6 +611,8 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powermax_srdf_group_lag_seconds` | — | PowerMax | `s` | 每个异步 SRDF 组的远程副本落后的时间，以秒为单位，按其 srdf_group 标签区分。此时进行故障切换将丢失这段时间内的写入 |
 | `powermax_srdf_group_throughput_bytes` | — | PowerMax | `bytes/s` | 每个 SRDF 组每秒发送到其远程阵列的字节数，按其 srdf_group 标签区分 |
 | `powermax_srdf_group_response_time_usec` | — | PowerMax | `µs` | 每个 SRDF 组中复制写入到达远程阵列的平均耗时，以微秒为单位，按其 srdf_group 标签区分 |
+| `hpewsapi_rcg_not_healthy` | — | 3PAR / Primera / Alletra | `count` | 状态为已停止、failsafe 或日志记录，或同步状态为未同步或陈旧的每个 Remote Copy 组对应一个序列（值为 1），按其 `rcg` 标签区分 |
+| `hpenimble_partner_unhealthy` | — | Alletra 6000 / Nimble | `count` | 不可达、已暂停或报告同步错误的每个复制伙伴对应一个序列（值为 1），按其 `partner` 标签区分 |
 
 ### 硬件
 
@@ -580,6 +682,21 @@ PowerStore 自己的警报以日志形式到达，因此其模板是 **日志** 
 | `powerscale_temperature_celsius` | — | PowerScale | `°C` | 每个节点上每个温度传感器的读数；每个节点的最大值就是其温度最高的传感器 |
 | `powerscale_fan_speed_rpm` | — | PowerScale | `rpm` | 每个节点上每个风扇的转速；最小值可找出正在变慢的风扇 |
 | `powerscale_interface_status` | — | PowerScale | — | 每个节点端口的状态：1 表示连通，2 表示断开，7 表示端口下层断开(无链路)；对于应处于连通状态的端口，`admin_status` 为 1 |
+| `hpewsapi_node_offline` | — | 3PAR / Primera / Alletra | `count` | 处于离线、降级或故障状态的每个控制器节点对应一个序列（值为 1），按其 `component` 标签区分 |
+| `hpewsapi_node_cpu_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 每个控制器节点的 CPU 繁忙利用率，以百分比表示，按其 `component` 标签区分 |
+| `hpewsapi_disk_unhealthy` | — | 3PAR / Primera / Alletra | `count` | 状态为降级或故障的每个物理驱动器对应一个序列（值为 1），按其 `component` 标签区分 |
+| `hpewsapi_disk_temperature_celsius` | — | 3PAR / Primera / Alletra | `°C` | 每个物理驱动器报告的温度，以摄氏度为单位，按其 `component` 标签区分 |
+| `hpewsapi_port_offline` | — | 3PAR / Primera / Alletra | `count` | 链路状态未就绪的每个已配置主机、磁盘或 Remote Copy 端口对应一个序列（值为 1），按其 `component` 标签区分（忽略空闲端口） |
+| `hpewsapi_port_busy_percent` | — | 3PAR / Primera / Alletra | `%` | 每个控制器端口的繁忙利用率，以百分比表示，按其 `component` 标签区分 |
+| `hpewsapi_port_iops` | — | 3PAR / Primera / Alletra | `ops/s` | 每秒经过每个控制器端口的 I/O 操作总数，按其 `component` 标签区分 |
+| `hpewsapi_port_read_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒通过每个控制器端口读取的字节数，按其 `component` 标签区分 |
+| `hpewsapi_port_write_throughput_bytes` | — | 3PAR / Primera / Alletra | `bytes/s` | 每秒通过每个控制器端口写入的字节数，按其 `component` 标签区分 |
+| `hpenimble_controller_unhealthy` | — | Alletra 6000 / Nimble | `count` | 状态、电源、风扇、温度或 NVDIMM 电池状态降级或故障的每个控制器对应一个序列（值为 1），按其 `component` 标签区分 |
+| `hpenimble_controller_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 每个控制器上温度传感器的最高读数，以摄氏度为单位，按其 `component` 标签区分 |
+| `hpenimble_disk_unhealthy` | — | Alletra 6000 / Nimble | `count` | 状态或 RAID 状态为故障、异常或降级的每个物理 SSD 或 HDD 对应一个序列（值为 1），按其 `component` 标签区分 |
+| `hpenimble_disk_temperature_celsius` | — | Alletra 6000 / Nimble | `°C` | 每个物理驱动器报告的温度，以摄氏度为单位，按其 `component` 标签区分 |
+| `hpenimble_shelf_unhealthy` | — | Alletra 6000 / Nimble | `count` | 机箱、电源、风扇或温度状态降级或故障的每个磁盘架对应一个序列（值为 1），按其 `component` 标签区分 |
+| `hpenimble_port_offline` | — | Alletra 6000 / Nimble | `count` | 链路断开的每个已配置以太网接口或 Fibre Channel 端口对应一个序列（值为 1），按其 `component` 标签区分（忽略未配置的端口） |
 
 ### 文件系统
 

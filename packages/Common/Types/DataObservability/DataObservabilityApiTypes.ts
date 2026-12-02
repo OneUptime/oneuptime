@@ -41,6 +41,7 @@ export const DATA_OBSERVABILITY_API_ROUTES: {
   watchedTables: string;
   storeWatch: (dataStoreId: string) => string;
   tableFreshness: string;
+  biConnections: string;
   biSync: (dataBiConnectionId: string) => string;
   biRefreshAlert: (dataBiConnectionId: string) => string;
   tableDashboards: string;
@@ -134,6 +135,8 @@ export const DATA_OBSERVABILITY_API_ROUTES: {
   checkApply: "/data-observability/checks/apply",
   // Whether a table is fresh, as one answer: what the MCP server's tool asks.
   tableFreshness: "/data-observability/tables/freshness",
+  // The project's connected BI & reverse ETL tools, for the Lineage Map picker.
+  biConnections: "/data-observability/bi-connections",
   // Reads a BI tool's dashboards now, and says how it went.
   biSync: (dataBiConnectionId: string): string => {
     return `/data-observability/bi-connections/${dataBiConnectionId}/sync`;
@@ -245,6 +248,13 @@ export interface DataObservabilitySpendSummary {
     jobCount: number;
   }>;
   topTables: Array<DataObservabilitySpendTable>;
+}
+
+export interface DataObservabilityBiConnectionSummary {
+  dataBiConnectionId: string;
+  name: string;
+  tool: string | null;
+  dashboardCount: number;
 }
 
 export interface DataObservabilityBiSyncResponse {

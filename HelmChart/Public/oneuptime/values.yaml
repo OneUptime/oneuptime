@@ -2598,6 +2598,22 @@ openTelemetryExporter:
   # who asked), so turn it on only when everyone who can read that project may
   # read them.
   captureAiMessageContent: false
+  # While this exporter sends OneUptime's logs (endpoint set, and a header in
+  # headers or, with extraEnv, in OTEL_EXPORTER_OTLP_HEADERS or
+  # OTEL_EXPORTER_OTLP_LOGS_HEADERS), the pods that run OneUptime's code - app,
+  # worker, telemetry-writer, home, the probes, the global runner and the test
+  # server, each unless its disableTelemetryCollection is true - carry the
+  # annotation
+  # oneuptime.com/pod-logs: "false". It tells the OneUptime Kubernetes agent
+  # not to collect their stdout and stderr: every line OneUptime logs already
+  # goes out here, with its trace, project and request, at its own severity.
+  # The agent's copy of the same line would come without them, under the
+  # Deployment's name, with every stderr line an ERROR. Output that never
+  # reaches OneUptime's logger, such as Node.js running out of memory, is
+  # then only in `kubectl logs`; the agent still reports the restart and its
+  # reason. Set false to have the agent collect these pods' logs too, for
+  # example when this exporter sends to another project than the agent.
+  skipAgentPodLogs: true
 
 # Browser RUM uses a separate, deliberately public credential. Only use a
 # OneUptime Browser ingestion key with an origin allowlist; never put a Server

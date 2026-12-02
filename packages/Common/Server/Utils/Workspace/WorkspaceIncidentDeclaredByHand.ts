@@ -5,27 +5,36 @@ import ObjectID from "../../../Types/ObjectID";
 import { MarkdownText, mdText } from "../../../Utils/Markdown/FeedMarkdown";
 import IncidentStateService from "../../Services/IncidentStateService";
 import IncidentDeclaredByHandStartReader from "../Incident/IncidentDeclaredByHandStartReader";
+import IncidentOnCallPolicyRequirementReader, {
+  ProjectDeclareByHandSettings,
+} from "../Incident/IncidentOnCallPolicyRequirementReader";
 import logger from "../Logger";
 
 /*
- * "START INCIDENTS DECLARED BY HAND ACKNOWLEDGED" ON THE CHATS' DECLARE
- * INCIDENT FORMS (#11137, Common/Types/Incident/IncidentDeclaredByHandStart).
+ * "START INCIDENTS DECLARED BY HAND ACKNOWLEDGED" (#11137) AND "REQUIRE AN
+ * ON-CALL POLICY WHEN DECLARING AN INCIDENT" (#11488) ON THE CHATS' DECLARE
+ * INCIDENT FORMS.
  *
  * Slack's New Incident form and Microsoft Teams' Create New Incident card
  * are declare forms, as Declare Incident in the dashboard is: whoever fills
  * one in is declaring the incident by hand. So both send
  * miscDataProps[INCIDENT_DECLARED_BY_HAND_KEY] with the create, and
- * IncidentService starts the incident as the project says - acknowledged,
- * with the switch on, when the form picked no on-call policy. Neither form
- * asks for a state, so nothing else names one.
+ * IncidentService enforces the on-call policy requirement and starts the
+ * incident as the project says. Neither form asks for a state, so every
+ * incident declared from chat starts open unless the acknowledged-start
+ * switch applies.
  *
- * What the person reads, while the switch is on:
+ * What the person reads:
  *
- *   - under the on-call policies, before they submit: leaving them empty
- *     starts the incident acknowledged, so no one is paged;
- *   - in the confirmation, after: it was acknowledged as it was declared,
- *     so no one was paged - said only of an incident that did start
- *     acknowledged, read from the incident as created.
+ *   - while Require an on-call policy is on: On-Call Policy is marked
+ *     required on the form (and the form is refused upfront if the member
+ *     cannot view any active on-call policy); the acknowledged-start hint is
+ *     omitted since leaving it empty is not allowed;
+ *   - otherwise, while Start incidents declared by hand acknowledged is on:
+ *     under the on-call policies, before they submit: leaving them empty
+ *     starts the incident acknowledged, so no one is paged; in the
+ *     confirmation, after: it was acknowledged as it was declared, so no one
+ *     was paged - said only of an incident that did start acknowledged.
  *
  * Mattermost has no Declare Incident form, so it has nothing to send. The
  * words are in English, as every other chat answer is
@@ -35,10 +44,15 @@ import logger from "../Logger";
 export const WORKSPACE_DECLARED_BY_HAND_TEXT: {
   onCallPoliciesHint: string;
   startedAcknowledged: string;
+  noAccessibleOnCallPolicies: string;
+  onCallPolicyRequiredError: string;
 } = {
   onCallPoliciesHint:
     "Leave empty and the incident starts acknowledged, so no one is paged.",
   startedAcknowledged: "Acknowledged as it was declared, so no one was paged.",
+  noAccessibleOnCallPolicies:
+    "This project requires an on-call policy when declaring an incident, and there are no active on-call policies you can select. Ask a Project Owner or Project Admin for access or declare the incident in OneUptime.",
+  onCallPolicyRequiredError: "Select at least one on-call policy.",
 };
 
 export default class WorkspaceIncidentDeclaredByHand {
@@ -65,8 +79,30 @@ export default class WorkspaceIncidentDeclaredByHand {
     return await IncidentDeclaredByHandStartReader.isOn(projectId);
   }
 
-  // The hint under the on-call policies: only while the switch is on.
-  public static getOnCallPoliciesHint(isSwitchOn: boolean): string | undefined {
+  /*
+   * Both declare-by-hand settings of the project in one read, for opening
+   * Slack's and Microsoft Teams' declare forms.
+   */
+  public static async readSettings(
+    projectId: ObjectID,
+  ): Promise<ProjectDeclareByHandSettings> {
+    return await IncidentOnCallPolicyRequirementReader.readDeclareByHandSettings(
+      projectId,
+    );
+  }
+
+  /*
+   * The hint under the on-call policies: only while Start incidents declared
+   * by hand acknowledged is on AND an on-call policy is not required.
+   */
+  public static getOnCallPoliciesHint(
+    isSwitchOn: boolean,
+    isOnCallPolicyRequired: boolean = false,
+  ): string | undefined {
+    if (isOnCallPolicyRequired) {
+      return undefined;
+    }
+
     return isSwitchOn
       ? WORKSPACE_DECLARED_BY_HAND_TEXT.onCallPoliciesHint
       : undefined;

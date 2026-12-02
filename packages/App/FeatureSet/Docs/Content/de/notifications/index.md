@@ -43,7 +43,7 @@ Sie sind mit Absicht getrennt. Jeden Kanal in den **Benachrichtigungseinstellung
 
 | Abschnitt | Seiten |
 | --- | --- |
-| **Erste Schritte** | **Einrichtungs-Checkliste**: was noch einzurichten ist, in der Reihenfolge, die zählt |
+| **Erste Schritte** | **Geführtes Onboarding**: eine Schritt-für-Schritt-Einführung, wie OneUptime Sie erreicht; **Einrichtungs-Checkliste**: was noch einzurichten ist, in der Reihenfolge, die zählt |
 | **Warnungen & Benachrichtigungen** | **Benachrichtigungsmethoden**, **Wie ich erreichbar bin**, **Benachrichtigungseinstellungen** und **E-Mail-Einstellungen**, wo Sie festlegen, wie viele E-Mails Ihre Neuigkeiten ergeben |
 | **Alarmierung und Anrufe** | **Bereitschaftsprotokolle**: jeder Alarm an Sie in diesem Projekt, und was gesendet wurde; **Eingehende Telefonnummern**: die Nummer, unter der eine Richtlinie für eingehende Anrufe Sie anruft |
 | **Profil und Kalender** | **Kalender-Feed**: Ihre Schichten in Ihrer Kalender-App, und Erinnerungen, bevor sie beginnen; **Benutzerdefinierte Felder**: Angaben, die Ihr Projekt von seinen Mitgliedern erfragt |

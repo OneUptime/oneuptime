@@ -191,7 +191,13 @@ function laterItemTableMigrations(): Array<MigrationClass> {
 
     const filePath: string = path.join(migrationsDirectory, fileName);
 
-    if (!fs.readFileSync(filePath, "utf8").includes(`"${ITEM_TABLE}"`)) {
+    const fileSource: string = fs.readFileSync(filePath, "utf8");
+
+    // Only migrations that alter columns on the table (index-only OnlineDdl migrations have no ALTER TABLE).
+    if (
+      !fileSource.includes(`"${ITEM_TABLE}"`) ||
+      !fileSource.includes("ALTER TABLE")
+    ) {
       continue;
     }
 

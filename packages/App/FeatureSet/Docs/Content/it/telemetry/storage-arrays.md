@@ -8,6 +8,8 @@ L'agent Array di storage di OneUptime monitora gli array di storage: capacità e
 - [Cosa raccoglie l'agent](#cosa-raccoglie-lagent): Ogni endpoint e le pagine costruite a partire da esso.
 - [Monitorare più array](#monitorare-più-array): Un agent per array, su una sola macchina.
 - [Dell PowerMax](#dell-powermax): Nessun agent: una sonda legge ogni array dietro Unisphere.
+- [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra): Nessun agent: una sonda legge l'array tramite la Web Services API (WSAPI) di HPE.
+- [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble): Nessun agent: una sonda legge il gruppo di array tramite la REST API di Nimble OS (porta 5392).
 - [Risoluzione dei problemi](#risoluzione-dei-problemi): Uno script di diagnostica, e i problemi più comuni.
 :::
 
@@ -27,6 +29,10 @@ Storage Arrays è un prodotto che funziona allo stesso modo per ogni produttore.
 ONTAP non ha un endpoint di metriche proprio, quindi l'agent esegue accanto al collector l'exporter open source di NetApp, Harvest. Harvest legge l'API REST del cluster e serve ciò che ha letto sulla rete Compose, con ogni serie chiamata `netapp_<object>_<counter>`; il collector lo raccoglie e lo inoltra. Harvest non scrive mai sul cluster, e il suo rapporto AutoSupport a NetApp è disattivato.
 
 **Dell PowerMax** (`dell.powermax`) non ha bisogno di alcun agent: una sonda di OneUptime legge, con un account in sola lettura, ogni array gestito da un Unisphere for PowerMax. Vedi [Dell PowerMax](#dell-powermax).
+
+**HPE 3PAR / Primera / Alletra** (`hpe.3par`) non ha bisogno di alcun agent: una sonda di OneUptime accede alla Web Services API dell'array (WSAPI v1, `/api/v1`) con un account `browse` in sola lettura. Vedi [HPE 3PAR / Primera / Alletra](#hpe-3par-primera-alletra).
+
+**HPE Alletra 6000 / Nimble** (`hpe.nimble`) non ha bisogno di alcun agent: una sonda di OneUptime accede alla REST API v1 di Nimble OS del gruppo di array (`/v1` sulla porta HTTPS `5392`) con un account `guest` in sola lettura. Vedi [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
 
 Pure Storage ha cambiato nome in **Everpure** a febbraio 2026. FlashArray, FlashBlade e Purity hanno mantenuto il loro nome, così come le metriche `purefa_*` e `purefb_*`, quindi tutto ciò che c'è in questa pagina vale per gli array venduti con l'uno o l'altro nome.
 
@@ -476,6 +482,98 @@ La sonda legge gli endpoint REST documentati di Unisphere: il classico `/univmax
 - **Fino a 5,000 gruppi di storage e 10,000 volumi per array**, e 200 nuovi avvisi per raccolta (gli altri arrivano nelle successive). Un elenco troncato viene segnalato come tale nella pagina della connessione.
 - **Unisphere 10.1 e 10.2** non elencano porte né gruppi SRDF a un account in sola lettura: la sonda legge i director uno per uno, ricava i gruppi SRDF dai gruppi di storage e lo segnala.
 
+## HPE 3PAR / Primera / Alletra
+
+Un HPE 3PAR StoreServ, HPE Primera o HPE Alletra 9000 non ha bisogno di alcun agent. Una sonda di OneUptime accede alla Web Services API dell'array (WSAPI v1, `/api/v1`) con un utente `browse` in sola lettura ogni 5 minuti e si disconnette al termine di ogni raccolta. L'array compare in **Array di storage** con il proprio nome di sistema o numero di serie, che puoi rinominare. La password viene salvata cifrata, non viene mai più mostrata e viene inviata solo alla sonda che scegli.
+
+- **HPE 3PAR OS 3.2.2 o successivo, HPE Primera OS 4.x o HPE Alletra 9000 OS 9.x** (e Alletra Storage MP dove WSAPI è esposta) con WSAPI abilitata. **HPE Alletra 6000 e 5000** eseguono Nimble OS (porta 5392) anziché WSAPI e non sono coperti da questa connessione.
+- **Una sonda che raggiunge la porta WSAPI dell'array**, di solito una [sonda personalizzata](/docs/probe/custom-probe) nella rete di gestione: TCP **443** su Primera e Alletra 9000, oppure TCP **8080** su 3PAR StoreServ. Su OneUptime Cloud una sonda condivisa non riceve mai una password di storage, quindi scegline una del tuo progetto.
+- **Un utente in sola lettura con il ruolo `browse`** su tutti i domini. OneUptime non modifica mai l'array.
+
+:::steps
+### Creare l'utente in sola lettura e verificare WSAPI
+
+Accedi all'array via SSH come amministratore, verifica che WSAPI sia abilitata (`showwsapi`) e crea un utente locale con il ruolo integrato `browse` (oppure associa un gruppo di directory a `browse` in HPE SSMC):
+
+```bash
+showwsapi
+createuser -c <password> oneuptime all browse
+```
+
+### Connettere un array HPE
+
+Vai su **Prodotti → Infrastruttura → Array di storage → Connessioni** e fai clic su **Connetti array HPE**. Inserisci l'indirizzo di gestione dell'array (`https://alletra.example.com` per Primera o Alletra 9000 sulla porta 443, oppure `https://3par.example.com:8080` per 3PAR StoreServ), il nome utente e la password, e scegli la sonda.
+
+### Testare la connessione WSAPI
+
+**Testa la connessione** fa accedere la sonda a `/api/v1/credentials`, verifica i dettagli di sistema dell'array, l'inventario e l'accesso a System Reporter, poi chiude la sessione. Per impostazione predefinita gli array presentano un certificato autofirmato: il test lo mostra, e **Considera attendibile questo certificato** riporta la sua impronta SHA-256 nel modulo. Prima confronta l'impronta con quella dell'array usando `showcert` o `openssl s_client -connect <array>:443` (o `:8080` su 3PAR).
+
+### Dare un nome e connettere l'array HPE
+
+Dai un nome alla connessione, o mantieni il nome host, e fai clic su **Collega**. La sua pagina mostra la prima raccolta entro pochi minuti e collega direttamente all'array in **Array di storage**.
+:::
+
+La sonda legge gli endpoint WSAPI v1 documentati (`/api/v1/system`, `/api/v1/capacity`, `/api/v1/cpgs`, `/api/v1/volumes`, `/api/v1/hosts`, `/api/v1/vluns`, `/api/v1/ports`, `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups`, `/api/v1/alerts`, oltre alle statistiche ad alta risoluzione di System Reporter quando disponibili) e scrive queste serie:
+
+| Serie | Cosa contengono |
+| --- | --- |
+| `hpewsapi_array_*` | L'array: modello, numero di serie e versione del sistema operativo, capacità totale, allocata, libera e guasta, rapporti di riduzione dei dati e compattazione, disponibilità di System Reporter e latenza ponderata per IOPS, IOPS, throughput e picco CPU dei controller |
+| `hpewsapi_alert_open` | Una serie per ogni avviso non riconosciuto segnalato dall'array (valore 1), da Minor in su, con le etichette `severity`, `component`, `message_code` e `description` |
+| `hpewsapi_cpg_*` | Ogni Common Provisioning Group: spazio allocato e usato, percentuale del limite di crescita e `hpewsapi_cpg_not_normal` finché è degradato o guasto |
+| `hpewsapi_volume_*` | Ogni volume virtuale: spazio allocato e usato, e latenza, IOPS e throughput in lettura/scrittura da System Reporter |
+| `hpewsapi_host_*` | Ogni host: persona, percorsi initiator attivi e numero di volumi esportati |
+| `hpewsapi_node_*` | Ogni nodo controller: stato online, ruolo master, percentuale di utilizzo CPU e `hpewsapi_node_offline` finché non è online |
+| `hpewsapi_disk_*` | Ogni disco fisico: tipo di supporto, capacità, temperatura, modello e firmware, e `hpewsapi_disk_unhealthy` finché è degradato o guasto |
+| `hpewsapi_port_*` | Ogni porta del controller (`node:slot:port`): protocollo, stato del collegamento, velocità, IOPS, throughput, percentuale di occupazione e `hpewsapi_port_offline` finché una porta configurata in uso non è pronta |
+| `hpewsapi_rcg_*` | Ogni gruppo di replica Remote Copy: destinazione, modalità e stato di sincronizzazione, e `hpewsapi_rcg_not_healthy` finché è fermo, in failsafe, in registrazione o obsoleto |
+
+- **Ogni 5 o 10 minuti**: System Reporter scrive campioni ad alta risoluzione ogni 5 minuti, quindi un polling ogni 5 minuti (o 10 in **Altri campi**) si allinea perfettamente con l'array.
+- **Versioni più vecchie di 3PAR OS**: se `/api/v1/nodes`, `/api/v1/physicaldisks`, `/api/v1/remotecopygroups` o gli endpoint di System Reporter restituiscono `404` o `403`, la sonda registra un avviso nella pagina della connessione e continua comunque a raccogliere tutti gli endpoint supportati.
+
+## HPE Alletra 6000 / Nimble
+
+**HPE Alletra 6000**, **HPE Alletra 5000** e **HPE Nimble Storage** (serie AF, HF e CS con Nimble OS 5.0 o successivo) non richiedono alcun agent né exporter sidecar: una sonda di OneUptime accede direttamente alla REST API v1 nativa di Nimble OS del gruppo di array (`/v1` sulla porta HTTPS **5392**) con un account `guest` in sola lettura, raccoglie capacità, inventario, prestazioni dei volumi a 5 minuti, stato dell'hardware, partner di replica e allarmi attivi, ed elimina il proprio token di sessione al termine.
+
+:::steps
+### Creare un utente Nimble in sola lettura
+
+Accedi via SSH all'IP di gestione del gruppo Nimble come amministratore (oppure apri **Administration → Security → Users** nell'interfaccia Nimble) e crea un utente dedicato con il ruolo integrato `guest` (o `operator`):
+
+```bash
+useradmin --add oneuptime --role guest --password
+```
+
+### Connettere HPE Nimble
+
+Vai su **Prodotti → Infrastruttura → Array di storage → Connessioni** e fai clic su **Connetti HPE Nimble**. Inserisci l'indirizzo di gestione del gruppo (`https://alletra6000.example.com:5392`; la porta `5392` viene aggiunta automaticamente se omessa), il nome utente e la password, e scegli la sonda.
+
+### Testare la connessione Nimble
+
+**Testa la connessione** fa accedere la sonda tramite `/v1/tokens`, legge il gruppo, gli array membri, i pool e i volumi, poi elimina il proprio token di sessione. Per impostazione predefinita gli array presentano un certificato autofirmato: il test lo mostra, e **Considera attendibile questo certificato** riporta la sua impronta SHA-256 nel modulo. Prima confronta l'impronta con quella dell'array usando `cert --list` o `openssl s_client -connect <array>:5392`.
+
+### Dare un nome e connettere il gruppo Nimble
+
+Dai un nome alla connessione, o mantieni il nome host, e fai clic su **Collega**. La sua pagina mostra la prima raccolta entro pochi minuti e collega direttamente al gruppo di array in **Array di storage**.
+:::
+
+La sonda legge gli endpoint di dettaglio della REST API v1 di Nimble OS (`/v1/groups/detail`, `/v1/arrays/detail`, `/v1/pools/detail`, `/v1/volumes/detail`, `/v1/initiator_groups/detail`, `/v1/controllers/detail`, `/v1/disks/detail`, `/v1/shelves/detail`, `/v1/network_interfaces/detail`, `/v1/fibre_channel_ports/detail`, `/v1/replication_partners/detail` e `/v1/alarms/detail`) e scrive queste serie:
+
+| Serie | Cosa contengono |
+| --- | --- |
+| `hpenimble_array_*` | Il gruppo di array: modello, numero di serie e versione di Nimble OS, capacità utilizzabile, usata, libera e per snapshot, rapporti di riduzione dei dati, compressione e deduplicazione, e latenza ponderata per IOPS, IOPS e throughput su 5 minuti |
+| `hpenimble_alarm_open` | Una serie per ogni allarme aperto non riconosciuto (valore 1), warning o critical, con le etichette `severity`, `category`, `object_name` e `description` |
+| `hpenimble_pool_*` | Ogni pool di storage: capacità utilizzabile, byte usati, percentuale di utilizzo e numero di volumi |
+| `hpenimble_volume_*` | Ogni volume: dimensione allocata, spazio compresso usato e per snapshot, rapporto di riduzione dei dati, e latenza, IOPS e throughput medi di lettura/scrittura su 5 minuti |
+| `hpenimble_host_*` | Ogni gruppo initiator: protocollo di accesso (`FC` o `iSCSI`), numero di initiator registrati e numero di volumi mappati |
+| `hpenimble_controller_*` | Ogni controller attivo o in standby: stato di alimentazione, ventole, temperatura e NVDIMM, temperatura massima e `hpenimble_controller_unhealthy` finché è degradato o guasto |
+| `hpenimble_disk_*` | Ogni SSD o HDD fisico: tipo di supporto, capacità, slot, stato RAID, temperatura e `hpenimble_disk_unhealthy` finché è guasto, difettoso o degradato |
+| `hpenimble_shelf_*` | Ogni shelf di unità principale o di espansione: stato di PSU, ventole e temperatura, temperatura e `hpenimble_shelf_unhealthy` finché è degradato o guasto |
+| `hpenimble_port_*` | Ogni scheda Ethernet o porta Fibre Channel: stato del collegamento, velocità e `hpenimble_port_offline` finché una porta configurata in uso è inattiva |
+| `hpenimble_partner_*` | Ogni partner di replica: nome host, tipo, dettagli dell'errore di sincronizzazione e `hpenimble_partner_unhealthy` finché è irraggiungibile, in pausa o con errore di sincronizzazione |
+
+- **Ogni 5 o 10 minuti**: Nimble OS mantiene statistiche mobili dei volumi su 5 minuti (`avg_stats_last_5mins`), quindi un polling ogni 5 minuti (o 10 in **Altri campi**) si allinea perfettamente con l'array.
+- **Gruppi scale-out**: i gruppi Nimble multi-array vengono monitorati come un unico gruppo di array unificato, con i nomi degli array membri inclusi nelle etichette di controller, dischi, shelf e porte.
+
 ## Dell PowerScale
 
 L'agent legge un cluster Dell PowerScale (Isilon) via SNMP, dall'ISILON-MIB di Dell, con il ricevitore SNMP del collector stesso: nessun token API, e accanto al collector non gira nulla. Un cluster è un array di storage, e i suoi nodi, quote, unità, sensori e porte sono il suo inventario.
@@ -616,6 +714,14 @@ Unisphere risponde `403` a un account senza un ruolo sull'array. Autorizza l'ute
 
 :::details Un PowerMax non mostra tempi di risposta né IOPS
 Unisphere non raccoglie le prestazioni dell'array, oppure all'account manca **PerfMonitor**: la pagina della connessione dice quale delle due. Attiva la raccolta **Diagnostic** in **Settings → Performance → System Registrations**. I valori di un volume, e quelli a 5 secondi di un gruppo di storage, richiedono che il gruppo di storage sia registrato lì anche per **Real Time**.
+:::
+
+:::details Una connessione HPE 3PAR, Primera o Alletra rifiuta l'accesso o non mostra prestazioni
+Verifica che WSAPI sia in esecuzione sull'array con `showwsapi` e controlla la porta: Primera e Alletra 9000 ascoltano su HTTPS **443** per impostazione predefinita, mentre 3PAR StoreServ ascolta su HTTPS **8080** (`https://<array>:8080`). Assegna all'utente il ruolo integrato `browse` su tutti i domini. Se l'inventario compare senza grafici di latenza, IOPS o CPU, conferma che System Reporter sia abilitato sull'array; **HPE Alletra 6000 / 5000** esegue Nimble OS anziché WSAPI — connettilo invece tramite [HPE Alletra 6000 / Nimble](#hpe-alletra-6000-nimble).
+:::
+
+:::details Una connessione HPE Alletra 6000 o Nimble non riesce sulla porta 5392
+Punta la connessione all'**IP di gestione del gruppo** Nimble (non a un IP di supporto del controller né a un IP di subnet dati) e consenti HTTPS TCP **5392** dalla sonda. Conferma che l'account abbia il ruolo integrato `guest` o `operator` e non sia bloccato. I certificati autofirmati sono normali: fai clic su **Testa la connessione** per ispezionare e considerare attendibile l'impronta SHA-256.
 :::
 
 ## Passaggi successivi

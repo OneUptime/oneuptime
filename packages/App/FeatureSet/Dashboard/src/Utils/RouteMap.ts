@@ -1545,6 +1545,7 @@ export const IncidentsRoutePath: Dictionary<string> = {
     "settings/subscriber-notifications",
   [PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]:
     "settings/episode-membership",
+  [PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]: "settings/on-call-policy",
   [PageMap.INCIDENTS_SETTINGS_NUMBERING]: "settings/numbering",
   [PageMap.INCIDENTS_SETTINGS_RETENTION]: "settings/data-retention",
 
@@ -1758,6 +1759,7 @@ export const SettingsRoutePath: Dictionary<string> = {
   [PageMap.SETTINGS_LABELS]: "labels",
   [PageMap.SETTINGS_PRODUCTS]: "products",
   [PageMap.SETTINGS_CONNECT]: "connect",
+  [PageMap.SETTINGS_MEMBER_ONBOARDING]: "member-onboarding",
   [PageMap.SETTINGS_IMPORT_FROM_TOOL]: "import",
 };
 
@@ -1890,6 +1892,7 @@ export const UserSettingsRoutePath: Dictionary<string> = {
   [PageMap.USER_SETTINGS_ON_CALL_CALENDAR_FEED]: "calendar-feed",
   [PageMap.USER_SETTINGS_EMAIL_PREFERENCES]: "email-preferences",
   [PageMap.USER_SETTINGS_SETUP]: "setup",
+  [PageMap.USER_SETTINGS_ONBOARDING]: "onboarding",
 };
 
 /*
@@ -3140,6 +3143,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]: new Route(
     `/dashboard/${RouteParams.ProjectID}/incidents/${
       IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_EPISODE_MEMBERSHIP]
+    }`,
+  ),
+
+  [PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/incidents/${
+      IncidentsRoutePath[PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY]
     }`,
   ),
 
@@ -10287,6 +10296,12 @@ const RouteMap: Dictionary<Route> = {
     }`,
   ),
 
+  [PageMap.USER_SETTINGS_ONBOARDING]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/user-settings/${
+      UserSettingsRoutePath[PageMap.USER_SETTINGS_ONBOARDING]
+    }`,
+  ),
+
   // Users Routes (top-level)
   [PageMap.USERS_ROOT]: new Route(
     `/dashboard/${RouteParams.ProjectID}/users/*`,
@@ -10661,6 +10676,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.SETTINGS_CONNECT]: new Route(
     `/dashboard/${RouteParams.ProjectID}/settings/${
       SettingsRoutePath[PageMap.SETTINGS_CONNECT]
+    }`,
+  ),
+
+  [PageMap.SETTINGS_MEMBER_ONBOARDING]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/settings/${
+      SettingsRoutePath[PageMap.SETTINGS_MEMBER_ONBOARDING]
     }`,
   ),
 

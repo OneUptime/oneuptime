@@ -272,6 +272,25 @@ describe("theme bootstrap", () => {
     );
   });
 
+  it("shares the Dashboard theme key and prefers it over legacy reference keys (#11893)", () => {
+    const result: { document: StubDocument; window: StubWindow } =
+      runThemeBootstrap(source, {
+        storage: {
+          "oneuptime-dashboard-theme": "dark",
+          "oneuptime-reference-theme": "light",
+          isDarkMode: "false",
+        },
+        systemPrefersDark: false,
+      });
+
+    expect(result.window.__referenceTheme?.key).toBe(
+      "oneuptime-dashboard-theme",
+    );
+    expect(result.document.documentElement.classList.contains("dark")).toBe(
+      true,
+    );
+  });
+
   it("falls back to the system when storage is blocked", () => {
     /* Safari in private mode, and any browser with third-party storage off. */
     const result: { document: StubDocument } = runThemeBootstrap(source, {

@@ -806,8 +806,8 @@ const RegisterPage: () => JSX.Element = () => {
               });
             }}
           />
-          {/* Only OneUptime Cloud takes payment: a self-hosted server never asks for a card. */}
-          {BILLING_ENABLED ? (
+          {/* Only OneUptime Cloud self-serve signups take payment: self-hosted servers and team invitations never ask for a card (#11895). */}
+          {BILLING_ENABLED && !invitationLink ? (
             <p
               className="mt-4 text-center text-xs leading-5 text-gray-500"
               data-testid="register-no-credit-card"

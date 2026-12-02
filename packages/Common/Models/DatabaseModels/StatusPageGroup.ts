@@ -26,6 +26,9 @@ import Permission from "../../Types/Permission";
 import { Column, Entity, Index, JoinColumn, ManyToOne } from "typeorm";
 import UptimePrecision from "../../Types/StatusPage/UptimePrecision";
 import StatusPageGroupViewMode from "../../Types/StatusPage/StatusPageGroupViewMode";
+import StatusPageGroupStatusAggregation, {
+  DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+} from "../../Types/StatusPage/StatusPageGroupStatusAggregation";
 
 @EnableDocumentation()
 @TableBillingAccessControl({
@@ -958,4 +961,91 @@ export default class StatusPageGroup extends BaseModel {
     length: ColumnLength.LongText,
   })
   public columnAxisValues?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageGroup,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageGroup,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageGroup,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    allowedValues: Object.values(StatusPageGroupStatusAggregation),
+    title: "Status Aggregation",
+    required: false,
+    description:
+      "How this group rolls up the statuses of its resources and sub-groups. 'Worst Status' (default) uses the worst status; 'Partial Outage' shows Degraded when some are offline and Offline only when all are offline; 'Threshold' shows Offline once at least offlineThresholdPercent are offline; 'Best Status' uses the healthiest status.",
+    defaultValue: StatusPageGroupStatusAggregation.WorstStatus,
+  })
+  @Column({
+    type: ColumnType.ShortText,
+    nullable: true,
+    default: StatusPageGroupStatusAggregation.WorstStatus,
+  })
+  public statusAggregation?: StatusPageGroupStatusAggregation = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.CreateStatusPageGroup,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.StatusPageViewer,
+      Permission.ReadStatusPageGroup,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.StatusPageAdmin,
+      Permission.StatusPageMember,
+      Permission.EditStatusPageGroup,
+    ],
+  })
+  @TableColumn({
+    type: TableColumnType.Number,
+    title: "Offline Threshold (%)",
+    required: false,
+    description:
+      "Percentage of monitored resources or sub-groups (1 to 100) that must be offline for this group to show Offline when Status Aggregation is 'Threshold'.",
+    defaultValue: DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  })
+  @Column({
+    type: ColumnType.Number,
+    nullable: true,
+    default: DEFAULT_STATUS_PAGE_GROUP_OFFLINE_THRESHOLD_PERCENT,
+  })
+  public offlineThresholdPercent?: number = undefined;
 }

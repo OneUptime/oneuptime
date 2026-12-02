@@ -36,12 +36,16 @@ import {
  */
 
 import DellPowerScalePlatform from "../../../Types/StorageArray/Platforms/Dell/PowerScale/PowerScalePlatform";
+import HpeWsapiPlatform from "../../../Types/StorageArray/Platforms/HPE/Wsapi/HpeWsapiPlatform";
+import HpeNimblePlatform from "../../../Types/StorageArray/Platforms/HPE/Nimble/HpeNimblePlatform";
 
 const FLASHARRAY: string = StorageSystem.PureStorageFlashArray;
 const FLASHBLADE: string = StorageSystem.PureStorageFlashBlade;
 const POWERSTORE: string = StorageSystem.DellPowerStore;
 const ONTAP: string = StorageSystem.NetAppOntap;
 const POWERSCALE: string = StorageSystem.DellPowerScale;
+const HPE3PAR: string = StorageSystem.Hpe3par;
+const HPENIMBLE: string = StorageSystem.HpeNimble;
 
 afterEach(() => {
   // Each test that registers a platform leaves the registry as shipped.
@@ -61,7 +65,7 @@ function systemsOf(
 }
 
 describe("the shipped platforms", () => {
-  test("are Pure Storage's FlashArray and FlashBlade, then Dell's PowerStore, NetApp ONTAP and Dell PowerMax, then Dell's PowerScale, in that order", () => {
+  test("are Pure Storage's FlashArray and FlashBlade, then Dell's PowerStore, NetApp ONTAP and Dell PowerMax, then Dell's PowerScale and HPE 3PAR / Primera / Alletra, in that order", () => {
     expect(systemsOf(StorageArrayPlatformRegistry.getPlatforms())).toEqual([
       FLASHARRAY,
       FLASHBLADE,
@@ -69,6 +73,8 @@ describe("the shipped platforms", () => {
       ONTAP,
       StorageSystem.DellPowerMax,
       POWERSCALE,
+      HPE3PAR,
+      HPENIMBLE,
     ]);
     expect(BUILT_IN_STORAGE_ARRAY_PLATFORMS).toEqual([
       PureStorageFlashArrayPlatform,
@@ -77,6 +83,8 @@ describe("the shipped platforms", () => {
       NetAppOntapPlatform,
       DellPowerMaxPlatform,
       DellPowerScalePlatform,
+      HpeWsapiPlatform,
+      HpeNimblePlatform,
     ]);
   });
 
@@ -478,6 +486,8 @@ describe("registering a platform at runtime", () => {
       ONTAP,
       StorageSystem.DellPowerMax,
       POWERSCALE,
+      HPE3PAR,
+      HPENIMBLE,
       ACME_STORAGE_SYSTEM,
     ]);
     expect(StorageArrayPlatformRegistry.getVersion()).toBe(before + 1);
@@ -523,6 +533,8 @@ describe("registering a platform at runtime", () => {
       ONTAP,
       StorageSystem.DellPowerMax,
       POWERSCALE,
+      HPE3PAR,
+      HPENIMBLE,
     ]);
     expect(StorageArrayPlatformRegistry.getVersion()).toBe(before + 2);
     expect(

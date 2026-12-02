@@ -633,6 +633,22 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "setup guide",
             ],
           },
+          {
+            page: PageMap.SETTINGS_MEMBER_ONBOARDING,
+            title: "Member Onboarding",
+            icon: IconProp.UserPlus,
+            keywords: [
+              "guided onboarding",
+              "new member",
+              "onboarding flow",
+              "welcome instructions",
+            ],
+            settings: [
+              "Automatic Member Onboarding",
+              "Onboarding Steps",
+              "Team Welcome Instructions",
+            ],
+          },
         ],
       },
       {
@@ -758,7 +774,7 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "how much data",
               "gb per day",
             ],
-            settings: ["Telemetry Usage History"],
+            settings: ["Telemetry Usage History", "Signal Budgets"],
           },
         ],
       },
@@ -1655,6 +1671,18 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "only one episode",
               "several episodes",
             ],
+          },
+          {
+            page: PageMap.INCIDENTS_SETTINGS_ON_CALL_POLICY,
+            title: "Incident On-Call Policy",
+            icon: IconProp.Call,
+            keywords: [
+              "mandatory on-call policy",
+              "on-call policy required",
+              "declare incident",
+              "incidents declared by hand",
+            ],
+            settings: ["Require an On-Call Policy"],
           },
           {
             page: PageMap.INCIDENTS_SETTINGS_NUMBERING,
@@ -4525,6 +4553,17 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
               "powermax",
               "dell",
               "connect unisphere",
+              "hpe",
+              "3par",
+              "primera",
+              "alletra",
+              "alletra 6000",
+              "alletra 5000",
+              "nimble",
+              "nimble storage",
+              "wsapi",
+              "connect hpe array",
+              "connect hpe nimble",
               "storage connections",
             ],
           },
@@ -5051,6 +5090,12 @@ export const PAGE_SEARCH_AREAS: ReadonlyArray<PageSearchArea> = [
       {
         title: "Get Started",
         pages: [
+          {
+            page: PageMap.USER_SETTINGS_ONBOARDING,
+            title: "Guided Onboarding",
+            icon: IconProp.RocketLaunch,
+            keywords: ["get started", "member onboarding", "new member setup"],
+          },
           {
             page: PageMap.USER_SETTINGS_SETUP,
             title: "Setup Checklist",

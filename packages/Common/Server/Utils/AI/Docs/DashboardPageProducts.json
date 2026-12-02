@@ -207,6 +207,9 @@
   "/dashboard/:projectId/incidents/settings/episode-membership": [
     "incidents"
   ],
+  "/dashboard/:projectId/incidents/settings/on-call-policy": [
+    "incidents"
+  ],
   "/dashboard/:projectId/incidents/settings/numbering": [
     "incidents"
   ],

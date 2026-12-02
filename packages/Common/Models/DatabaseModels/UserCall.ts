@@ -258,6 +258,27 @@ class UserCall extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
+    read: [Permission.CurrentUser],
+    update: [],
+  })
+  @TableColumn({
+    title: "Added by Admin",
+    description:
+      "Whether this phone number was added by an administrator rather than the user.",
+    isDefaultValueColumn: true,
+    type: TableColumnType.Boolean,
+    defaultValue: false,
+    example: false,
+  })
+  @Column({
+    type: ColumnType.Boolean,
+    nullable: false,
+    default: false,
+  })
+  public isAddedByAdmin?: boolean = undefined;
+
+  @ColumnAccessControl({
+    create: [],
     read: [],
     update: [],
   })

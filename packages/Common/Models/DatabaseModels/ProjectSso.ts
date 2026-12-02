@@ -333,12 +333,17 @@ export default class ProjectSSO extends BaseModel {
     canReadOnRelationQuery: true,
     example: "https://sso.example.com/saml/login",
   })
+  /*
+   * Not unique: tenant-wide SAML identity providers (such as Microsoft Entra
+   * ID, Keycloak and ADFS) share one sign-on URL across every application in
+   * the tenant. Each provider is already scoped by its own Entity ID and
+   * Reply URL (/:projectId/:projectSsoId).
+   */
   @Column({
     nullable: false,
     type: ColumnType.LongURL,
     transformer: URL.getDatabaseTransformer(),
   })
-  @UniqueColumnBy("projectId")
   public signOnURL?: URL = undefined;
 
   @ColumnAccessControl({
