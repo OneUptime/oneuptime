@@ -253,3 +253,26 @@ describe("landmarks", () => {
     expect(html).toContain("prefers-reduced-motion: reduce");
   });
 });
+
+describe("the drawer", () => {
+  /*
+   * Closed, the drawer was only moved past the page's edge: its shadow fell
+   * across the left of every page on a phone, and Tab went through its
+   * links, out of sight, before it reached the page.
+   */
+  it("is hidden once it has slid out, its shadow and its links with it", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["model"]!);
+    const closed: string | undefined = html.match(
+      /\n\s*#mobile-menu-panel\.-translate-x-full\s*\{([^}]*)\}/,
+    )?.[1];
+
+    // The script closes the drawer with this class, and it starts closed.
+    expect(html).toMatch(
+      /id="mobile-menu-panel"[^>]*class="[^"]*-translate-x-full[^"]*\bduration-200\b/,
+    );
+    expect(closed).toBeDefined();
+    expect(closed).toMatch(/visibility:\s*hidden/);
+    // Not before the slide out, which takes the panel's 200ms, has ended.
+    expect(closed).toMatch(/visibility 0s linear 0\.2s/);
+  });
+});

@@ -348,6 +348,19 @@
       font-weight: 600;
    }
 
+   /*
+    * The drawer, closed, is only moved past the page's edge: its shadow fell
+    * across the left of every page on a phone, and Tab went through its
+    * links, out of sight. Hidden once it has slid out (the panel's 200ms),
+    * it is neither; it opens visible at once, so its script can focus it.
+    */
+   #mobile-menu-panel.-translate-x-full {
+      visibility: hidden;
+      transition:
+         transform 0.2s cubic-bezier(0, 0, 0.2, 1),
+         visibility 0s linear 0.2s;
+   }
+
    /* "On this page" rail. */
    .toc-link[aria-current="location"] {
       color: rgb(var(--ou-accent));
