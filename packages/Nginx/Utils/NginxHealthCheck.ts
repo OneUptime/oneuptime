@@ -28,7 +28,7 @@ export default class NginxHealthCheck {
       throw new ServerException(
         `Unable to read nginx PID file at ${pidFilePath}: ${
           err instanceof Error ? err.message : String(err)
-        }`,
+        }.`,
       );
     }
 
