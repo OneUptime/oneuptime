@@ -70,7 +70,7 @@ En ændring af disse indstillinger træder i kraft inden for et minut.
 | **Aktør** | Hvem der foretog ændringen: en person, en API-nøgle, en arbejdsgang eller `System` for en ændring, OneUptime selv foretog. En persons ændring via en MCP-klient nævner hvilken. En arbejdsgangs ændring siger, hvad den kørte som, og med hvis tilladelser. |
 | **Ændringer** | Hvor mange felter der blev ændret, eller registreret ved en oprettelse eller sletning. For et login eller en session, hvordan der blev logget ind, hvorfor det mislykkedes, eller hvorfor sessionen sluttede. Klik for at se hvert felt. |
 
-Filtrér efter **Ressourcetype**, **Ressourcenavn**, **Handling**, **Bruger-e-mail**, **Arbejdsgang kørt som**, **Arbejdsgangens tilladelser givet af** eller **Tid**. En ændring viser kun de felter, der blev ændret, før og efter, og en gemning, der ikke ændrer noget, tilføjer ingen post.
+Filtrér efter **Ressourcetype**, **Ressourcenavn**, **Handling**, **Bruger-e-mail**, **User Type**, **Arbejdsgang kørt som**, **Arbejdsgangens tilladelser givet af** eller **Tid**. En ændring viser kun de felter, der blev ændret, før og efter, og en gemning, der ikke ændrer noget, tilføjer ingen post.
 
 Et felt, der peger på en anden ressource, f.eks. en monitors status, viser ressourcens nuværende navn med dens ID nedenunder. En ressource, du ikke må læse, viser **Navn skjult**, og en, der siden er slettet, viser **Slettet**.
 

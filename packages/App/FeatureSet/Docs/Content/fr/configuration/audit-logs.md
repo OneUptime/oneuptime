@@ -70,7 +70,7 @@ Une modification de ces paramètres s'applique en moins d'une minute.
 | **Acteur** | Qui a fait la modification : une personne, une clé API, un flux de travail, ou `System` pour une modification que OneUptime a faite de lui-même. La modification d'une personne faite via un client MCP indique lequel. La modification d'un flux de travail dit en tant que quoi il s'est exécuté et avec les autorisations de qui. |
 | **Modifications** | Combien de champs ont changé, ou ont été capturés pour une création ou une suppression. Pour une connexion ou une session, comment la personne s'est connectée, pourquoi la connexion a échoué ou pourquoi la session s'est terminée. Cliquez dessus pour voir chaque champ. |
 
-Filtrez par **Type de ressource**, **Nom de la ressource**, **Action**, **E-mail de l'utilisateur**, **Flux de travail exécuté en tant que**, **Autorisations du flux de travail données par** ou **Heure**. Une modification ne liste que les champs qui ont changé, avant et après, et un enregistrement qui ne change rien n'ajoute aucune entrée.
+Filtrez par **Type de ressource**, **Nom de la ressource**, **Action**, **E-mail de l'utilisateur**, **User Type**, **Flux de travail exécuté en tant que**, **Autorisations du flux de travail données par** ou **Heure**. Une modification ne liste que les champs qui ont changé, avant et après, et un enregistrement qui ne change rien n'ajoute aucune entrée.
 
 Un champ qui pointe vers une autre ressource, comme le statut d'un moniteur, affiche le nom actuel de cette ressource, avec son ID en dessous. Une ressource que vous ne pouvez pas lire affiche **Nom masqué**, et une ressource supprimée depuis affiche **Supprimé**.
 

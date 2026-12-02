@@ -70,7 +70,7 @@ Un cambio en estos ajustes se aplica en menos de un minuto.
 | **Actor** | Quién hizo el cambio: una persona, una clave de API, un workflow o `System` para un cambio que OneUptime hizo por sí mismo. El cambio de una persona hecho a través de un cliente MCP indica cuál. El cambio de un workflow dice cómo se ejecutó y con los permisos de quién. |
 | **Cambios** | Cuántos campos cambiaron, o se capturaron en una creación o una eliminación. En un inicio de sesión o una sesión, cómo se inició, por qué falló o por qué terminó. Haga clic para ver cada campo. |
 
-Filtre por **Tipo de recurso**, **Nombre del recurso**, **Acción**, **Correo electrónico del usuario**, **Flujo de trabajo ejecutado como**, **Permisos del flujo de trabajo dados por** u **Hora**. Una modificación solo enumera los campos que cambiaron, antes y después, y un guardado que no cambia nada no añade ninguna entrada.
+Filtre por **Tipo de recurso**, **Nombre del recurso**, **Acción**, **Correo electrónico del usuario**, **Tipo de usuario**, **Flujo de trabajo ejecutado como**, **Permisos del flujo de trabajo dados por** u **Hora**. Una modificación solo enumera los campos que cambiaron, antes y después, y un guardado que no cambia nada no añade ninguna entrada.
 
 Un campo que apunta a otro recurso, como el estado de un monitor, muestra el nombre actual de ese recurso con su ID debajo. Un recurso que no puede leer muestra **Nombre oculto**, y uno eliminado desde entonces muestra **Eliminado**.
 
