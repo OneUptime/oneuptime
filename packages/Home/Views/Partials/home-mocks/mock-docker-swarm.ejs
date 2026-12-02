@@ -1,0 +1,250 @@
+<%#
+  A Docker Swarm cluster's overview page in the Dashboard: swarm-eu-west with
+  Needs attention catching an unreachable worker node and a failed task, and
+  the Nodes card showing each node's state, role, placed tasks, and dual
+  Tasks' CPU and Tasks' memory bars. Drawn after the real Docker Swarm overview.
+-%>
+<%
+  const specChips = [
+    { label: '5/6 nodes ready', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: '1 node down', tone: 'bg-red-50 text-red-700 ring-red-200', chevron: true },
+    { label: '3 managers', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: '18 services', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: '41/42 tasks running', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: '1 task failing', tone: 'bg-amber-50 text-amber-700 ring-amber-200', chevron: true },
+    { label: '4 stacks', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+    { label: 'Docker 27.2', tone: 'bg-white text-gray-700 ring-gray-200', chevron: false },
+  ];
+
+  const attentionItems = [
+    {
+      kind: 'Node',
+      name: 'swarm-worker-04',
+      reason: 'Down · Unreachable for 6 minutes',
+      badge: 'Critical',
+      iconTone: 'text-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      kind: 'Task',
+      name: 'checkout_worker.3',
+      reason: 'Failed · non-zero exit (137) · rescheduled on swarm-worker-02',
+      badge: 'Needs a look',
+      iconTone: 'text-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+  ];
+
+  const nodes = [
+    {
+      name: 'swarm-worker-04',
+      status: 'Down',
+      statusTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+      facts: 'Worker node · 0/0 tasks running · last seen 6m ago',
+      cpu: '—',
+      cpuPct: 0,
+      cpuBar: 'bg-gray-300',
+      mem: '—',
+      memPct: 0,
+      memBar: 'bg-gray-300',
+      rowTint: 'bg-red-50/30',
+    },
+    {
+      name: 'swarm-mgr-01',
+      status: 'Ready',
+      statusTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      facts: 'Leader · 7/7 tasks running · 8 vCPU · 32 GiB',
+      cpu: '38%',
+      cpuPct: 38,
+      cpuBar: 'bg-blue-500',
+      mem: '54%',
+      memPct: 54,
+      memBar: 'bg-violet-500',
+      rowTint: '',
+    },
+    {
+      name: 'swarm-mgr-02',
+      status: 'Ready',
+      statusTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      facts: 'Manager node · 6/6 tasks running · 8 vCPU · 32 GiB',
+      cpu: '31%',
+      cpuPct: 31,
+      cpuBar: 'bg-blue-500',
+      mem: '49%',
+      memPct: 49,
+      memBar: 'bg-violet-500',
+      rowTint: '',
+    },
+    {
+      name: 'swarm-worker-01',
+      status: 'Ready',
+      statusTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      facts: 'Worker node · 10/10 tasks running · 16 vCPU · 64 GiB',
+      cpu: '64%',
+      cpuPct: 64,
+      cpuBar: 'bg-blue-500',
+      mem: '72%',
+      memPct: 72,
+      memBar: 'bg-amber-500',
+      rowTint: '',
+    },
+    {
+      name: 'swarm-worker-02',
+      status: 'Ready',
+      statusTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
+      dot: 'bg-emerald-500',
+      facts: 'Worker node · 9/9 tasks running · 16 vCPU · 64 GiB',
+      cpu: '76%',
+      cpuPct: 76,
+      cpuBar: 'bg-amber-500',
+      mem: '81%',
+      memPct: 81,
+      memBar: 'bg-amber-500',
+      rowTint: '',
+    },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime Docker Swarm overview for swarm-eu-west: Connected and Degraded, 5 of 6 nodes ready with 1 node down, 3 managers, 18 services, 41 of 42 tasks running with 1 task failing, 4 stacks, Docker 27.2. Needs attention flags node swarm-worker-04 down and unreachable for 6 minutes, and task checkout_worker.3 failed with exit 137 and rescheduled on swarm-worker-02. The Nodes card lists swarm-worker-04, swarm-mgr-01, swarm-mgr-02, swarm-worker-01 and swarm-worker-02 with state, role, running tasks, and Tasks' CPU and Tasks' memory bars.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>Docker Swarm</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">swarm-eu-west</span>
+      </div>
+
+      <!-- Resource Hero -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="bg-gradient-to-br from-sky-50 via-white to-white px-4 py-3.5">
+          <div class="flex items-start justify-between gap-3">
+            <div class="flex min-w-0 items-start gap-3">
+              <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-sky-50 text-sky-600 ring-1 ring-inset ring-sky-200">
+                <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M6.429 9.75L2.25 12l4.179 2.25m0-4.5l5.571 3 5.571-3m-11.142 0L2.25 7.5 12 2.25l9.75 5.25-4.179 2.25m0 4.5L21.75 12l-4.179-2.25m0 4.5l-5.571 3-5.571-3" /></svg>
+              </span>
+              <div class="min-w-0">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <span class="text-[15px] font-semibold text-gray-950">swarm-eu-west</span>
+                  <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+                  </span>
+                  <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+                    <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded
+                    <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+                  </span>
+                </div>
+                <p class="mt-0.5 text-[11px] text-gray-500">Last seen 10 seconds ago</p>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-1 text-[10.5px] font-medium text-gray-600">
+                <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+                Auto-refresh: 30s
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[10.5px] font-medium ring-1 ring-inset <%= chip.tone %>">
+            <%= chip.label %>
+            <% if (chip.chevron) { -%>
+            <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            <% } -%>
+          </span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="text-[10.5px] text-gray-500">What is broken or needs a look, the most urgent first.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">1 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100 border-t border-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center justify-between gap-3 px-4 py-2">
+            <div class="flex min-w-0 items-center gap-2">
+              <svg class="h-3.5 w-3.5 flex-none <%= item.iconTone %>" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+              <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600"><%= item.kind %></span>
+              <span class="flex-none font-mono text-[11px] font-semibold text-gray-900"><%= item.name %></span>
+              <span class="truncate text-[11px] text-gray-600">— <%= item.reason %></span>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= item.badgeTone %>"><%= item.badge %></span>
+              <svg class="h-3 w-3 text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Nodes card -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-3">
+          <div>
+            <p class="text-[13px] font-semibold text-gray-950">Nodes</p>
+            <p class="mt-0.5 text-[10.5px] text-gray-500">Each node's state and role, the tasks Swarm placed on it, and how much of the node they use.</p>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-indigo-600">
+            View all 6 nodes
+            <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+          </span>
+        </div>
+
+        <div class="divide-y divide-gray-100">
+          <% nodes.forEach(function (node) { -%>
+          <div class="flex items-center justify-between gap-4 px-4 py-2.5 <%= node.rowTint %>">
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="font-mono text-[11.5px] font-semibold text-gray-900"><%= node.name %></span>
+                <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= node.statusTone %>">
+                  <span class="h-1.5 w-1.5 rounded-full <%= node.dot %>"></span><%= node.status %>
+                </span>
+              </div>
+              <p class="mt-0.5 truncate text-[10.5px] text-gray-500"><%= node.facts %></p>
+            </div>
+            <div class="grid w-[17.5rem] flex-none grid-cols-2 gap-4">
+              <div>
+                <div class="flex items-center justify-between text-[9.5px]">
+                  <span class="text-gray-500">Tasks' CPU</span>
+                  <span class="font-mono font-semibold tabular-nums text-gray-800"><%= node.cpu %></span>
+                </div>
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= node.cpuBar %>" style="width: <%= node.cpuPct %>%;"></div>
+                </div>
+              </div>
+              <div>
+                <div class="flex items-center justify-between text-[9.5px]">
+                  <span class="text-gray-500">Tasks' memory</span>
+                  <span class="font-mono font-semibold tabular-nums text-gray-800"><%= node.mem %></span>
+                </div>
+                <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                  <div class="h-full rounded-full <%= node.memBar %>" style="width: <%= node.memPct %>%;"></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
