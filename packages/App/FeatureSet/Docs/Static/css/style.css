@@ -3600,7 +3600,7 @@ video {
   --docs-border-strong: #cbd5e1;
 
   --docs-text: #0f172a;
-  --docs-text-body: #384456;
+  --docs-text-body: #334155;
   --docs-text-muted: #475569;
   --docs-text-subtle: #55637a;
   --docs-text-faint: #64748b;
@@ -3611,13 +3611,13 @@ video {
   --docs-accent-soft: #eef2ff;
   --docs-accent-border: #c7d2fe;
 
-  --docs-code-bg: #0f172a;
+  --docs-code-bg: #0d1117;
   --docs-code-bar-bg: rgba(255, 255, 255, 0.04);
-  --docs-code-border: rgba(15, 23, 42, 0.12);
-  --docs-code-text: #e2e8f0;
-  --docs-code-fg-muted: rgba(226, 232, 240, 0.74);
+  --docs-code-border: rgba(48, 54, 61, 0.7);
+  --docs-code-text: #e6edf3;
+  --docs-code-fg-muted: rgba(230, 237, 243, 0.76);
   --docs-code-inline-bg: #f1f5f9;
-  --docs-code-inline-text: #334155;
+  --docs-code-inline-text: #1e293b;
   --docs-code-inline-border: #e2e8f0;
 
   --docs-shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
@@ -3641,34 +3641,34 @@ video {
 html.dark {
   color-scheme: dark;
 
-  --docs-bg: #0a0d14;
-  --docs-bg-subtle: #0d111a;
-  --docs-bg-inset: #141a26;
-  --docs-bg-raised: #111721;
-  --docs-bg-hover: #1a2130;
+  --docs-bg: #0b0f19;
+  --docs-bg-subtle: #0f1422;
+  --docs-bg-inset: #182032;
+  --docs-bg-raised: #111827;
+  --docs-bg-hover: #1c263b;
 
-  --docs-border: #212938;
-  --docs-border-soft: #1a2130;
-  --docs-border-strong: #313a4d;
+  --docs-border: #1f2a40;
+  --docs-border-soft: #182235;
+  --docs-border-strong: #31405c;
 
   --docs-text: #f1f5f9;
-  --docs-text-body: #c3cbd9;
+  --docs-text-body: #cbd5e1;
   --docs-text-muted: #a3afc4;
   --docs-text-subtle: #94a3b8;
-  --docs-text-faint: #8d99ae;
+  --docs-text-faint: #8898b2;
 
-  --docs-accent: #a5b4fc;
-  --docs-accent-hover: #c7d2fe;
+  --docs-accent: #818cf8;
+  --docs-accent-hover: #a5b4fc;
   --docs-accent-text: #a5b4fc;
-  --docs-accent-soft: rgba(99, 102, 241, 0.16);
-  --docs-accent-border: rgba(129, 140, 248, 0.4);
+  --docs-accent-soft: rgba(99, 102, 241, 0.18);
+  --docs-accent-border: rgba(129, 140, 248, 0.42);
 
-  --docs-code-bg: #070a10;
+  --docs-code-bg: #080c14;
   --docs-code-bar-bg: rgba(255, 255, 255, 0.03);
-  --docs-code-border: #212938;
-  --docs-code-inline-bg: #171e2b;
-  --docs-code-inline-text: #d3dae6;
-  --docs-code-inline-border: #263041;
+  --docs-code-border: #1f2a40;
+  --docs-code-inline-bg: #172033;
+  --docs-code-inline-text: #e2e8f0;
+  --docs-code-inline-border: #26334d;
 
   --docs-shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
   --docs-shadow-md: 0 4px 16px -4px rgba(0, 0, 0, 0.5);
@@ -3820,6 +3820,46 @@ html.dark .docs-logo--light {
   border-color: var(--docs-border);
 }
 
+.docs-search-trigger {
+  background-color: var(--docs-bg-raised);
+  border-color: var(--docs-border);
+  box-shadow: var(--docs-shadow-sm);
+}
+.docs-search-trigger:hover {
+  background-color: var(--docs-bg-subtle);
+  border-color: var(--docs-border-strong);
+}
+
+/* Segmented Docs <-> API Reference switcher in the header. */
+.docs-switcher {
+  background-color: var(--docs-bg-inset);
+  border: 1px solid var(--docs-border);
+}
+.docs-switcher__item {
+  color: var(--docs-text-muted);
+}
+.docs-switcher__item:hover {
+  color: var(--docs-text);
+}
+.docs-switcher__item--active {
+  background-color: var(--docs-bg-raised);
+  color: var(--docs-accent-text);
+  box-shadow: var(--docs-shadow-sm);
+}
+
+/* Primary Sign in CTA in header and drawer (matches API Reference). */
+.docs-cta {
+  background-color: var(--docs-accent);
+  color: #ffffff;
+  box-shadow: var(--docs-shadow-sm);
+}
+.docs-cta:hover {
+  background-color: var(--docs-accent-hover);
+}
+html.dark .docs-cta {
+  color: #0b0f19;
+}
+
 /* A shortcut reads the same way round on every page: ⌘K, never K⌘. */
 .docs-kbd {
   border: 1px solid var(--docs-border-strong);
@@ -3842,15 +3882,21 @@ html.dark .docs-logo--light {
   background: var(--docs-bg-raised);
 }
 
-/* The theme toggle shows exactly one icon: whichever theme is not active. */
-.docs-theme-toggle .docs-icon-dark {
+/* 3-state theme toggle (Light / Dark / System) driven by data-theme-preference. */
+.docs-theme-icon-light,
+.docs-theme-icon-dark,
+.docs-theme-icon-system {
   display: none;
 }
-html.dark .docs-theme-toggle .docs-icon-dark {
+html[data-theme-preference="light"] .docs-theme-icon-light {
   display: block;
 }
-html.dark .docs-theme-toggle .docs-icon-light {
-  display: none;
+html[data-theme-preference="dark"] .docs-theme-icon-dark {
+  display: block;
+}
+html[data-theme-preference="system"] .docs-theme-icon-system,
+html:not([data-theme-preference]) .docs-theme-icon-system {
+  display: block;
 }
 
 /* --------------------------------------------------------------------------
@@ -4506,6 +4552,12 @@ html.dark .docs-theme-toggle .docs-icon-light {
   margin: 1rem 0 1.25rem;
   border-radius: 0.5rem;
   background: #ffffff;
+}
+html.dark .docs-screen {
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    var(--docs-shadow-md);
+  filter: brightness(0.94);
 }
 
 .docs-quote {
@@ -5425,6 +5477,33 @@ html.docs-js .docs-tabs__panel:not(.is-active) {
   color: var(--docs-text-muted);
 }
 
+/* Site-wide Docs footer landmark */
+.docs-footer {
+  border-top: 1px solid var(--docs-border);
+  background-color: var(--docs-bg-subtle);
+  color: var(--docs-text-muted);
+}
+.docs-footer__dot {
+  width: 3px;
+  height: 3px;
+  border-radius: 999px;
+  background-color: var(--docs-border-strong);
+}
+.docs-footer__tagline {
+  margin: 0;
+  font-size: 0.8125rem;
+  color: var(--docs-text-subtle);
+}
+.docs-footer__link {
+  color: var(--docs-text-muted);
+  font-weight: 500;
+  text-decoration: none;
+  transition: color 0.12s ease;
+}
+.docs-footer__link:hover {
+  color: var(--docs-accent-text);
+}
+
 /* --------------------------------------------------------------------------
    Empty / error states
    -------------------------------------------------------------------------- */
@@ -5589,6 +5668,7 @@ html.dark .docs-btn--primary {
   .docs-pager,
   .docs-feedback,
   .docs-editcard,
+  .docs-footer,
   .docs-nav,
   .docs-code__copy {
     display: none !important;

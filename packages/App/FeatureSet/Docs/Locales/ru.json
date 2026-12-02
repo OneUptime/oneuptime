@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Написать на GitHub",
     "breadcrumbAria": "Навигационная цепочка",
     "clearSearch": "Очистить поиск",
-    "closeSearch": "Закрыть поиск"
+    "closeSearch": "Закрыть поиск",
+    "signIn": "Войти",
+    "themeLight": "Светлая тема",
+    "themeDark": "Тёмная тема",
+    "themeSystem": "Системная тема",
+    "footerTagline": "Наблюдаемость, мониторинг и управление инцидентами с открытым исходным кодом.",
+    "support": "Поддержка",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Подвал сайта"
   },
   "navSections": {
     "Get Started": "Начало работы",

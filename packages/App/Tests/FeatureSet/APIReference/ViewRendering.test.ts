@@ -647,4 +647,13 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     expect(linked).toContain("text-accent");
     expect(linked).not.toContain("text-indigo-600");
   });
+
+  it("exposes top-bar site links from lg breakpoint and OS-aware shortcut badge (#11968)", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["introduction"]!);
+
+    expect(html).toContain(
+      '<nav class="max-lg:hidden lg:block" data-reference-site-links',
+    );
+    expect(html).toContain("data-shortcut-kbd");
+  });
 });

@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Dínoslo en GitHub",
     "breadcrumbAria": "Ruta de navegación",
     "clearSearch": "Borrar búsqueda",
-    "closeSearch": "Cerrar búsqueda"
+    "closeSearch": "Cerrar búsqueda",
+    "signIn": "Iniciar sesión",
+    "themeLight": "Tema claro",
+    "themeDark": "Tema oscuro",
+    "themeSystem": "Tema del sistema",
+    "footerTagline": "Observabilidad, monitoreo y gestión de incidentes de código abierto.",
+    "support": "Soporte",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Pie de página"
   },
   "navSections": {
     "Get Started": "Primeros pasos",

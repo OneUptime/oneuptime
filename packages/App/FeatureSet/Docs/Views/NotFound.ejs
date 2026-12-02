@@ -83,6 +83,8 @@
                 </div>
             </main>
         </div>
+
+        <%- include('./Partials/Footer.ejs', { t: t, lang: lang, helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null }) %>
     </div>
 
     <%- include('./Partials/SearchModal.ejs', { t: t, searchReport: typeof searchReport !== 'undefined' && searchReport }) %>

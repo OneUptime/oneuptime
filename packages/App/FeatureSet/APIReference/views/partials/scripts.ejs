@@ -917,8 +917,20 @@
       });
    }
 
+   function setUpShortcutBadges() {
+      var isApple = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+      if (isApple) {
+         return;
+      }
+      var badges = document.querySelectorAll('[data-shortcut-kbd]');
+      Array.prototype.forEach.call(badges, function (el) {
+         el.textContent = 'Ctrl K';
+      });
+   }
+
    onReady(function () {
       setUpTheme();
+      setUpShortcutBadges();
       setUpMobileMenu();
       setUpLanguageSwitchers();
       revealActiveSidebarLink();

@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Tell us on GitHub",
     "breadcrumbAria": "Breadcrumb",
     "clearSearch": "Clear search",
-    "closeSearch": "Close search"
+    "closeSearch": "Close search",
+    "signIn": "Sign in",
+    "themeLight": "Light theme",
+    "themeDark": "Dark theme",
+    "themeSystem": "System theme",
+    "footerTagline": "Open-source observability, monitoring, and incident management.",
+    "support": "Support",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Site footer"
   },
   "navSections": {
     "Get Started": "Get Started",

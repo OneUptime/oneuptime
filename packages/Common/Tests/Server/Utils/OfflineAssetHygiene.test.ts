@@ -447,7 +447,7 @@ describe("every /oneuptime-assets URL a view uses resolves to a real file", () =
         [
           "/oneuptime-assets/tailwind/tailwind-3.4.5.js",
           "/oneuptime-assets/highlight/highlight.min.js",
-          "/oneuptime-assets/highlight/styles/vs2015.min.css",
+          "/oneuptime-assets/highlight/styles/github-dark.min.css",
           MermaidEntryUrl,
         ],
       ],

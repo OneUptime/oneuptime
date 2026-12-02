@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Nous le dire sur GitHub",
     "breadcrumbAria": "Fil d'Ariane",
     "clearSearch": "Effacer la recherche",
-    "closeSearch": "Fermer la recherche"
+    "closeSearch": "Fermer la recherche",
+    "signIn": "Se connecter",
+    "themeLight": "Thème clair",
+    "themeDark": "Thème sombre",
+    "themeSystem": "Thème système",
+    "footerTagline": "Observabilité, surveillance et gestion d'incidents open source.",
+    "support": "Support",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Pied de page"
   },
   "navSections": {
     "Get Started": "Bien démarrer",

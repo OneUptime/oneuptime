@@ -156,4 +156,18 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
       '<span class="hljs-literal">true</span>',
     );
   });
+
+  it("renders unified github-dark code theme, segmented Docs/API switcher, 3-state theme toggle, Sign in CTA, and footer (#11968)", async () => {
+    const html: string = await renderDocsTemplate("Index.ejs", "en");
+
+    expect(html).toContain(
+      "/oneuptime-assets/highlight/styles/github-dark.min.css",
+    );
+    expect(html).toContain("docs-switcher");
+    expect(html).toContain("docs-theme-icon-system");
+    expect(html).toContain('href="/dashboard"');
+    expect(html).toContain("data-shortcut-kbd");
+    expect(html).toContain('<footer class="docs-footer"');
+    expect(html).toContain('href="/docs/llms.txt"');
+  });
 });

@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "Berätta på GitHub",
     "breadcrumbAria": "Länkstig",
     "clearSearch": "Rensa sökning",
-    "closeSearch": "Stäng sökning"
+    "closeSearch": "Stäng sökning",
+    "signIn": "Logga in",
+    "themeLight": "Ljust tema",
+    "themeDark": "Mörkt tema",
+    "themeSystem": "Systemtema",
+    "footerTagline": "Öppen källkod för observerbarhet, övervakning och incidenthantering.",
+    "support": "Support",
+    "llmsTxt": "llms.txt",
+    "footerAria": "Sidfot"
   },
   "navSections": {
     "Get Started": "Kom igång",

@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "در GitHub به ما بگویید",
     "breadcrumbAria": "مسیر صفحه",
     "clearSearch": "پاک کردن جستجو",
-    "closeSearch": "بستن جستجو"
+    "closeSearch": "بستن جستجو",
+    "signIn": "ورود",
+    "themeLight": "پوسته روشن",
+    "themeDark": "پوسته تیره",
+    "themeSystem": "پوسته سیستم",
+    "footerTagline": "مشاهده‌پذیری، پایش و مدیریت حوادث متن‌باز.",
+    "support": "پشتیبانی",
+    "llmsTxt": "llms.txt",
+    "footerAria": "پاورقی سایت"
   },
   "navSections": {
     "Get Started": "شروع کار",

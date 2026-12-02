@@ -79,7 +79,15 @@
     "feedbackTellUsOnGithub": "GitHub पर बताएँ",
     "breadcrumbAria": "ब्रेडक्रंब",
     "clearSearch": "खोज साफ़ करें",
-    "closeSearch": "खोज बंद करें"
+    "closeSearch": "खोज बंद करें",
+    "signIn": "साइन इन करें",
+    "themeLight": "लाइट थीम",
+    "themeDark": "डार्क थीम",
+    "themeSystem": "सिस्टम थीम",
+    "footerTagline": "ओपन-सोर्स ऑब्ज़र्वेबिलिटी, मॉनिटरिंग और इंसिडेंट प्रबंधन।",
+    "support": "सहायता",
+    "llmsTxt": "llms.txt",
+    "footerAria": "साइट फ़ुटर"
   },
   "navSections": {
     "Get Started": "शुरुआत करें",

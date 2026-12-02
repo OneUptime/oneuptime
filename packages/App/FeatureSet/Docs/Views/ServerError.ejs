@@ -88,6 +88,8 @@
                 </div>
             </main>
         </div>
+
+        <%- include('./Partials/Footer.ejs', { t: t, lang: lang, helpLinks: typeof helpLinks !== 'undefined' ? helpLinks : null }) %>
     </div>
 
     <% if (hasNav) { %>
