@@ -70912,5 +70912,17 @@
   "Severity updated": "Gravité mise à jour",
   "Episode acknowledged": "Épisode acquitté",
   "Could not acknowledge episode": "Impossible d'acquitter l'épisode",
-  "Automatically refreshes while this tab is active.": "S'actualise automatiquement tant que cet onglet est actif."
+  "Automatically refreshes while this tab is active.": "S'actualise automatiquement tant que cet onglet est actif.",
+  "Clear row focus": "Effacer le focus de ligne",
+  "Exclude {{key}}: {{value}}": "Exclure {{key}} : {{value}}",
+  "Focus next row": "Activer la ligne suivante",
+  "Focus previous row": "Activer la ligne précédente",
+  "Live · {{interval}}": "En direct · {{interval}}",
+  "Live paused while inspecting": "Direct en pause pendant l’inspection",
+  "Live paused while inspecting · Last updated: {{time}}": "Direct en pause pendant l’inspection · Dernière mise à jour : {{time}}",
+  "Log body format": "Format du corps du journal",
+  "Pause live updates · Last updated: {{time}}": "Suspendre les mises à jour en direct · Dernière mise à jour : {{time}}",
+  "Pretty": "Formaté",
+  "Resume": "Reprendre",
+  "Selected span": "Span sélectionné"
 }

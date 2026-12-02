@@ -70912,5 +70912,17 @@
   "Severity updated": "重大度を更新しました",
   "Episode acknowledged": "エピソードを確認済みにしました",
   "Could not acknowledge episode": "エピソードを確認済みにできませんでした",
-  "Automatically refreshes while this tab is active.": "このタブがアクティブな間、自動的に更新されます。"
+  "Automatically refreshes while this tab is active.": "このタブがアクティブな間、自動的に更新されます。",
+  "Clear row focus": "行のフォーカスを解除",
+  "Exclude {{key}}: {{value}}": "{{key}} を除外: {{value}}",
+  "Focus next row": "次の行にフォーカス",
+  "Focus previous row": "前の行にフォーカス",
+  "Live · {{interval}}": "ライブ · {{interval}}",
+  "Live paused while inspecting": "確認中のためライブ更新を一時停止しています",
+  "Live paused while inspecting · Last updated: {{time}}": "確認中のためライブ更新を一時停止しています · 最終更新: {{time}}",
+  "Log body format": "ログ本文の形式",
+  "Pause live updates · Last updated: {{time}}": "ライブ更新を一時停止 · 最終更新: {{time}}",
+  "Pretty": "整形表示",
+  "Resume": "再開",
+  "Selected span": "選択されたスパン"
 }

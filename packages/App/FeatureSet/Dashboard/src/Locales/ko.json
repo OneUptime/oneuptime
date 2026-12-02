@@ -70912,5 +70912,17 @@
   "Severity updated": "심각도가 업데이트됨",
   "Episode acknowledged": "에피소드가 확인됨",
   "Could not acknowledge episode": "에피소드를 확인할 수 없습니다",
-  "Automatically refreshes while this tab is active.": "이 탭이 활성 상태인 동안 자동으로 새로 고쳐집니다."
+  "Automatically refreshes while this tab is active.": "이 탭이 활성 상태인 동안 자동으로 새로 고쳐집니다.",
+  "Clear row focus": "행 포커스 해제",
+  "Exclude {{key}}: {{value}}": "{{key}} 제외: {{value}}",
+  "Focus next row": "다음 행으로 이동",
+  "Focus previous row": "이전 행으로 이동",
+  "Live · {{interval}}": "실시간 · {{interval}}",
+  "Live paused while inspecting": "확인하는 동안 실시간 업데이트 일시 중지됨",
+  "Live paused while inspecting · Last updated: {{time}}": "확인하는 동안 실시간 업데이트 일시 중지됨 · 마지막 업데이트: {{time}}",
+  "Log body format": "로그 본문 형식",
+  "Pause live updates · Last updated: {{time}}": "실시간 업데이트 일시 중지 · 마지막 업데이트: {{time}}",
+  "Pretty": "서식 적용",
+  "Resume": "재개",
+  "Selected span": "선택한 스팬"
 }

@@ -70912,5 +70912,17 @@
   "Severity updated": "गंभीरता अपडेट की गई",
   "Episode acknowledged": "एपिसोड स्वीकार किया गया",
   "Could not acknowledge episode": "एपिसोड स्वीकार नहीं किया जा सका",
-  "Automatically refreshes while this tab is active.": "यह टैब सक्रिय रहने पर अपने-आप रीफ़्रेश होता है।"
+  "Automatically refreshes while this tab is active.": "यह टैब सक्रिय रहने पर अपने-आप रीफ़्रेश होता है।",
+  "Clear row focus": "पंक्ति फ़ोकस साफ़ करें",
+  "Exclude {{key}}: {{value}}": "{{key}} को बाहर रखें: {{value}}",
+  "Focus next row": "अगली पंक्ति पर फ़ोकस करें",
+  "Focus previous row": "पिछली पंक्ति पर फ़ोकस करें",
+  "Live · {{interval}}": "लाइव · {{interval}}",
+  "Live paused while inspecting": "जाँच करते समय लाइव अपडेट रोका गया",
+  "Live paused while inspecting · Last updated: {{time}}": "जाँच करते समय लाइव अपडेट रोका गया · अंतिम अपडेट: {{time}}",
+  "Log body format": "लॉग मुख्य भाग प्रारूप",
+  "Pause live updates · Last updated: {{time}}": "लाइव अपडेट रोकें · अंतिम अपडेट: {{time}}",
+  "Pretty": "फ़ॉर्मैट किया गया",
+  "Resume": "फिर से शुरू करें",
+  "Selected span": "चयनित स्पैन"
 }

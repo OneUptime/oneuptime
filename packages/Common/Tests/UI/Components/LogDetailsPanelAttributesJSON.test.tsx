@@ -335,3 +335,93 @@ describe("a log's body reads the way it is written", () => {
     expect(isolate("403")).not.toHaveAttribute("dir");
   });
 });
+
+describe("LogDetailsPanel craft: exclude action, attribute filter, and JSON body highlighting", () => {
+  test("renders side-by-side Include and Exclude attribute buttons wired to callbacks", () => {
+    const onFilterByAttribute: ReturnType<typeof jest.fn> = jest.fn();
+    const onExcludeByAttribute: ReturnType<typeof jest.fn> = jest.fn();
+
+    render(
+      <LogDetailsPanel
+        log={makeLog(LOG_ATTRIBUTES)}
+        serviceMap={{}}
+        onFilterByAttribute={onFilterByAttribute}
+        onExcludeByAttribute={onExcludeByAttribute}
+      />,
+    );
+
+    fireEvent.click(screen.getByTitle("Filter by retry.attempt: 3"));
+    expect(onFilterByAttribute).toHaveBeenCalledWith("retry.attempt", "3");
+
+    fireEvent.click(screen.getByTitle("Exclude retry.attempt: 3"));
+    expect(onExcludeByAttribute).toHaveBeenCalledWith("retry.attempt", "3");
+  });
+
+  test("shows inline attribute filter only when > 8 attributes and filters by key and value", () => {
+    const eightAttrs: JSONObject = {};
+    for (let i: number = 1; i <= 8; i++) {
+      eightAttrs[`attr.key_${i}`] = `value_${i}`;
+    }
+
+    const { rerender } = render(
+      <LogDetailsPanel log={makeLog(eightAttrs)} serviceMap={{}} />,
+    );
+    expect(screen.queryByTestId("log-attributes-filter-input")).toBeNull();
+
+    const nineAttrs: JSONObject = {
+      ...eightAttrs,
+      "k8s.pod.name": "payments-api-7f9c",
+    };
+    rerender(<LogDetailsPanel log={makeLog(nineAttrs)} serviceMap={{}} />);
+
+    const filterInput: HTMLElement = screen.getByTestId(
+      "log-attributes-filter-input",
+    );
+    expect(filterInput).toHaveAttribute("placeholder", "Filter 9 attributes");
+
+    fireEvent.change(filterInput, { target: { value: "payments" } });
+    expect(screen.getByText("k8s.pod.name")).toBeInTheDocument();
+    expect(screen.queryByText("attr.key_1")).toBeNull();
+
+    fireEvent.change(filterInput, { target: { value: "does-not-exist" } });
+    expect(
+      screen.getByText("No attributes match this filter."),
+    ).toBeInTheDocument();
+  });
+
+  test("syntax-highlights JSON log body, toggles Pretty | Raw, and copies the active format", async () => {
+    const rawJsonBody: string =
+      '{"status":502,"ok":false,"service":"payments-api"}';
+    const jsonLog: Log = makeLog(undefined);
+    jsonLog.body = rawJsonBody;
+
+    render(<LogDetailsPanel log={jsonLog} serviceMap={{}} />);
+
+    const toggle: HTMLElement = screen.getByTestId("log-body-format-toggle");
+    const prettyBody: HTMLElement = screen.getByTestId("log-body-json");
+
+    // Syntax-highlighted spans from tokenizeJSONLine + JSON_TOKEN_CLASS_NAMES
+    expect(prettyBody.querySelectorAll("span").length).toBeGreaterThan(4);
+    expect(prettyBody).toHaveTextContent('"status"');
+    expect(prettyBody).toHaveTextContent("502");
+
+    // Copy in Pretty mode copies pretty-printed JSON
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Copy log body"));
+    });
+    expect(copyMock).toHaveBeenLastCalledWith(
+      JSON.stringify(JSON.parse(rawJsonBody), null, 2),
+    );
+
+    // Switch to Raw mode and verify display + Copy format
+    fireEvent.click(within(toggle).getByRole("button", { name: "Raw" }));
+    const rawBody: HTMLElement = screen.getByTestId("log-body-json");
+    expect(rawBody.querySelectorAll("span").length).toBe(0);
+    expect(rawBody).toHaveTextContent(rawJsonBody);
+
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("Copy log body"));
+    });
+    expect(copyMock).toHaveBeenLastCalledWith(rawJsonBody);
+  });
+});

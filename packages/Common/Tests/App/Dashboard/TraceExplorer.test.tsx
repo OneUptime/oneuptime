@@ -455,6 +455,7 @@ function postsTo(path: string): Array<PostArgs> {
 }
 
 beforeEach(() => {
+  window.history.replaceState({}, "", "/");
   getListMock.mockReset();
   countMock.mockReset();
   serviceListMock.mockReset();
@@ -625,6 +626,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, "", "/");
 });
 
 async function renderTrace(highlightSpanIds?: Array<string>): Promise<void> {
@@ -4356,5 +4358,55 @@ describe("logs from the pods a trace ran in", () => {
         new Date(Math.ceil((EPOCH_MS + 451) / 1000) * 1000),
       ),
     );
+  });
+});
+
+describe("shareable URL state in TraceExplorer", () => {
+  test("hydrates spanId, view, errors, and criticalPath from the URL and reflects changes back", async () => {
+    window.history.replaceState(
+      {},
+      "",
+      `/dashboard/project/telemetry/traces/view/${TRACE_ID}?spanId=auth&view=flamegraph&errors=true&criticalPath=true`,
+    );
+
+    const copySpy: SpyInstance = jest
+      .spyOn(Clipboard, "copyToClipboard")
+      .mockResolvedValue(true);
+
+    await renderTrace();
+
+    // Hydrated flamegraph view and selected span from URL
+    expect(await screen.findByTestId("flame-graph")).toBeInTheDocument();
+    expect(
+      await screen.findByTestId("span-panel-tab-logs"),
+    ).toBeInTheDocument();
+
+    // Copy link includes active spanId, view, errors, and criticalPath
+    fireEvent.click(screen.getByTitle("Copy a link to this trace"));
+    await waitFor(() => {
+      expect(copySpy).toHaveBeenCalledTimes(1);
+    });
+    const sharedUrl: string = String(copySpy.mock.calls[0]![0]);
+    const sharedParams: URLSearchParams = new URLSearchParams(
+      sharedUrl.split("?")[1] || "",
+    );
+    expect(sharedParams.get("spanId")).toBe("auth");
+    expect(sharedParams.get("view")).toBe("flamegraph");
+    expect(sharedParams.get("errors")).toBe("true");
+    expect(sharedParams.get("criticalPath")).toBe("true");
+
+    // Switching back to Waterfall updates URL cleanly (removes default view)
+    fireEvent.click(screen.getByTestId("trace-view-waterfall"));
+    await waitFor(() => {
+      const params: URLSearchParams = new URLSearchParams(
+        window.location.search,
+      );
+      expect(params.get("view")).toBeNull();
+      expect(params.get("spanId")).toBe("auth");
+      expect(params.get("errors")).toBe("true");
+      expect(params.get("criticalPath")).toBe("true");
+    });
+
+    copySpy.mockRestore();
   });
 });

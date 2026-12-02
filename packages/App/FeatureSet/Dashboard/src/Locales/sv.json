@@ -70912,5 +70912,17 @@
   "Severity updated": "Allvarlighetsgrad uppdaterad",
   "Episode acknowledged": "Episod bekräftad",
   "Could not acknowledge episode": "Kunde inte bekräfta episoden",
-  "Automatically refreshes while this tab is active.": "Uppdateras automatiskt medan den här fliken är aktiv."
+  "Automatically refreshes while this tab is active.": "Uppdateras automatiskt medan den här fliken är aktiv.",
+  "Clear row focus": "Rensa radfokus",
+  "Exclude {{key}}: {{value}}": "Exkludera {{key}}: {{value}}",
+  "Focus next row": "Fokusera nästa rad",
+  "Focus previous row": "Fokusera föregående rad",
+  "Live · {{interval}}": "Live · {{interval}}",
+  "Live paused while inspecting": "Live pausad vid granskning",
+  "Live paused while inspecting · Last updated: {{time}}": "Live pausad vid granskning · Senast uppdaterad: {{time}}",
+  "Log body format": "Format för logginnehåll",
+  "Pause live updates · Last updated: {{time}}": "Pausa liveuppdateringar · Senast uppdaterad: {{time}}",
+  "Pretty": "Formaterad",
+  "Resume": "Återuppta",
+  "Selected span": "Vald span"
 }

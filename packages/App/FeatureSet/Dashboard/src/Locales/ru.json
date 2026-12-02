@@ -70912,5 +70912,17 @@
   "Severity updated": "Серьезность обновлена",
   "Episode acknowledged": "Эпизод подтвержден",
   "Could not acknowledge episode": "Не удалось подтвердить эпизод",
-  "Automatically refreshes while this tab is active.": "Автоматически обновляется, пока эта вкладка активна."
+  "Automatically refreshes while this tab is active.": "Автоматически обновляется, пока эта вкладка активна.",
+  "Clear row focus": "Снять фокус со строки",
+  "Exclude {{key}}: {{value}}": "Исключить {{key}}: {{value}}",
+  "Focus next row": "Перейти к следующей строке",
+  "Focus previous row": "Перейти к предыдущей строке",
+  "Live · {{interval}}": "В реальном времени · {{interval}}",
+  "Live paused while inspecting": "Поток приостановлен во время просмотра",
+  "Live paused while inspecting · Last updated: {{time}}": "Поток приостановлен во время просмотра · Обновлено: {{time}}",
+  "Log body format": "Формат тела журнала",
+  "Pause live updates · Last updated: {{time}}": "Приостановить обновления в реальном времени · Обновлено: {{time}}",
+  "Pretty": "Форматированный",
+  "Resume": "Возобновить",
+  "Selected span": "Выбранный спан"
 }
