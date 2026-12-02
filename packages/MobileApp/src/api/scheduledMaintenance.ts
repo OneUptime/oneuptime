@@ -7,6 +7,15 @@ import {
   formatShiftWindow,
   toTimestamp,
 } from "../utils/duration";
+import { findState } from "../utils/resolvedState";
+import {
+  getCompletedState,
+  getEndedState,
+  getOngoingState,
+  getScheduledMaintenanceStatePhase,
+  hasScheduledMaintenanceEnded,
+  type ScheduledMaintenanceStatePhase,
+} from "../utils/scheduledMaintenancePhase";
 
 export interface ScheduledMaintenanceStateItem {
   _id: string;
@@ -122,15 +131,17 @@ export function isMaintenanceUnavailableError(error: unknown): boolean {
 
 export function isScheduledMaintenanceCompletedState(
   state: ScheduledMaintenanceStateItem | undefined,
+  states: ReadonlyArray<ScheduledMaintenanceStateItem> = [],
 ): boolean {
-  return Boolean(state?.isEndedState || state?.isResolvedState);
+  return hasScheduledMaintenanceEnded(states, state);
 }
 
 /**
  * Resolves the lifecycle phase of a maintenance event: "ongoing", "scheduled",
- * or "ended". Semantic flags on the state take precedence over wall-clock
- * timestamps so manual transitions ("Mark Ongoing", "Mark Completed") take
- * effect immediately regardless of the scheduled window.
+ * or "ended". The project's state rule (utils/scheduledMaintenancePhase,
+ * matching Common/Utils/ScheduledMaintenanceStart) takes precedence over
+ * wall-clock timestamps so manual transitions and custom states between
+ * milestones take effect immediately regardless of the scheduled window.
  */
 export function getScheduledMaintenancePhase(
   event: Pick<
@@ -147,49 +158,19 @@ export function getScheduledMaintenancePhase(
     event.currentScheduledMaintenanceState?._id ??
     event.currentScheduledMaintenanceStateId;
   const resolvedState: ScheduledMaintenanceStateItem | undefined =
-    (stateId
-      ? states.find((s: ScheduledMaintenanceStateItem): boolean => {
-          return s._id === stateId;
-        })
-      : undefined) ?? event.currentScheduledMaintenanceState;
+    findState(states, stateId) ?? event.currentScheduledMaintenanceState;
 
-  if (resolvedState) {
-    if (isScheduledMaintenanceCompletedState(resolvedState)) {
-      return "ended";
-    }
-    if (resolvedState.isOngoingState) {
-      return "ongoing";
-    }
-    if (resolvedState.isScheduledState) {
-      return "scheduled";
-    }
+  const statePhase: ScheduledMaintenanceStatePhase | null =
+    getScheduledMaintenanceStatePhase(states, resolvedState);
 
-    // Custom intermediate state: infer phase from state order relative to semantic milestones.
-    if (typeof resolvedState.order === "number" && states.length > 0) {
-      const endedState: ScheduledMaintenanceStateItem | undefined = states.find(
-        (s: ScheduledMaintenanceStateItem): boolean => {
-          return isScheduledMaintenanceCompletedState(s);
-        },
-      );
-      if (
-        endedState &&
-        typeof endedState.order === "number" &&
-        resolvedState.order >= endedState.order
-      ) {
-        return "ended";
-      }
-      const ongoingState: ScheduledMaintenanceStateItem | undefined =
-        states.find((s: ScheduledMaintenanceStateItem): boolean => {
-          return Boolean(s.isOngoingState);
-        });
-      if (
-        ongoingState &&
-        typeof ongoingState.order === "number" &&
-        resolvedState.order >= ongoingState.order
-      ) {
-        return "ongoing";
-      }
-    }
+  if (statePhase === "over") {
+    return "ended";
+  }
+  if (statePhase === "in-progress") {
+    return "ongoing";
+  }
+  if (statePhase === "not-started") {
+    return "scheduled";
   }
 
   const startMs: number | null = toTimestamp(event.startsAt);
@@ -207,14 +188,12 @@ export function getScheduledMaintenancePhase(
 export function getOngoingMaintenanceState(
   states: ReadonlyArray<ScheduledMaintenanceStateItem>,
 ): ScheduledMaintenanceStateItem | undefined {
-  return (
-    states.find((s: ScheduledMaintenanceStateItem): boolean => {
-      return Boolean(s.isOngoingState) && !s.isArchived;
-    }) ??
-    states.find((s: ScheduledMaintenanceStateItem): boolean => {
-      return Boolean(s.isOngoingState);
-    })
+  const activeStates: ScheduledMaintenanceStateItem[] = states.filter(
+    (s: ScheduledMaintenanceStateItem): boolean => {
+      return !s.isArchived;
+    },
   );
+  return getOngoingState(activeStates) ?? getOngoingState(states);
 }
 
 /**
@@ -224,19 +203,16 @@ export function getOngoingMaintenanceState(
 export function getCompletedMaintenanceState(
   states: ReadonlyArray<ScheduledMaintenanceStateItem>,
 ): ScheduledMaintenanceStateItem | undefined {
+  const activeStates: ScheduledMaintenanceStateItem[] = states.filter(
+    (s: ScheduledMaintenanceStateItem): boolean => {
+      return !s.isArchived;
+    },
+  );
   return (
-    states.find((s: ScheduledMaintenanceStateItem): boolean => {
-      return Boolean(s.isResolvedState) && !s.isArchived;
-    }) ??
-    states.find((s: ScheduledMaintenanceStateItem): boolean => {
-      return Boolean(s.isEndedState) && !s.isArchived;
-    }) ??
-    states.find((s: ScheduledMaintenanceStateItem): boolean => {
-      return Boolean(s.isResolvedState);
-    }) ??
-    states.find((s: ScheduledMaintenanceStateItem): boolean => {
-      return Boolean(s.isEndedState);
-    })
+    getCompletedState(activeStates) ??
+    getEndedState(activeStates) ??
+    getCompletedState(states) ??
+    getEndedState(states)
   );
 }
 

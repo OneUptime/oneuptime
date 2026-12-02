@@ -45,6 +45,10 @@ const ALLOWED: Record<string, string> = {
    */
   "packages/Common/Server/Services/ScheduledMaintenanceStateService.ts":
     "the in-progress queries of every project, built from the rule",
+
+  // The app's own copy of the rule: it is built without Common's runtime code.
+  "packages/MobileApp/src/utils/scheduledMaintenancePhase.ts":
+    "the mobile app's copy of Common/Utils/ScheduledMaintenanceStart",
 };
 
 describe("one rule decides whether a scheduled maintenance event is in progress", () => {
@@ -88,15 +92,13 @@ describe("one rule decides whether a scheduled maintenance event is in progress"
     expect(stale).toEqual([]);
   });
 
-  test("the helper itself is where the rule is read", () => {
-    expect(
-      fs.existsSync(
-        path.join(
-          REPOSITORY_ROOT,
-          "packages/Common/Utils/ScheduledMaintenanceStart.ts",
-        ),
-      ),
-    ).toBe(true);
+  test("the helpers themselves are where the rule is read", () => {
+    for (const file of [
+      "packages/Common/Utils/ScheduledMaintenanceStart.ts",
+      "packages/MobileApp/src/utils/scheduledMaintenancePhase.ts",
+    ]) {
+      expect(fs.existsSync(path.join(REPOSITORY_ROOT, file))).toBe(true);
+    }
   });
 });
 
