@@ -28,6 +28,8 @@ const fixture = buildFixture({
   wideGrid: params.get("grid") === "wide",
   // Resources nothing checks, drawn as Not monitored (#6989).
   notMonitored: params.get("notMonitored") === "1",
+  // Every resource operational, and nothing under way.
+  allOperational: params.get("allOperational") === "1",
 });
 
 const record = {
