@@ -827,17 +827,25 @@ test.describe("Logs → AI → Insights", () => {
         ).toBeVisible();
 
         // Three kinds: each row says its own, and the type filter offers them.
-        const kinds: Array<{ title: string; kind: string }> = [
-          { title: ERROR_TITLE, kind: "Error Log" },
-          { title: SILENT_TITLE, kind: "Missing Logging" },
-          { title: NOISY_TITLE, kind: "Noisy Log" },
-          { title: UNTRACED_TITLE, kind: "Missing Logging" },
+        const kinds: Array<{ id: string; title: string; kind: string }> = [
+          { id: ERROR_INSIGHT, title: ERROR_TITLE, kind: "Error Log" },
+          { id: SILENT_INSIGHT, title: SILENT_TITLE, kind: "Missing Logging" },
+          { id: NOISY_INSIGHT, title: NOISY_TITLE, kind: "Noisy Log" },
+          {
+            id: UNTRACED_INSIGHT,
+            title: UNTRACED_TITLE,
+            kind: "Missing Logging",
+          },
         ];
 
         for (const row of kinds) {
+          const item: Locator = page
+            .getByTestId("ai-insight-row")
+            .filter({ hasText: row.title });
+          await expect(item).toContainText(row.kind);
           await expect(
-            page.getByRole("link").filter({ hasText: row.title }),
-          ).toContainText(row.kind);
+            item.getByRole("link", { name: row.title }),
+          ).toHaveAttribute("href", new RegExp(`/logs/ai/insights/${row.id}$`));
         }
 
         // "All types" is the picker's placeholder; the kinds are its choices.
