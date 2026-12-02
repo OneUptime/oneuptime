@@ -46,6 +46,7 @@ import { Tab } from "Common/UI/Components/Tabs/Tab";
 import Tabs from "Common/UI/Components/Tabs/Tabs";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
+import Clipboard from "Common/UI/Utils/Clipboard";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
@@ -370,13 +371,9 @@ const McpServerCard: FunctionComponent<ComponentProps> = (
     if (!createdKeySecret) {
       return;
     }
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(createdKeySecret);
-        setCopiedSecret(true);
-      }
-    } catch {
-      // Clipboard unavailable in restricted context
+    const copied: boolean = await Clipboard.copyToClipboard(createdKeySecret);
+    if (copied) {
+      setCopiedSecret(true);
     }
   };
 
