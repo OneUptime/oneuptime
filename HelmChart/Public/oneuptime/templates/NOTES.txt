@@ -230,6 +230,29 @@ cluster gives pods default requests itself, such as a LimitRange or GKE
 Autopilot, autoscaling already works and you can ignore this.
 {{- end }}
 {{- /*
+  Utilization is measured against a pod's CPU request, and a Node.js process
+  uses at most one CPU, so a pod that requests 2 CPUs shows at most 50%: a
+  target above 100 / requests.cpu is never reached, the service never scales,
+  and its pods saturate until the liveness probe restarts them. Only a
+  warning, so installs with such a target keep upgrading
+  (oneuptime.singleProcessCpuWarnings,
+  tests/single-process-cpu-target-warning_test.yaml).
+*/}}
+{{- $unreachableCpuTargets := include "oneuptime.singleProcessCpuWarnings" . }}
+{{- if $unreachableCpuTargets }}
+
+WARNING: some services autoscale on a CPU target their pods cannot reach:
+{{ $unreachableCpuTargets }}
+
+Each pod of these services runs one Node.js process, which uses at most one
+CPU however many the pod requests. CPU utilization is measured against the
+request, so a pod saturates at 100 / requests.cpu (in cores) percent and never
+reaches a higher target. The autoscaler then does not scale the service while
+its pods are saturated, and the liveness probe restarts them. Lower the target
+to the value shown, or request less CPU per pod and run more pods, then run
+helm upgrade.
+{{- end }}
+{{- /*
   The gateway's Service is one visitors reach from outside the cluster, and
   nothing says whether kube-proxy hands them to the gateway from their own
   address (externalTrafficPolicy Local) or from a node's (Cluster, Kubernetes'
