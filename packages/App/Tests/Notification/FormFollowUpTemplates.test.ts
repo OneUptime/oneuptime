@@ -17,6 +17,9 @@ import EmailTemplateType from "Common/Types/Email/EmailTemplateType";
  *   FormFollowUpPersonAdded  to somebody added: who added them, their link
  *   FormFollowUpMessage      to everybody following but the author: a new
  *                            message, and the reader's own link
+ *   FormFollowUpStateChanged to everybody following: the record the request
+ *                            created moved into another state - its new
+ *                            status, and the reader's own link
  *
  * Every name and title in them was written by a person - the form's team,
  * the submitter, whoever added someone - so each is printed escaped; the
@@ -112,6 +115,7 @@ describe.each([
   [EmailTemplateType.FormFollowUpStarted],
   [EmailTemplateType.FormFollowUpPersonAdded],
   [EmailTemplateType.FormFollowUpMessage],
+  [EmailTemplateType.FormFollowUpStateChanged],
 ])("%s", (template: EmailTemplateType) => {
   test("is the template its type names", () => {
     expect(fs.existsSync(Path.join(TEMPLATES_DIR, template))).toBe(true);
@@ -134,12 +138,14 @@ describe.each([
       requestTitle: "<script>alert(1)</script>",
       addedBy: "<b>Mallory</b>",
       authorName: "<i>Mallory</i>",
+      currentState: "<u>Mallory</u>",
     });
 
     expect(html).not.toContain('<img src="https://tracker.example/x.png">');
     expect(html).not.toContain("<script>alert(1)</script>");
     expect(html).not.toContain("<b>Mallory</b>");
     expect(html).not.toContain("<i>Mallory</i>");
+    expect(html).not.toContain("<u>Mallory</u>");
   });
 
   test("tells somebody of a form that asks its visitors to sign in to sign in with this address", () => {
@@ -158,6 +164,10 @@ describe.each([
         authorName: "Jane",
         message: "<p>Hi</p>",
         fileNames: "a.txt",
+        currentState: "Resolved",
+        currentStateColor: "#16a34a",
+        currentStateTextColor: "#15803d",
+        isClosed: "true",
       }),
     ).not.toContain("{{");
   });
@@ -243,6 +253,54 @@ describe("FormFollowUpStarted.hbs", () => {
   test("tells somebody who never sent it that they can ignore it", () => {
     expect(htmlAsText(render(EmailTemplateType.FormFollowUpStarted))).toContain(
       "You can safely ignore this email.",
+    );
+  });
+});
+
+describe("FormFollowUpStateChanged.hbs", () => {
+  const stateChanged: (vars?: Record<string, unknown>) => string = (
+    vars?: Record<string, unknown>,
+  ): string => {
+    return render(EmailTemplateType.FormFollowUpStateChanged, {
+      currentState: "Resolved",
+      isClosed: "",
+      ...(vars || {}),
+    });
+  };
+
+  test("says the request has a new status, and which", () => {
+    const text: string = htmlAsText(stateChanged());
+
+    expect(text).toContain("Your request has a new status");
+    expect(text).toContain(
+      "The team moved a request you follow, sent through Support, to Resolved.",
+    );
+    expect(text).toContain("Status");
+  });
+
+  test("paints the status in its colour, as the email's colour pair - and none without one", () => {
+    const coloured: string = stateChanged({
+      currentStateColor: "#16a34a",
+      currentStateTextColor: "#15803d",
+    });
+
+    expect(coloured).toContain("st-ColorDot");
+    expect(coloured).toContain("#16a34a");
+    expect(coloured).toContain("#15803d");
+    expect(stateChanged()).not.toContain("st-ColorDot");
+  });
+
+  test("once the request is closed, says they can still write to the team - and only then", () => {
+    const hint: string =
+      "If something is still not right, open the request and write to the team.";
+
+    expect(htmlAsText(stateChanged({ isClosed: "true" }))).toContain(hint);
+    expect(htmlAsText(stateChanged({ isClosed: "" }))).not.toContain(hint);
+  });
+
+  test("says why it was sent, and how to stop", () => {
+    expect(htmlAsText(stateChanged())).toContain(
+      "You get this email because you follow this request. To stop, open it and choose Stop following.",
     );
   });
 });
