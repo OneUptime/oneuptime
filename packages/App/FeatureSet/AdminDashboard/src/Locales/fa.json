@@ -4970,5 +4970,7 @@
   "Drop video to upload": "برای بارگذاری، ویدیو را رها کنید",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "نکته: برای بارگذاری رسانه در متن، آن را بچسبانید، بکشید و رها کنید، یا از دکمه‌های تصویر و ویدیو استفاده کنید.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "نکته: برای بارگذاری ویدیو در متن، آن را بچسبانید، بکشید و رها کنید، یا روی دکمهٔ ویدیو کلیک کنید.",
-  "Click any image or video in the visual editor to resize it.": "برای تغییر اندازهٔ هر تصویر یا ویدیو، در ویرایشگر دیداری روی آن کلیک کنید."
+  "Click any image or video in the visual editor to resize it.": "برای تغییر اندازهٔ هر تصویر یا ویدیو، در ویرایشگر دیداری روی آن کلیک کنید.",
+  "Blocked": "مسدودشده",
+  "2FA": "۲مرحله‌ای"
 }

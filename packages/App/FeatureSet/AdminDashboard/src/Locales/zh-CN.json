@@ -4970,5 +4970,7 @@
   "Drop video to upload": "松开即可上传视频",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "提示：粘贴、拖放或使用图片和视频按钮，即可在正文中上传媒体文件。",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "提示：粘贴、拖放或点击视频按钮，即可在正文中上传视频。",
-  "Click any image or video in the visual editor to resize it.": "在可视化编辑器中点击任意图片或视频以调整其大小。"
+  "Click any image or video in the visual editor to resize it.": "在可视化编辑器中点击任意图片或视频以调整其大小。",
+  "Blocked": "已封禁",
+  "2FA": "2FA"
 }

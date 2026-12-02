@@ -4970,5 +4970,7 @@
   "Drop video to upload": "放開即可上傳影片",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "提示：貼上、拖放或使用圖片與影片按鈕，即可在內文中上傳媒體檔案。",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "提示：貼上、拖放或點選影片按鈕，即可在內文中上傳影片。",
-  "Click any image or video in the visual editor to resize it.": "在視覺化編輯器中點擊任意圖片或影片以調整其大小。"
+  "Click any image or video in the visual editor to resize it.": "在視覺化編輯器中點擊任意圖片或影片以調整其大小。",
+  "Blocked": "已封鎖",
+  "2FA": "2FA"
 }

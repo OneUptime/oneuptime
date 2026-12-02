@@ -4970,5 +4970,7 @@
   "Drop video to upload": "अपलोड करने के लिए वीडियो छोड़ें",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "सुझाव: मीडिया को टेक्स्ट में अपलोड करने के लिए पेस्ट करें, खींचकर छोड़ें, या छवि और वीडियो बटन का उपयोग करें।",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "सुझाव: वीडियो को टेक्स्ट में अपलोड करने के लिए पेस्ट करें, खींचकर छोड़ें, या वीडियो बटन पर क्लिक करें।",
-  "Click any image or video in the visual editor to resize it.": "विजुअल एडिटर में किसी भी छवि या वीडियो का आकार बदलने के लिए उस पर क्लिक करें।"
+  "Click any image or video in the visual editor to resize it.": "विजुअल एडिटर में किसी भी छवि या वीडियो का आकार बदलने के लिए उस पर क्लिक करें।",
+  "Blocked": "अवरुद्ध",
+  "2FA": "2FA"
 }

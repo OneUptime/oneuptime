@@ -4970,5 +4970,7 @@
   "Drop video to upload": "Drop video to upload",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tip: paste, drag & drop, or click the video button to upload videos inline.",
-  "Click any image or video in the visual editor to resize it.": "Click any image or video in the visual editor to resize it."
+  "Click any image or video in the visual editor to resize it.": "Click any image or video in the visual editor to resize it.",
+  "Blocked": "Blocked",
+  "2FA": "2FA"
 }

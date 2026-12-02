@@ -4970,5 +4970,7 @@
   "Drop video to upload": "أفلت الفيديو لرفعه",
   "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "نصيحة: الصق الوسائط أو اسحبها وأفلتها أو استخدم زرّي الصورة والفيديو لرفعها ضمن النص.",
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "نصيحة: الصق الفيديوهات أو اسحبها وأفلتها أو انقر زر الفيديو لرفعها ضمن النص.",
-  "Click any image or video in the visual editor to resize it.": "انقر على أي صورة أو فيديو في المحرر المرئي لتغيير حجمه."
+  "Click any image or video in the visual editor to resize it.": "انقر على أي صورة أو فيديو في المحرر المرئي لتغيير حجمه.",
+  "Blocked": "محظور",
+  "2FA": "2FA"
 }
