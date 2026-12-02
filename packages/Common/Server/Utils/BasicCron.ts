@@ -71,9 +71,6 @@ async function runInstrumentedCronTick(data: {
               Telemetry.recordExceptionOnSpan({ span, exception: e });
               logger.error(`Job ${jobName} failed`, { jobName });
               logger.error(e, { jobName });
-              if (isStartup) {
-                throw e;
-              }
             } finally {
               Telemetry.endSpan(span);
             }
@@ -118,26 +115,48 @@ const BasicCron: BasicCronFunction = async (
       ? Math.floor(options.jitterMs)
       : 0;
 
+  let isRunning: boolean = false;
+
+  const runGuardedTick: (isStartup: boolean) => Promise<void> = async (
+    isStartup: boolean,
+  ): Promise<void> => {
+    if (isRunning) {
+      logger.warn(
+        `Job ${jobName} is still running from a previous tick. Skipping overlapping run.`,
+        { jobName },
+      );
+      return;
+    }
+
+    isRunning = true;
+    try {
+      await runInstrumentedCronTick({
+        jobName,
+        runFunction,
+        isStartup,
+      });
+    } finally {
+      isRunning = false;
+    }
+  };
+
   cron.schedule(options.schedule, async () => {
     if (jitterMs > 0) {
       await Sleep.sleep(jitterMs);
     }
-    await runInstrumentedCronTick({
-      jobName,
-      runFunction,
-      isStartup: false,
-    });
+    await runGuardedTick(false);
   });
 
   if (options.runOnStartup) {
-    if (jitterMs > 0) {
-      await Sleep.sleep(jitterMs);
+    try {
+      if (jitterMs > 0) {
+        await Sleep.sleep(jitterMs);
+      }
+      await runGuardedTick(true);
+    } catch (e) {
+      logger.error(`Job ${jobName} failed on startup`, { jobName });
+      logger.error(e, { jobName });
     }
-    await runInstrumentedCronTick({
-      jobName,
-      runFunction,
-      isStartup: true,
-    });
   }
 };
 
