@@ -80,6 +80,8 @@ const CronJobMonitorStepForm: FunctionComponent<ComponentProps> = (
         />
         <CronScheduleField
           initialValue={config.schedule}
+          timezone={config.timezone}
+          allowVariables={false}
           onChange={(value: string) => {
             props.onChange({ ...config, schedule: value });
           }}

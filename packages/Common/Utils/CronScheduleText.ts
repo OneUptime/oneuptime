@@ -466,35 +466,61 @@ const describeShape: (data: {
   }
 };
 
+/*
+ * A schedule read on another timezone's wall clock - a Cron Job monitor's -
+ * names that timezone where the sentence says UTC: "Every day at 02:00
+ * (Europe/Oslo)". Every language keeps the "(UTC)" of these sentences as
+ * written, so it is the one place to put the timezone in.
+ */
+const inTimezone: (
+  description: string,
+  timezone: string | undefined,
+) => string = (description: string, timezone: string | undefined): string => {
+  if (!timezone || timezone === "UTC" || timezone === "Etc/UTC") {
+    return description;
+  }
+
+  return description.split("(UTC)").join(`(${timezone})`);
+};
+
 export const describeCronSchedule: (
   expression: string,
   translator?: Translator | undefined,
+  timezone?: string | undefined,
 ) => string | null = (
   expression: string,
   translator?: Translator | undefined,
+  timezone?: string | undefined,
 ): string | null => {
   const english: string | null =
     CronTab.getHumanReadableDescription(expression);
 
-  if (english === null || !translator) {
-    return english;
+  if (english === null) {
+    return null;
+  }
+
+  if (!translator) {
+    return inTimezone(english, timezone);
   }
 
   const shape: CronScheduleShape | null = CronTab.getScheduleShape(expression);
 
   if (!shape) {
-    return english;
+    return inTimezone(english, timezone);
   }
 
   /*
    * The English sentence a template writes keeps its plain spaces: hold its
    * figures as CronTab's English does. A language's own words are its own.
    */
-  return withDurationWordsHeld(
-    describeShape({
-      shape: shape,
-      english: english,
-      translator: translator,
-    }),
+  return inTimezone(
+    withDurationWordsHeld(
+      describeShape({
+        shape: shape,
+        english: english,
+        translator: translator,
+      }),
+    ),
+    timezone,
   );
 };
