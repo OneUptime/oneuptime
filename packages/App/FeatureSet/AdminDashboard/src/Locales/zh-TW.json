@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "提示：貼上、拖放或點選影片按鈕，即可在內文中上傳影片。",
   "Click any image or video in the visual editor to resize it.": "在視覺化編輯器中點擊任意圖片或影片以調整其大小。",
   "Blocked": "已封鎖",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "在新分頁中開啟",
+  "{{count}} email addresses ready to invite": "已準備好邀請 {{count}} 個電子郵件地址",
+  "{{count}} email addresses ready to invite_one": "已準備好邀請 {{count}} 個電子郵件地址",
+  "Copy table": "複製表格",
+  "Live": "即時",
+  "Automatically refreshes while this tab is active.": "此分頁處於使用中狀態時會自動重新整理。",
+  "Unpinned {{product}}": "已取消釘選 {{product}}",
+  "Pinned {{product}}": "已釘選 {{product}}",
+  "{{pinned}}/{{max}} pinned": "已釘選 {{pinned}}/{{max}}",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "您尚未複製此密鑰。關閉此對話方塊後將無法再次顯示。",
+  "Done anyway": "仍要完成",
+  "Show quick-copy snippets": "顯示快速複製片段",
+  "Hide quick-copy snippets": "隱藏快速複製片段",
+  "HTTP header": "HTTP 標頭",
+  "Shell environment variable": "Shell 環境變數",
+  "Clear filter": "清除篩選",
+  "No matching items": "沒有符合的項目"
 }

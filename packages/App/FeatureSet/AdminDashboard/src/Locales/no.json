@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tips: Lim inn, dra og slipp, eller klikk på videoknappen for å laste opp videoer i teksten.",
   "Click any image or video in the visual editor to resize it.": "Klikk på et bilde eller en video i den visuelle redigeringen for å endre størrelsen.",
   "Blocked": "Blokkert",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "for å åpne i ny fane",
+  "{{count}} email addresses ready to invite": "{{count}} e-postadresser klare til å inviteres",
+  "{{count}} email addresses ready to invite_one": "{{count}} e-postadresse klar til å inviteres",
+  "Copy table": "Kopier tabell",
+  "Live": "Direkte",
+  "Automatically refreshes while this tab is active.": "Oppdateres automatisk mens denne fanen er aktiv.",
+  "Unpinned {{product}}": "{{product}} løsnet",
+  "Pinned {{product}}": "{{product}} festet",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} festet",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "Du har ikke kopiert denne hemmeligheten ennå. Når du lukker denne dialogboksen, kan den ikke vises igjen.",
+  "Done anyway": "Fullfør likevel",
+  "Show quick-copy snippets": "Vis hurtigkopieringsutdrag",
+  "Hide quick-copy snippets": "Skjul hurtigkopieringsutdrag",
+  "HTTP header": "HTTP-header",
+  "Shell environment variable": "Shell-miljøvariabel",
+  "Clear filter": "Fjern filter",
+  "No matching items": "Ingen samsvarende elementer"
 }

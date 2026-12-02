@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Совет: вставьте, перетащите или нажмите кнопку видео, чтобы загрузить видео прямо в текст.",
   "Click any image or video in the visual editor to resize it.": "Нажмите на любое изображение или видео в визуальном редакторе, чтобы изменить его размер.",
   "Blocked": "Заблокирован",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "открыть в новой вкладке",
+  "{{count}} email addresses ready to invite": "Готово адресов для приглашения: {{count}}",
+  "{{count}} email addresses ready to invite_one": "Готов {{count}} адрес для приглашения",
+  "Copy table": "Копировать таблицу",
+  "Live": "В реальном времени",
+  "Automatically refreshes while this tab is active.": "Автоматически обновляется, пока эта вкладка активна.",
+  "Unpinned {{product}}": "Откреплено: {{product}}",
+  "Pinned {{product}}": "Закреплено: {{product}}",
+  "{{pinned}}/{{max}} pinned": "Закреплено: {{pinned}}/{{max}}",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "Вы ещё не скопировали этот секрет. После закрытия этого окна его больше нельзя будет показать.",
+  "Done anyway": "Всё равно готово",
+  "Show quick-copy snippets": "Показать фрагменты быстрого копирования",
+  "Hide quick-copy snippets": "Скрыть фрагменты быстрого копирования",
+  "HTTP header": "HTTP-заголовок",
+  "Shell environment variable": "Переменная окружения оболочки",
+  "Clear filter": "Сбросить фильтр",
+  "No matching items": "Совпадений не найдено"
 }

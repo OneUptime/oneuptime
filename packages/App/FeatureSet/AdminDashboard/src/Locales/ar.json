@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "نصيحة: الصق الفيديوهات أو اسحبها وأفلتها أو انقر زر الفيديو لرفعها ضمن النص.",
   "Click any image or video in the visual editor to resize it.": "انقر على أي صورة أو فيديو في المحرر المرئي لتغيير حجمه.",
   "Blocked": "محظور",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "للفتح في علامة تبويب جديدة",
+  "{{count}} email addresses ready to invite": "عناوين البريد الإلكتروني الجاهزة للدعوة: {{count}}",
+  "{{count}} email addresses ready to invite_one": "عنوان بريد إلكتروني واحد جاهز للدعوة ({{count}})",
+  "Copy table": "نسخ الجدول",
+  "Live": "مباشر",
+  "Automatically refreshes while this tab is active.": "يتم التحديث تلقائيًا أثناء نشاط علامة التبويب هذه.",
+  "Unpinned {{product}}": "تم إلغاء تثبيت {{product}}",
+  "Pinned {{product}}": "تم تثبيت {{product}}",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} مثبّت",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "لم تنسخ هذا السر بعد. بمجرد إغلاق مربع الحوار هذا، لا يمكن عرضه مرة أخرى.",
+  "Done anyway": "إنهاء على أي حال",
+  "Show quick-copy snippets": "إظهار مقتطفات النسخ السريع",
+  "Hide quick-copy snippets": "إخفاء مقتطفات النسخ السريع",
+  "HTTP header": "ترويسة HTTP",
+  "Shell environment variable": "متغير بيئة الصدفة",
+  "Clear filter": "مسح عامل التصفية",
+  "No matching items": "لا توجد عناصر مطابقة"
 }

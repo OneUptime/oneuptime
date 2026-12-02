@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tip: paste, drag & drop, or click the video button to upload videos inline.",
   "Click any image or video in the visual editor to resize it.": "Click any image or video in the visual editor to resize it.",
   "Blocked": "Blocked",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "to open in new tab",
+  "{{count}} email addresses ready to invite": "{{count}} email addresses ready to invite",
+  "{{count}} email addresses ready to invite_one": "{{count}} email address ready to invite",
+  "Copy table": "Copy table",
+  "Live": "Live",
+  "Automatically refreshes while this tab is active.": "Automatically refreshes while this tab is active.",
+  "Unpinned {{product}}": "Unpinned {{product}}",
+  "Pinned {{product}}": "Pinned {{product}}",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} pinned",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.",
+  "Done anyway": "Done anyway",
+  "Show quick-copy snippets": "Show quick-copy snippets",
+  "Hide quick-copy snippets": "Hide quick-copy snippets",
+  "HTTP header": "HTTP header",
+  "Shell environment variable": "Shell environment variable",
+  "Clear filter": "Clear filter",
+  "No matching items": "No matching items"
 }

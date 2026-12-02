@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "सुझाव: वीडियो को टेक्स्ट में अपलोड करने के लिए पेस्ट करें, खींचकर छोड़ें, या वीडियो बटन पर क्लिक करें।",
   "Click any image or video in the visual editor to resize it.": "विजुअल एडिटर में किसी भी छवि या वीडियो का आकार बदलने के लिए उस पर क्लिक करें।",
   "Blocked": "अवरुद्ध",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "नए टैब में खोलने के लिए",
+  "{{count}} email addresses ready to invite": "आमंत्रित करने के लिए {{count}} ईमेल पते तैयार हैं",
+  "{{count}} email addresses ready to invite_one": "आमंत्रित करने के लिए {{count}} ईमेल पता तैयार है",
+  "Copy table": "तालिका कॉपी करें",
+  "Live": "लाइव",
+  "Automatically refreshes while this tab is active.": "यह टैब सक्रिय रहने पर अपने-आप रीफ़्रेश होता है।",
+  "Unpinned {{product}}": "{{product}} अनपिन किया गया",
+  "Pinned {{product}}": "{{product}} पिन किया गया",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} पिन किए गए",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "आपने अभी तक यह गोपनीय मान कॉपी नहीं किया है। इस संवाद को बंद करने के बाद इसे दोबारा नहीं दिखाया जा सकता।",
+  "Done anyway": "फिर भी पूर्ण करें",
+  "Show quick-copy snippets": "त्वरित-कॉपी स्निपेट दिखाएँ",
+  "Hide quick-copy snippets": "त्वरित-कॉपी स्निपेट छिपाएँ",
+  "HTTP header": "HTTP हेडर",
+  "Shell environment variable": "शेल पर्यावरण चर",
+  "Clear filter": "फ़िल्टर साफ़ करें",
+  "No matching items": "कोई मिलान आइटम नहीं"
 }

@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Consejo: pega, arrastra y suelta, o haz clic en el botón de vídeo para subir vídeos en línea.",
   "Click any image or video in the visual editor to resize it.": "Haz clic en cualquier imagen o vídeo del editor visual para cambiar su tamaño.",
   "Blocked": "Bloqueado",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "para abrir en una pestaña nueva",
+  "{{count}} email addresses ready to invite": "{{count}} direcciones de correo listas para invitar",
+  "{{count}} email addresses ready to invite_one": "{{count}} dirección de correo lista para invitar",
+  "Copy table": "Copiar tabla",
+  "Live": "En vivo",
+  "Automatically refreshes while this tab is active.": "Se actualiza automáticamente mientras esta pestaña está activa.",
+  "Unpinned {{product}}": "{{product}} desfijado",
+  "Pinned {{product}}": "{{product}} fijado",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} fijados",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "Todavía no has copiado este secreto. Una vez que cierres este cuadro de diálogo, no podrá volver a mostrarse.",
+  "Done anyway": "Finalizar de todos modos",
+  "Show quick-copy snippets": "Mostrar fragmentos de copia rápida",
+  "Hide quick-copy snippets": "Ocultar fragmentos de copia rápida",
+  "HTTP header": "Encabezado HTTP",
+  "Shell environment variable": "Variable de entorno de shell",
+  "Clear filter": "Borrar filtro",
+  "No matching items": "No hay elementos coincidentes"
 }

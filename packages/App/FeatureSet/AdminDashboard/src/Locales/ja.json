@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "ヒント: 貼り付け、ドラッグ＆ドロップ、または動画ボタンのクリックで、動画をインラインでアップロードできます。",
   "Click any image or video in the visual editor to resize it.": "ビジュアルエディターで画像や動画をクリックするとサイズを変更できます。",
   "Blocked": "ブロック済み",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "で新しいタブで開く",
+  "{{count}} email addresses ready to invite": "招待準備完了のメールアドレス: {{count}} 件",
+  "{{count}} email addresses ready to invite_one": "招待準備完了のメールアドレス: {{count}} 件",
+  "Copy table": "テーブルをコピー",
+  "Live": "ライブ",
+  "Automatically refreshes while this tab is active.": "このタブがアクティブな間、自動的に更新されます。",
+  "Unpinned {{product}}": "{{product}} の固定を解除しました",
+  "Pinned {{product}}": "{{product}} を固定しました",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} 固定済み",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "このシークレットはまだコピーされていません。このダイアログを閉じると、再表示できません。",
+  "Done anyway": "このまま完了",
+  "Show quick-copy snippets": "クイックコピー用スニペットを表示",
+  "Hide quick-copy snippets": "クイックコピー用スニペットを非表示",
+  "HTTP header": "HTTP ヘッダー",
+  "Shell environment variable": "シェル環境変数",
+  "Clear filter": "フィルターをクリア",
+  "No matching items": "一致する項目がありません"
 }

@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "نکته: برای بارگذاری ویدیو در متن، آن را بچسبانید، بکشید و رها کنید، یا روی دکمهٔ ویدیو کلیک کنید.",
   "Click any image or video in the visual editor to resize it.": "برای تغییر اندازهٔ هر تصویر یا ویدیو، در ویرایشگر دیداری روی آن کلیک کنید.",
   "Blocked": "مسدودشده",
-  "2FA": "۲مرحله‌ای"
+  "2FA": "۲مرحله‌ای",
+  "to open in new tab": "برای باز کردن در تب جدید",
+  "{{count}} email addresses ready to invite": "{{count}} نشانی ایمیل آماده دعوت است",
+  "{{count}} email addresses ready to invite_one": "{{count}} نشانی ایمیل آماده دعوت است",
+  "Copy table": "کپی جدول",
+  "Live": "زنده",
+  "Automatically refreshes while this tab is active.": "تا زمانی که این تب فعال باشد به‌طور خودکار تازه‌سازی می‌شود.",
+  "Unpinned {{product}}": "سنجاق {{product}} برداشته شد",
+  "Pinned {{product}}": "{{product}} سنجاق شد",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} سنجاق‌شده",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "هنوز این کلید محرمانه را کپی نکرده‌اید. پس از بستن این پنجره دیگر قابل نمایش نخواهد بود.",
+  "Done anyway": "به‌هرحال تمام",
+  "Show quick-copy snippets": "نمایش قطعات کپی سریع",
+  "Hide quick-copy snippets": "پنهان کردن قطعات کپی سریع",
+  "HTTP header": "سربرگ HTTP",
+  "Shell environment variable": "متغیر محیطی شل",
+  "Clear filter": "پاک کردن فیلتر",
+  "No matching items": "موردی مطابقت ندارد"
 }
