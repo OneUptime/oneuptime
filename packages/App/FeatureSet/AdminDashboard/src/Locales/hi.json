@@ -4868,5 +4868,8 @@
   "Not set (English)": "सेट नहीं (अंग्रेज़ी)",
   "Preferred language for the Dashboard and notifications.": "डैशबोर्ड और सूचनाओं के लिए पसंदीदा भाषा।",
   "Added by admin · Unverified": "व्यवस्थापक द्वारा जोड़ा गया · असत्यापित",
-  "Unverified": "असत्यापित"
+  "Unverified": "असत्यापित",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "भविष्य के रन समय की प्रतीक्षा कर रहे जॉब, जिनमें शेड्यूल किए गए दोहराए जाने वाले क्रॉन जॉब और विलंबित पुनः प्रयास शामिल हैं। आपके शेड्यूल किए गए दोहराए जाने वाले जॉब से मेल खाने वाली संख्या सामान्य है।",
+  "{{count}} scheduled repeatable jobs": "{{count}} शेड्यूल किए गए दोहराए जाने वाले जॉब",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} शेड्यूल किया गया दोहराया जाने वाला जॉब"
 }

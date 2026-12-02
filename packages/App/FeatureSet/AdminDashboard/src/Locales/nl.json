@@ -4868,5 +4868,8 @@
   "Not set (English)": "Niet ingesteld (Engels)",
   "Preferred language for the Dashboard and notifications.": "Voorkeurstaal voor het Dashboard en meldingen.",
   "Added by admin · Unverified": "Toegevoegd door beheerder · Niet geverifieerd",
-  "Unverified": "Niet geverifieerd"
+  "Unverified": "Niet geverifieerd",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Taken die wachten op een toekomstig uitvoertijdstip, inclusief geplande herhalende cron-taken en uitgestelde nieuwe pogingen. Een aantal dat overeenkomt met uw geplande herhalende taken is normaal.",
+  "{{count}} scheduled repeatable jobs": "{{count}} geplande herhalende taken",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} geplande herhalende taak"
 }

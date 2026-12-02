@@ -4868,5 +4868,8 @@
   "Not set (English)": "未設定（英語）",
   "Preferred language for the Dashboard and notifications.": "ダッシュボードと通知の優先言語です。",
   "Added by admin · Unverified": "管理者が追加 · 未確認",
-  "Unverified": "未認証"
+  "Unverified": "未認証",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "将来の実行時刻を待っているジョブです。スケジュールされた定期 cron ジョブや遅延リトライが含まれます。スケジュールされた定期ジョブ数と一致する件数は正常です。",
+  "{{count}} scheduled repeatable jobs": "スケジュールされた定期ジョブ {{count}} 件",
+  "{{count}} scheduled repeatable jobs_one": "スケジュールされた定期ジョブ {{count}} 件"
 }

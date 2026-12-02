@@ -1,5 +1,6 @@
 import PostgresCluster from "../../../AdminDashboard/Health/PostgresCluster";
 import HealthOverview from "../../../AdminDashboard/Health/Overview";
+import BackgroundQueues from "../../../AdminDashboard/Health/BackgroundQueues";
 import { metricTooltipContent } from "../../../AdminDashboard/Health/HealthMetricTooltip";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
@@ -456,6 +457,95 @@ describe.each(LANGUAGES)(
 
       if (language !== "en") {
         expect(pageText()).not.toContain("Named slots that make the primary");
+      }
+    });
+  },
+);
+
+const DELAYED_EXPLAINED: string =
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.";
+
+const DelayedTooltip: () => ReactElement = (): ReactElement => {
+  return metricTooltipContent(
+    { title: "Delayed", body: DELAYED_EXPLAINED },
+    useTranslator(),
+  );
+};
+
+describe.each(LANGUAGES)(
+  "Health > Background queues, in %s",
+  (language: string) => {
+    test("clarifies Delayed counts with scheduled repeatable job counts in the reader's language (#11924, #12024)", async () => {
+      await drawIn(
+        language,
+        <div>
+          <BackgroundQueues
+            queues={[
+              {
+                name: "Worker",
+                waiting: 0,
+                active: 1,
+                completed: 42,
+                failed: 0,
+                delayed: 127,
+                repeatable: 127,
+                total: 170,
+                error: false,
+              },
+              {
+                name: "WorkerCritical",
+                waiting: 0,
+                active: 0,
+                completed: 5,
+                failed: 0,
+                delayed: 1,
+                repeatable: 1,
+                total: 6,
+                error: false,
+              },
+              {
+                name: "Telemetry",
+                waiting: 3,
+                active: 2,
+                completed: 100,
+                failed: 0,
+                delayed: 0,
+                repeatable: 0,
+                total: 105,
+                error: false,
+              },
+            ]}
+            isRefreshing={false}
+            onRefresh={() => {
+              return undefined;
+            }}
+          />
+          <DelayedTooltip />
+        </div>,
+      );
+
+      // Summary tile total (127 + 1 = 128) and per-queue singular/plural counts.
+      expect(pageText()).toContain(
+        sentenceIn(language, "{{count}} scheduled repeatable jobs", {
+          count: digits(language, 128),
+        }),
+      );
+      expect(pageText()).toContain(
+        sentenceIn(language, "{{count}} scheduled repeatable jobs", {
+          count: digits(language, 127),
+        }),
+      );
+      expect(pageText()).toContain(
+        sentenceIn(language, "{{count}} scheduled repeatable jobs_one", {
+          count: digits(language, 1),
+        }),
+      );
+      expect(pageText()).toContain(wordIn(language, DELAYED_EXPLAINED));
+
+      if (language !== "en") {
+        expect(pageText()).not.toContain("scheduled repeatable jobs");
+        expect(pageText()).not.toContain("scheduled repeatable job");
+        expect(pageText()).not.toContain("Jobs waiting for a future run time");
       }
     });
   },

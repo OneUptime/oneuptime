@@ -4868,5 +4868,8 @@
   "Not set (English)": "未设置（英语）",
   "Preferred language for the Dashboard and notifications.": "控制台和通知的首选语言。",
   "Added by admin · Unverified": "管理员添加 · 未验证",
-  "Unverified": "未验证"
+  "Unverified": "未验证",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "等待未来运行时间的任务，包括已计划的重复定时任务和延迟重试。与已计划重复任务数量一致属于正常情况。",
+  "{{count}} scheduled repeatable jobs": "{{count}} 个已计划的重复任务",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} 个已计划的重复任务"
 }

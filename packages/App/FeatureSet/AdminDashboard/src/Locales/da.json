@@ -4868,5 +4868,8 @@
   "Not set (English)": "Ikke valgt (engelsk)",
   "Preferred language for the Dashboard and notifications.": "Foretrukket sprog til Dashboard og notifikationer.",
   "Added by admin · Unverified": "Tilføjet af administrator · Ikke bekræftet",
-  "Unverified": "Ikke bekræftet"
+  "Unverified": "Ikke bekræftet",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Job, der venter på et fremtidigt kørselstidspunkt, herunder planlagte gentagne cron-job og forsinkede genforsøg. Et antal, der svarer til dine planlagte gentagne job, er normalt.",
+  "{{count}} scheduled repeatable jobs": "{{count}} planlagte gentagne job",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} planlagt gentaget job"
 }
