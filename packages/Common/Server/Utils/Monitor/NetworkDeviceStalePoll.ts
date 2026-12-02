@@ -1,3 +1,4 @@
+import { ProbeConnectionStatus } from "../../../Models/DatabaseModels/Probe";
 import OneUptimeDate from "../../../Types/Date";
 import {
   CheckOn,
@@ -48,6 +49,19 @@ export interface StalePollDevice {
 }
 
 /*
+ * What this reads of the device's assigned probe for root-cause attribution
+ * (#11880, #12026): whether the probe is disconnected or connected-but-behind
+ * on its network device polls. Optional everywhere for backward compatibility.
+ */
+export interface StalePollProbe {
+  name?: string | undefined;
+  connectionStatus?: ProbeConnectionStatus | undefined;
+  lastAlive?: Date | undefined;
+  devicePollsLateSince?: Date | undefined;
+  devicePollsLastLateDueAt?: Date | undefined;
+}
+
+/*
  * Shared with DeviceReachabilityUtil so the Devices page "Stale" qualifier
  * and the stale-poll monitor sweep always agree on when polls have stopped.
  */
@@ -77,6 +91,7 @@ export default class NetworkDeviceStalePoll {
    */
   public static getStaleReason(data: {
     device: StalePollDevice | null;
+    probe?: StalePollProbe | null | undefined;
     monitorCreatedAt?: Date | undefined;
     now: Date;
   }): string | undefined {
@@ -119,7 +134,7 @@ export default class NetworkDeviceStalePoll {
       ? `No poll of this device has arrived for ${minutesSince} minutes (the last one ran at ${OneUptimeDate.toString(device.lastPolledAt)}).`
       : `This device has not been polled in the ${minutesSince} minutes since it was set up.`;
 
-    return `${what} ${NetworkDeviceStalePoll.getWhy(device)}`;
+    return `${what} ${NetworkDeviceStalePoll.getWhy(device, data.probe)}`;
   }
 
   /*
@@ -150,13 +165,45 @@ export default class NetworkDeviceStalePoll {
     });
   }
 
-  private static getWhy(device: StalePollDevice): string {
+  public static getWhy(
+    device: StalePollDevice,
+    probe?: StalePollProbe | null | undefined,
+  ): string {
     if (!device.probeId) {
       return "No probe is assigned to poll it.";
     }
 
     if (!(device.hostname || "").trim()) {
       return "It has no hostname or IP address to poll.";
+    }
+
+    if (
+      probe &&
+      probe.connectionStatus === ProbeConnectionStatus.Disconnected
+    ) {
+      const probeName: string = probe.name?.trim()
+        ? `Assigned probe "${probe.name.trim()}"`
+        : "Its assigned probe";
+      const sinceText: string = probe.lastAlive
+        ? `last checked in at ${OneUptimeDate.toString(probe.lastAlive)}`
+        : "it has not checked in yet";
+
+      return `${probeName} is disconnected (${sinceText}). Check that the probe is running and able to reach OneUptime.`;
+    }
+
+    if (
+      probe &&
+      probe.connectionStatus === ProbeConnectionStatus.Connected &&
+      probe.devicePollsLateSince
+    ) {
+      const probeName: string = probe.name?.trim()
+        ? `Assigned probe "${probe.name.trim()}"`
+        : "Its assigned probe";
+      const dueDetail: string = probe.devicePollsLastLateDueAt
+        ? `, oldest waiting poll due at ${OneUptimeDate.toString(probe.devicePollsLastLateDueAt)}`
+        : "";
+
+      return `${probeName} is connected but falling behind on its network device polls (since ${OneUptimeDate.toString(probe.devicePollsLateSince)}${dueDetail}). Raise PROBE_NETWORK_DEVICE_POLL_CONCURRENCY or add probe replicas to catch up.`;
     }
 
     return "Its probe may be down or disconnected, or unable to poll all of its devices on time.";
