@@ -13,6 +13,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -222,19 +223,24 @@ const BulkImportUserProfilesModal: FunctionComponent<ComponentProps> = (
             {result.failed.map((failure: BulkImportFailure, index: number) => {
               return (
                 <div key={`${failure.rowNumber}-${index}`}>
-                  {failure.email
-                    ? translator.translateTemplate(
-                        "Row {{row}} ({{email}}): {{error}}",
-                        {
-                          row: translator.formatNumber(failure.rowNumber),
-                          email: failure.email,
-                          error: failure.error,
-                        },
-                      )
-                    : translator.translateTemplate("Row {{row}}: {{error}}", {
+                  {failure.email ? (
+                    <ErrorSentence
+                      template="Row {{row}} ({{email}}): {{error}}"
+                      error={failure.error}
+                      values={{
                         row: translator.formatNumber(failure.rowNumber),
-                        error: failure.error,
-                      })}
+                        email: failure.email,
+                      }}
+                    />
+                  ) : (
+                    <ErrorSentence
+                      template="Row {{row}}: {{error}}"
+                      error={failure.error}
+                      values={{
+                        row: translator.formatNumber(failure.rowNumber),
+                      }}
+                    />
+                  )}
                 </div>
               );
             })}

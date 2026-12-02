@@ -100,9 +100,6 @@ export const ADMIN_DASHBOARD_LABELS: Readonly<
     "Telemetry Usage Retention (Days)",
     // The limit on resolved incidents and alerts for every project (#6941).
     "Keep for at most",
-    // Server-wide telemetry retention maximum and new-project default (#11838).
-    "Maximum Telemetry Retention (Days)",
-    "Default Telemetry Retention (Days)",
   ],
 };
 

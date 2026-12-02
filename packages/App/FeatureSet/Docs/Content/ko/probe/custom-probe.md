@@ -367,6 +367,9 @@ Docker Engine 27 이상은 네트워크에 쓸 IPv6 서브넷을 고르고, 프�
 | `PROBE_INGEST_BATCH_SIZE` | `50` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 점검 결과 수, 1에서 200까지. |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | 프로브가 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
 | `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 점검 결과의 최대 수, 1에서 50000까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | 프로브가 OneUptime으로 보내는 단일 배치 요청에 묶는 최대 네트워크 장치 폴링 결과 수, 1에서 100까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | 프로브가 네트워크 장치 폴링 결과의 부분 배치를 전송하기 전에 기다리는 최대 시간(밀리초), 0에서 10000까지. |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptime이 바쁠 때 프로브 메모리에 보관하는 미전송 네트워크 장치 폴링 결과의 최대 수, 1에서 20000까지. |
 
 ### 네트워크 검색
 

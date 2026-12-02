@@ -82,7 +82,7 @@ Varje ny incident börjar i ditt skapandetillstånd och väntar där på att bek
 
 :::steps
 1. Öppna **Incidenter → Inställningar → Incidentstatus** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Slå på **Start incidents declared by hand acknowledged** under listan över tillstånd. Det sparas så snart du slår om reglaget.
+2. Slå på **Starta manuellt rapporterade incidenter som bekräftade** under listan över tillstånd. Det sparas så snart du slår om reglaget.
 :::
 
 Reglaget är avslaget i alla projekt tills du slår på det, så en uppgradering ändrar aldrig vem som larmas. Bara Projektägare och Projektadministratörer kan ändra det; för alla andra är reglaget låst och säger vilken behörighet som krävs.

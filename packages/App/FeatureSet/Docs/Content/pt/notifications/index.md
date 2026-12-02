@@ -43,7 +43,7 @@ Abra **Configurações do usuário**, à direita da barra abaixo da barra superi
 
 | Seção | Páginas |
 | --- | --- |
-| **Primeiros passos** | **Lista de configuração**: o que falta configurar, na ordem que importa |
+| **Primeiros passos** | **Integração guiada**: um passo a passo de como o OneUptime alcança você; **Lista de configuração**: o que falta configurar, na ordem que importa |
 | **Alertas e notificações** | **Métodos de notificação**, **Como me contatar**, **Configurações de notificação** e **Preferências de e-mail**, que define quantos e-mails as suas novidades somam |
 | **Acionamentos e chamadas** | **Registros de plantão**: cada vez que você foi acionado neste projeto, e o que foi enviado; **Números de telefone recebidos**: o número em que uma política de chamadas recebidas liga para você |
 | **Perfil e calendário** | **Feed de calendário**: os seus turnos no seu app de calendário, e lembretes antes de começarem; **Campos personalizados**: dados que o seu projeto pede aos membros |

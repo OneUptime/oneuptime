@@ -43,7 +43,7 @@ Abre **Ajustes de usuario**, a la derecha de la barra que está debajo de la bar
 
 | Sección | Páginas |
 | --- | --- |
-| **Primeros pasos** | **Lista de configuración**: lo que queda por configurar, en el orden que importa |
+| **Primeros pasos** | **Incorporación guiada**: un recorrido paso a paso de cómo OneUptime se pone en contacto contigo; **Lista de configuración**: lo que queda por configurar, en el orden que importa |
 | **Alertas y notificaciones** | **Métodos de notificación**, **Cómo contactarme**, **Ajustes de notificaciones** y **Preferencias de correo**, que fija cuántos correos suman tus novedades |
 | **Avisos de guardia y llamadas** | **Registros de guardia**: cada vez que te avisaron en este proyecto, y lo que se envió; **Números de teléfono entrantes**: el número al que te llama una política de llamadas entrantes |
 | **Perfil y calendario** | **Feed de calendario**: tus turnos en tu aplicación de calendario, y recordatorios antes de que empiecen; **Campos personalizados**: datos que tu proyecto pide a sus miembros |

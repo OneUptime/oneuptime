@@ -82,7 +82,7 @@ flowchart TB
 
 :::steps
 1. 打开 **事件 → 设置 → 事件状态**（`/dashboard/{projectId}/incidents/settings/state`）。
-2. 在状态列表下方，打开 **Start incidents declared by hand acknowledged**。一切换就会保存。
+2. 在状态列表下方，打开 **将手动声明的事件初始状态设为已确认**。一切换就会保存。
 :::
 
 在你打开它之前，它在每个项目中都是关闭的，因此升级绝不会改变谁会被呼叫。只有项目所有者和项目管理员可以更改它；对其他所有人，开关是锁定的，并会说明需要什么权限。

@@ -43,7 +43,7 @@ De er adskilt med vilje. At slå alle kanaler til i **Notifikationsindstillinger
 
 | Sektion | Sider |
 | --- | --- |
-| **Kom godt i gang** | **Opsætningstjekliste**: hvad der mangler at blive sat op, i den rækkefølge, der tæller |
+| **Kom godt i gang** | **Guidet onboarding**: en trin-for-trin-gennemgang af, hvordan OneUptime når dig; **Opsætningstjekliste**: hvad der mangler at blive sat op, i den rækkefølge, der tæller |
 | **Advarsler og notifikationer** | **Notifikationsmetoder**, **Sådan når man mig**, **Notifikationsindstillinger** og **E-mailindstillinger**, hvor du bestemmer, hvor mange e-mails dine nyheder bliver til |
 | **Tilkaldelser og opkald** | **Vagtlogs**: hver gang du blev tilkaldt i dette projekt, og hvad der blev sendt; **Indgående telefonnumre**: det nummer, en politik for indgående opkald ringer dig op på |
 | **Profil og kalender** | **Kalenderfeed**: dine vagter i din kalenderapp, og påmindelser, før de starter; **Brugerdefinerede felter**: oplysninger, dit projekt beder sine medlemmer om |

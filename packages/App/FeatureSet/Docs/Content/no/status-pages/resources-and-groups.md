@@ -159,7 +159,7 @@ De to feltene er **Gruppenavn** (`name`) og **Overordnet gruppe** (`parentStatus
   - **Gruppebeskrivelse** (`description`): valgfri markdown, vist under overskriften. Et bilde i den vises til alle besøkende.
   - **Utvid på statusside som standard** (`isExpandedByDefault`): på som standard; avgjør om seksjonen starter åpen eller sammenslått for besøkende.
   - **Vis gjeldende gruppestatus** (`showCurrentStatus`): på som standard. Viser en status ved siden av gruppeoverskriften.
-  - **Statusaggregering** (`statusAggregation`): **Dårligste status** som standard; avgjør hvordan gruppen slår sammen statusene til ressursene sine (**Dårligste status**, **Delvis driftsavbrudd**, **Frakoblet-terskel** eller **Beste status**), med **Offline Threshold (%)** (`offlineThresholdPercent`) når **Frakoblet-terskel** er valgt.
+  - **Statusaggregering** (`statusAggregation`): **Dårligste status** som standard; avgjør hvordan gruppen slår sammen statusene til ressursene sine (**Dårligste status**, **Delvis driftsavbrudd**, **Offline-terskel** eller **Beste status**), med **Offline Threshold (%)** (`offlineThresholdPercent`) når **Offline-terskel** er valgt.
   - **Vis oppetid %** (`showUptimePercent`): av som standard, med **Velg presisjon for oppetid** når den er slått på.
 
 For å endre en gruppe bruker du **Rediger gruppe** i panelets overskrift, eller **Edit group** i navigatorens radmeny: **Rediger gruppe på statussiden** åpnes med knappen **Lagre endringer**. Panelets overskrift viser merker for innstillingene som er slått på (**Rutenett**, **Skjult som standard**, **Oppetid %**), så du ser hvordan en gruppe er satt opp uten å åpne skjemaet.
@@ -279,7 +279,7 @@ Kjør importen. Tabellen **Importresultater** viser hver rad som **Opprettet**, 
 | `columnAxisLabel` | Navnet på kolonnedimensjonen, for en rutenettgruppe. |
 | `columnAxisValues` | Kolonneverdiene, for en rutenettgruppe. |
 | `statusAggregation` | `Worst Status`, `Partial Outage`, `Threshold` eller `Best Status`. |
-| `offlineThresholdPercent` | Frakoblet-prosent (1 til 100), når `statusAggregation` er `Threshold`. |
+| `offlineThresholdPercent` | Offline-prosent (1 til 100), når `statusAggregation` er `Threshold`. |
 
 Importen oppretter grupper, ikke ressurser: legg til monitorer etterpå med **Legg til monitor**, **Legg til flere** eller en monitorregel.
 

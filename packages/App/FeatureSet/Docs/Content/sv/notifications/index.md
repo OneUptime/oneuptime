@@ -43,7 +43,7 @@ De är åtskilda med flit. Att slå på alla kanaler i **Aviseringsinställninga
 
 | Avsnitt | Sidor |
 | --- | --- |
-| **Kom igång** | **Checklista för konfiguration**: det som återstår att ställa in, i den ordning som spelar roll |
+| **Kom igång** | **Guidad introduktion**: en steg-för-steg-genomgång av hur OneUptime når dig; **Checklista för konfiguration**: det som återstår att ställa in, i den ordning som spelar roll |
 | **Larm och aviseringar** | **Aviseringsmetoder**, **Så når man mig**, **Aviseringsinställningar** och **E-postinställningar**, där du bestämmer hur många e-postmeddelanden dina uppdateringar blir |
 | **Jourlarm och samtal** | **Jourloggar**: varje gång du larmades i det här projektet, och vad som skickades; **Inkommande telefonnummer**: numret som en policy för inkommande samtal ringer dig på |
 | **Profil och kalender** | **Kalenderflöde**: dina jourpass i din kalenderapp, och påminnelser innan de börjar; **Anpassade fält**: uppgifter som ditt projekt ber sina medlemmar om |

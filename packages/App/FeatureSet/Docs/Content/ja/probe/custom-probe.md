@@ -367,6 +367,9 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_INGEST_BATCH_SIZE` | `50` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するチェック結果の最大件数（1〜200）。 |
 | `PROBE_INGEST_FLUSH_INTERVAL_MS` | `300` | プローブが途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
 | `PROBE_INGEST_MAX_QUEUE_SIZE` | `2000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信チェック結果の最大件数（1〜50000）。 |
+| `PROBE_NETWORK_DEVICE_INGEST_BATCH_SIZE` | `25` | プローブが1回のバッチリクエストでOneUptimeにまとめて送信するネットワーク機器ポーリング結果の最大件数（1〜100）。 |
+| `PROBE_NETWORK_DEVICE_INGEST_FLUSH_INTERVAL_MS` | `500` | プローブがネットワーク機器ポーリング結果の途中バッチを送信するまでの最大待機時間（ミリ秒、0〜10000）。 |
+| `PROBE_NETWORK_DEVICE_INGEST_MAX_QUEUE_SIZE` | `1000` | OneUptimeが混雑している間にプローブのメモリに保持する未送信ネットワーク機器ポーリング結果の最大件数（1〜20000）。 |
 
 ### ネットワーク検出
 

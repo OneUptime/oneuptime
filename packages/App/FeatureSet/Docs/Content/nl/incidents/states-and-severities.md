@@ -82,7 +82,7 @@ Elk nieuw incident begint in je aanmaakstatus en wacht daar tot het wordt bevest
 
 :::steps
 1. Open **Incidenten → Instellingen → Status incident** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Zet onder de lijst met statussen **Start incidents declared by hand acknowledged** aan. Hij wordt opgeslagen zodra je hem omzet.
+2. Zet onder de lijst met statussen **Handmatig gemelde incidenten als bevestigd starten** aan. Hij wordt opgeslagen zodra je hem omzet.
 :::
 
 Hij staat in elk project uit tot je hem aanzet, dus een upgrade verandert nooit wie er wordt opgeroepen. Alleen Projecteigenaars en Projectbeheerders kunnen hem wijzigen; voor alle anderen is de schakelaar vergrendeld en zegt hij welke machtiging hij nodig heeft.

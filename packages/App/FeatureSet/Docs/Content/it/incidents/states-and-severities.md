@@ -82,7 +82,7 @@ Ogni nuovo incidente parte nel vostro stato di creazione e lì aspetta di essere
 
 :::steps
 1. Aprite **Incidenti → Impostazioni → Stato incidente** (`/dashboard/{projectId}/incidents/settings/state`).
-2. Sotto l'elenco degli stati, attivate **Start incidents declared by hand acknowledged**. L'interruttore si salva non appena lo cambiate.
+2. Sotto l'elenco degli stati, attivate **Avvia gli incidenti dichiarati manualmente come confermati**. L'interruttore si salva non appena lo cambiate.
 :::
 
 È disattivato in ogni progetto finché non lo attivate, quindi un aggiornamento non cambia mai chi viene avvisato. Solo i Proprietari del progetto e gli Amministratori del progetto possono cambiarlo; per tutti gli altri l'interruttore è bloccato e dice quale permesso serve.

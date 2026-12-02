@@ -82,18 +82,25 @@ describe("every key on the list is the key its page reads", () => {
   });
 
   test("the docs' own theme switch", () => {
-    expect(featureSet("Docs", "Views", "Partials", "Head.ejs")).toContain(
-      `window.localStorage.getItem('${DOCS_THEME_STORAGE_KEY}')`,
-    );
+    const head: string = featureSet("Docs", "Views", "Partials", "Head.ejs");
+    expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
+    expect(head).toContain(`var LEGACY_KEY = '${DOCS_THEME_STORAGE_KEY}';`);
     expect(featureSet("Docs", "Views", "Partials", "Scripts.ejs")).toContain(
-      `window.localStorage.setItem('${DOCS_THEME_STORAGE_KEY}'`,
+      "window.localStorage.setItem(storageKey, nextTheme);",
     );
   });
 
   test("the API reference's own theme switch", () => {
-    expect(
-      featureSet("APIReference", "views", "partials", "head.ejs"),
-    ).toContain(`var STORAGE_KEY = '${API_REFERENCE_THEME_STORAGE_KEY}';`);
+    const head: string = featureSet(
+      "APIReference",
+      "views",
+      "partials",
+      "head.ejs",
+    );
+    expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
+    expect(head).toContain(
+      `var LEGACY_KEY = '${API_REFERENCE_THEME_STORAGE_KEY}';`,
+    );
   });
 
   test("the answer on the cookie banner, where it is given and where it is read", () => {

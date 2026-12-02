@@ -43,7 +43,7 @@ Ouvrez les **Paramètres utilisateur**, à droite de la barre située sous la ba
 
 | Section | Pages |
 | --- | --- |
-| **Premiers pas** | **Liste de configuration** : ce qu'il reste à configurer, dans l'ordre qui compte |
+| **Premiers pas** | **Intégration guidée** : une visite guidée pas à pas de la façon dont OneUptime vous joint ; **Liste de configuration** : ce qu'il reste à configurer, dans l'ordre qui compte |
 | **Alertes & notifications** | **Méthodes de notification**, **Comment me joindre**, **Paramètres de notification** et **Préférences e-mail**, qui règle le nombre d'e-mails que représentent vos nouvelles |
 | **Alertes d'astreinte et appels** | **Journaux d'astreinte** : chaque fois que vous avez été alerté dans ce projet, et ce qui a été envoyé; **Numéros de téléphone entrants** : le numéro auquel une politique d'appels entrants vous appelle |
 | **Profil et calendrier** | **Flux de calendrier** : vos permanences dans votre application de calendrier, et des rappels avant qu'elles commencent; **Champs personnalisés** : les informations que votre projet demande à ses membres |
