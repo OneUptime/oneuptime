@@ -296,4 +296,42 @@ describe("TelemetrySearchBar", () => {
     fireEvent.keyDown(input, { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledTimes(2);
   });
+
+  test("highlighted and negated suggestions keep unbroken accessible names", () => {
+    const { rerender } = render(
+      <TelemetrySearchBar
+        value="se"
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        suggestions={["service", "severity"]}
+      />,
+    );
+
+    const input: HTMLElement = screen.getByRole("textbox");
+    fireEvent.focus(input);
+
+    const popup: HTMLElement = screen.getByTestId(SEARCH_SUGGESTIONS_TEST_ID);
+    expect(
+      within(popup).getByRole("button", { name: /^service$/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(popup).getByRole("button", { name: /^severity$/ }),
+    ).toBeInTheDocument();
+
+    rerender(
+      <TelemetrySearchBar
+        value="-se"
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        suggestions={["service", "severity"]}
+      />,
+    );
+
+    expect(
+      within(screen.getByTestId(SEARCH_SUGGESTIONS_TEST_ID)).getByRole(
+        "button",
+        { name: /^-service$/ },
+      ),
+    ).toBeInTheDocument();
+  });
 });
