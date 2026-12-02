@@ -588,5 +588,10 @@
   "The {{itemName}} could not be loaded.": "No se pudo cargar: {{itemName}}.",
   "Page Did Not Load": "La página no se cargó",
   "Show password": "Mostrar contraseña",
-  "Hide password": "Ocultar contraseña"
+  "Hide password": "Ocultar contraseña",
+  "Video": "Vídeo",
+  "Unable to play video.": "No se puede reproducir el vídeo.",
+  "Open video": "Abrir vídeo",
+  "[video: {{alt}}]": "[vídeo: {{alt}}]",
+  "[video]": "[vídeo]"
 }

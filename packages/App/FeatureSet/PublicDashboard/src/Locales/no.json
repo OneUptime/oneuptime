@@ -150,5 +150,10 @@
   "Incomplete:": "Ikke oppfylt:",
   "Special character included (optional)": "Spesialtegn inkludert (valgfritt)",
   "Special characters are optional. Try !, @, # or $.": "Spesialtegn er valgfrie. Prøv !, @, # eller $.",
-  "{{field}} should match {{matchField}}": "{{field}} må samsvare med {{matchField}}"
+  "{{field}} should match {{matchField}}": "{{field}} må samsvare med {{matchField}}",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

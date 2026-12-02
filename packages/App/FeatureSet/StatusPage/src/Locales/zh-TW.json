@@ -588,5 +588,10 @@
   "The {{itemName}} could not be loaded.": "無法載入{{itemName}}。",
   "Page Did Not Load": "頁面未能載入",
   "Show password": "顯示密碼",
-  "Hide password": "隱藏密碼"
+  "Hide password": "隱藏密碼",
+  "Video": "影片",
+  "Unable to play video.": "無法播放影片。",
+  "Open video": "開啟影片",
+  "[video: {{alt}}]": "[影片：{{alt}}]",
+  "[video]": "[影片]"
 }

@@ -150,5 +150,10 @@
   "Incomplete:": "رعایت نشده:",
   "Special character included (optional)": "نویسهٔ ویژه دارد (اختیاری)",
   "Special characters are optional. Try !, @, # or $.": "نویسه‌های ویژه اختیاری هستند. از !، @، # یا $ استفاده کنید.",
-  "{{field}} should match {{matchField}}": "{{field}} باید با {{matchField}} یکسان باشد"
+  "{{field}} should match {{matchField}}": "{{field}} باید با {{matchField}} یکسان باشد",
+  "Video": "ویدیو",
+  "Unable to play video.": "پخش ویدیو امکان‌پذیر نیست.",
+  "Open video": "باز کردن ویدیو",
+  "[video: {{alt}}]": "[ویدیو: {{alt}}]",
+  "[video]": "[ویدیو]"
 }

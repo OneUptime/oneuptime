@@ -588,5 +588,10 @@
   "The {{itemName}} could not be loaded.": "Échec du chargement : {{itemName}}.",
   "Page Did Not Load": "La page ne s'est pas chargée",
   "Show password": "Afficher le mot de passe",
-  "Hide password": "Masquer le mot de passe"
+  "Hide password": "Masquer le mot de passe",
+  "Video": "Vidéo",
+  "Unable to play video.": "Impossible de lire la vidéo.",
+  "Open video": "Ouvrir la vidéo",
+  "[video: {{alt}}]": "[vidéo : {{alt}}]",
+  "[video]": "[vidéo]"
 }

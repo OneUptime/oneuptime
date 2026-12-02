@@ -150,5 +150,10 @@
   "Incomplete:": "未達成：",
   "Special character included (optional)": "記号が含まれています（任意）",
   "Special characters are optional. Try !, @, # or $.": "記号の使用は任意です。!、@、#、$ などを使ってみてください。",
-  "{{field}} should match {{matchField}}": "{{field}} は {{matchField}} と一致する必要があります"
+  "{{field}} should match {{matchField}}": "{{field}} は {{matchField}} と一致する必要があります",
+  "Video": "動画",
+  "Unable to play video.": "動画を再生できません。",
+  "Open video": "動画を開く",
+  "[video: {{alt}}]": "[動画: {{alt}}]",
+  "[video]": "[動画]"
 }

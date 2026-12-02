@@ -150,5 +150,10 @@
   "Incomplete:": "Niet voldaan:",
   "Special character included (optional)": "Speciaal teken toegevoegd (optioneel)",
   "Special characters are optional. Try !, @, # or $.": "Speciale tekens zijn optioneel. Probeer !, @, # of $.",
-  "{{field}} should match {{matchField}}": "{{field}} moet overeenkomen met {{matchField}}"
+  "{{field}} should match {{matchField}}": "{{field}} moet overeenkomen met {{matchField}}",
+  "Video": "Video",
+  "Unable to play video.": "Kan video niet afspelen.",
+  "Open video": "Video openen",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

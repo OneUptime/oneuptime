@@ -150,5 +150,10 @@
   "Incomplete:": "No cumplido:",
   "Special character included (optional)": "Carácter especial incluido (opcional)",
   "Special characters are optional. Try !, @, # or $.": "Los caracteres especiales son opcionales. Prueba !, @, # o $.",
-  "{{field}} should match {{matchField}}": "{{field}} debe coincidir con {{matchField}}"
+  "{{field}} should match {{matchField}}": "{{field}} debe coincidir con {{matchField}}",
+  "Video": "Vídeo",
+  "Unable to play video.": "No se puede reproducir el vídeo.",
+  "Open video": "Abrir vídeo",
+  "[video: {{alt}}]": "[vídeo: {{alt}}]",
+  "[video]": "[vídeo]"
 }

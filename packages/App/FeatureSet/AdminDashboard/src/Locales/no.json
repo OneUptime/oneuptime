@@ -4871,5 +4871,19 @@
   "Unverified": "Ikke bekreftet",
   "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Jobber som venter på et fremtidig kjøretidspunkt, inkludert planlagte gjentakende cron-jobber og forsinkede nye forsøk. Et antall som samsvarer med dine planlagte gjentakende jobber er normalt.",
   "{{count}} scheduled repeatable jobs": "{{count}} planlagte gjentakende jobber",
-  "{{count}} scheduled repeatable jobs_one": "{{count}} planlagt gjentakende jobb"
+  "{{count}} scheduled repeatable jobs_one": "{{count}} planlagt gjentakende jobb",
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
+  "Resize video": "Endre videostørrelse",
+  "Video size": "Videostørrelse",
+  "Remove video": "Fjern video",
+  "Upload Video": "Last opp video",
+  "Drop images or videos to upload": "Slipp bilder eller videoer for å laste dem opp",
+  "Drop video to upload": "Slipp videoen for å laste den opp",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tips: Lim inn, dra og slipp, eller bruk bilde- og videoknappene for å laste opp medier i teksten.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tips: Lim inn, dra og slipp, eller klikk på videoknappen for å laste opp videoer i teksten.",
+  "Click any image or video in the visual editor to resize it.": "Klikk på et bilde eller en video i den visuelle redigeringen for å endre størrelsen."
 }

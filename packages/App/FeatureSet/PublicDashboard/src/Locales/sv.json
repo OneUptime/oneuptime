@@ -150,5 +150,10 @@
   "Incomplete:": "Inte uppfyllt:",
   "Special character included (optional)": "Specialtecken inkluderat (valfritt)",
   "Special characters are optional. Try !, @, # or $.": "Specialtecken är valfria. Prova !, @, # eller $.",
-  "{{field}} should match {{matchField}}": "{{field}} måste matcha {{matchField}}"
+  "{{field}} should match {{matchField}}": "{{field}} måste matcha {{matchField}}",
+  "Video": "Video",
+  "Unable to play video.": "Det går inte att spela upp videon.",
+  "Open video": "Öppna video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

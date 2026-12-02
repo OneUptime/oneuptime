@@ -4871,5 +4871,19 @@
   "Unverified": "Niet geverifieerd",
   "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Taken die wachten op een toekomstig uitvoertijdstip, inclusief geplande herhalende cron-taken en uitgestelde nieuwe pogingen. Een aantal dat overeenkomt met uw geplande herhalende taken is normaal.",
   "{{count}} scheduled repeatable jobs": "{{count}} geplande herhalende taken",
-  "{{count}} scheduled repeatable jobs_one": "{{count}} geplande herhalende taak"
+  "{{count}} scheduled repeatable jobs_one": "{{count}} geplande herhalende taak",
+  "Video": "Video",
+  "Unable to play video.": "Kan video niet afspelen.",
+  "Open video": "Video openen",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
+  "Resize video": "Formaat van video wijzigen",
+  "Video size": "Videogrootte",
+  "Remove video": "Video verwijderen",
+  "Upload Video": "Video uploaden",
+  "Drop images or videos to upload": "Laat afbeeldingen of video's los om te uploaden",
+  "Drop video to upload": "Laat de video los om te uploaden",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Tip: plak, sleep of gebruik de afbeeldings- en videoknoppen om media in de tekst te uploaden.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tip: plak, sleep of klik op de videoknop om video's in de tekst te uploaden.",
+  "Click any image or video in the visual editor to resize it.": "Klik op een afbeelding of video in de visuele editor om het formaat te wijzigen."
 }

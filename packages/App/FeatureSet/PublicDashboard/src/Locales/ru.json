@@ -150,5 +150,10 @@
   "Incomplete:": "Не выполнено:",
   "Special character included (optional)": "Специальный символ добавлен (необязательно)",
   "Special characters are optional. Try !, @, # or $.": "Специальные символы необязательны. Попробуйте !, @, # или $.",
-  "{{field}} should match {{matchField}}": "{{field}} должно совпадать с {{matchField}}"
+  "{{field}} should match {{matchField}}": "{{field}} должно совпадать с {{matchField}}",
+  "Video": "Видео",
+  "Unable to play video.": "Не удалось воспроизвести видео.",
+  "Open video": "Открыть видео",
+  "[video: {{alt}}]": "[видео: {{alt}}]",
+  "[video]": "[видео]"
 }

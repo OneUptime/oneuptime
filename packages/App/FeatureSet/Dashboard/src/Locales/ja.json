@@ -70924,5 +70924,19 @@
   "Pause live updates · Last updated: {{time}}": "ライブ更新を一時停止 · 最終更新: {{time}}",
   "Pretty": "整形表示",
   "Resume": "再開",
-  "Selected span": "選択されたスパン"
+  "Selected span": "選択されたスパン",
+  "Video": "動画",
+  "Unable to play video.": "動画を再生できません。",
+  "Open video": "動画を開く",
+  "[video: {{alt}}]": "[動画: {{alt}}]",
+  "[video]": "[動画]",
+  "Resize video": "動画のサイズを変更",
+  "Video size": "動画サイズ",
+  "Remove video": "動画を削除",
+  "Upload Video": "動画をアップロード",
+  "Drop images or videos to upload": "画像または動画をドロップしてアップロード",
+  "Drop video to upload": "動画をドロップしてアップロード",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "ヒント: 貼り付け、ドラッグ＆ドロップ、または画像・動画ボタンで、メディアをインラインでアップロードできます。",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "ヒント: 貼り付け、ドラッグ＆ドロップ、または動画ボタンのクリックで、動画をインラインでアップロードできます。",
+  "Click any image or video in the visual editor to resize it.": "ビジュアルエディターで画像や動画をクリックするとサイズを変更できます。"
 }

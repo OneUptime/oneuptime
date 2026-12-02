@@ -150,5 +150,10 @@
   "Incomplete:": "غير مكتمل:",
   "Special character included (optional)": "تتضمن حرفًا خاصًا (اختياري)",
   "Special characters are optional. Try !, @, # or $.": "الأحرف الخاصة اختيارية. جرّب ! أو @ أو # أو $.",
-  "{{field}} should match {{matchField}}": "يجب أن يطابق {{field}} {{matchField}}"
+  "{{field}} should match {{matchField}}": "يجب أن يطابق {{field}} {{matchField}}",
+  "Video": "فيديو",
+  "Unable to play video.": "تعذّر تشغيل الفيديو.",
+  "Open video": "فتح الفيديو",
+  "[video: {{alt}}]": "[فيديو: {{alt}}]",
+  "[video]": "[فيديو]"
 }

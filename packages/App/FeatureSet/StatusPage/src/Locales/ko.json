@@ -588,5 +588,10 @@
   "The {{itemName}} could not be loaded.": "{{itemName}}을(를) 불러오지 못했습니다.",
   "Page Did Not Load": "페이지를 불러오지 못했습니다",
   "Show password": "비밀번호 표시",
-  "Hide password": "비밀번호 숨기기"
+  "Hide password": "비밀번호 숨기기",
+  "Video": "동영상",
+  "Unable to play video.": "동영상을 재생할 수 없습니다.",
+  "Open video": "동영상 열기",
+  "[video: {{alt}}]": "[동영상: {{alt}}]",
+  "[video]": "[동영상]"
 }

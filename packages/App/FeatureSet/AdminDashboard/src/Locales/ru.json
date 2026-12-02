@@ -4871,5 +4871,19 @@
   "Unverified": "Не подтверждено",
   "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Задания, ожидающие будущего времени запуска, включая запланированные повторяющиеся cron-задания и отложенные повторные попытки. Количество, совпадающее с числом запланированных повторяющихся заданий, является нормой.",
   "{{count}} scheduled repeatable jobs": "Запланированных повторяющихся заданий: {{count}}",
-  "{{count}} scheduled repeatable jobs_one": "{{count}} запланированное повторяющееся задание"
+  "{{count}} scheduled repeatable jobs_one": "{{count}} запланированное повторяющееся задание",
+  "Video": "Видео",
+  "Unable to play video.": "Не удалось воспроизвести видео.",
+  "Open video": "Открыть видео",
+  "[video: {{alt}}]": "[видео: {{alt}}]",
+  "[video]": "[видео]",
+  "Resize video": "Изменить размер видео",
+  "Video size": "Размер видео",
+  "Remove video": "Удалить видео",
+  "Upload Video": "Загрузить видео",
+  "Drop images or videos to upload": "Отпустите изображения или видео, чтобы загрузить",
+  "Drop video to upload": "Отпустите видео, чтобы загрузить",
+  "Tip: paste, drag & drop, or use the image and video buttons to upload media inline.": "Совет: вставьте, перетащите или используйте кнопки изображения и видео, чтобы загрузить медиа прямо в текст.",
+  "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Совет: вставьте, перетащите или нажмите кнопку видео, чтобы загрузить видео прямо в текст.",
+  "Click any image or video in the visual editor to resize it.": "Нажмите на любое изображение или видео в визуальном редакторе, чтобы изменить его размер."
 }

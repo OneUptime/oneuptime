@@ -150,5 +150,10 @@
   "Incomplete:": "미충족:",
   "Special character included (optional)": "특수 문자 포함됨 (선택 사항)",
   "Special characters are optional. Try !, @, # or $.": "특수 문자는 선택 사항입니다. !, @, # 또는 $를 사용해 보세요.",
-  "{{field}} should match {{matchField}}": "{{field}}은(는) {{matchField}}와(과) 일치해야 합니다"
+  "{{field}} should match {{matchField}}": "{{field}}은(는) {{matchField}}와(과) 일치해야 합니다",
+  "Video": "동영상",
+  "Unable to play video.": "동영상을 재생할 수 없습니다.",
+  "Open video": "동영상 열기",
+  "[video: {{alt}}]": "[동영상: {{alt}}]",
+  "[video]": "[동영상]"
 }
