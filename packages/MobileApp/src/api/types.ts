@@ -312,6 +312,7 @@ export interface MonitorItem {
   // null while nothing has measured the monitor yet.
   firstMeasuredAt?: string | null;
   monitoringInterval?: string | null;
+  updatedAt?: string;
   createdAt: string;
   projectId?: string;
 }

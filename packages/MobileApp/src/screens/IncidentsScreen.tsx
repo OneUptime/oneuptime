@@ -51,13 +51,18 @@ import type {
   RecordFilters,
 } from "../filters/recordFilters";
 import ListStatusScroll from "../components/ListStatusScroll";
+import ListSortButton, { type SortOption } from "../components/ListSortButton";
+import ListLoadMoreFooter from "../components/ListLoadMoreFooter";
 import { matchesSearch } from "../utils/search";
-import { getResolvedStateIds } from "../utils/resolvedState";
+import { getResolvedState, getResolvedStateIds } from "../utils/resolvedState";
 import {
   getAcknowledgedState,
   isAcknowledgedById,
 } from "../utils/acknowledgedState";
-import { useAllProjectIncidents } from "../hooks/useAllProjectIncidents";
+import {
+  DEFAULT_LIST_FETCH_LIMIT,
+  useAllProjectIncidents,
+} from "../hooks/useAllProjectIncidents";
 import { useAllProjectIncidentEpisodes } from "../hooks/useAllProjectIncidentEpisodes";
 import { useAllProjectIncidentStates } from "../hooks/useAllProjectIncidentStates";
 import { changeIncidentState } from "../api/incidents";
@@ -89,6 +94,67 @@ const PAGE_SIZE: number = 20;
 
 type Segment = "incidents" | "episodes";
 type StateFilter = "all" | "active" | "resolved";
+type IncidentSort = "newest" | "oldest" | "severity";
+
+const SORT_OPTIONS: Array<SortOption<IncidentSort>> = [
+  { key: "newest", label: "Newest" },
+  { key: "oldest", label: "Oldest" },
+  { key: "severity", label: "Severity" },
+];
+
+function getSeveritySortRank(name: string | undefined): number {
+  if (!name) {
+    return 5;
+  }
+  const lower: string = name.trim().toLowerCase();
+  if (
+    lower.includes("critical") ||
+    lower.includes("p0") ||
+    lower.includes("sev 0") ||
+    lower.includes("sev0")
+  ) {
+    return 0;
+  }
+  if (
+    lower.includes("major") ||
+    lower.includes("high") ||
+    lower.includes("p1") ||
+    lower.includes("sev 1") ||
+    lower.includes("sev1")
+  ) {
+    return 1;
+  }
+  if (
+    lower.includes("warning") ||
+    lower.includes("medium") ||
+    lower.includes("p2") ||
+    lower.includes("sev 2") ||
+    lower.includes("sev2")
+  ) {
+    return 2;
+  }
+  if (
+    lower.includes("minor") ||
+    lower.includes("low") ||
+    lower.includes("p3") ||
+    lower.includes("sev 3") ||
+    lower.includes("sev3")
+  ) {
+    return 3;
+  }
+  if (lower.includes("info")) {
+    return 4;
+  }
+  return 5;
+}
+
+function parseDateMs(value: string | undefined): number {
+  if (!value) {
+    return 0;
+  }
+  const parsed: number = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
 
 type NavProp = NativeStackNavigationProp<
   IncidentsStackParamList,
@@ -124,10 +190,6 @@ const VIEW_OPTIONS: Array<ViewOption<Segment>> = [
   },
 ];
 
-const INCIDENTS_DESCRIPTION: string = "Each incident, listed on its own.";
-const EPISODES_DESCRIPTION: string =
-  "Related incidents, grouped into episodes.";
-
 interface IncidentsScreenProps {
   embedded?: boolean;
 }
@@ -148,6 +210,22 @@ export default function IncidentsScreen({
   const [stateFilter, setStateFilter] = usePaneState<StateFilter>(
     "incidents.filter",
     "all",
+  );
+  const [sortOrder, setSortOrder] = usePaneState<IncidentSort>(
+    "incidents.sort",
+    "newest",
+  );
+  const [serverLimit, setServerLimit] = useState<number>(
+    DEFAULT_LIST_FETCH_LIMIT,
+  );
+  const [episodeServerLimit, setEpisodeServerLimit] = useState<number>(
+    DEFAULT_LIST_FETCH_LIMIT,
+  );
+  const [busyActionById, setBusyActionById] = useState<
+    Record<string, "ack" | "resolve">
+  >({});
+  const busyIdsRef: React.MutableRefObject<Set<string>> = useRef<Set<string>>(
+    new Set(),
   );
   const [refreshing, setRefreshing] = useState(false);
   const navigation: NavProp = useNavigation<NavProp>();
@@ -244,10 +322,16 @@ export default function IncidentsScreen({
 
   const {
     items: allIncidents,
+    totalCount: serverIncidentTotal,
+    hasMore: hasMoreIncidentsOnServer = false,
+    isFetching: isFetchingIncidents = false,
     isLoading,
     isError,
     refetch,
-  } = useAllProjectIncidents(recordFilters.filters);
+  } = useAllProjectIncidents(recordFilters.filters, {
+    stateFilter,
+    limit: serverLimit,
+  });
   const {
     statesMap,
     isLoading: statesLoading,
@@ -255,10 +339,16 @@ export default function IncidentsScreen({
   } = useAllProjectIncidentStates();
   const {
     items: allEpisodes,
+    totalCount: serverEpisodeTotal,
+    hasMore: hasMoreEpisodesOnServer = false,
+    isFetching: isFetchingEpisodes = false,
     isLoading: episodesLoading,
     isError: episodesError,
     refetch: refetchEpisodes,
-  } = useAllProjectIncidentEpisodes(recordFilters.filters);
+  } = useAllProjectIncidentEpisodes(recordFilters.filters, {
+    stateFilter,
+    limit: episodeServerLimit,
+  });
   const { successFeedback, errorFeedback, lightImpact } = useHaptics();
   const { showToast } = useToast();
   const queryClient: QueryClient = useQueryClient();
@@ -278,28 +368,90 @@ export default function IncidentsScreen({
   }, [statesMap]);
 
   const filteredIncidents: ProjectIncidentItem[] = useMemo(() => {
-    return allIncidents.filter((wrapped: ProjectIncidentItem) => {
-      return matchesSearch(search, [
-        wrapped.item.title,
-        wrapped.item._id,
-        wrapped.item.incidentNumber,
-        wrapped.item.incidentNumberWithPrefix,
-        wrapped.projectName,
-      ]);
-    });
-  }, [allIncidents, search]);
+    const matching: ProjectIncidentItem[] = allIncidents.filter(
+      (wrapped: ProjectIncidentItem) => {
+        return matchesSearch(search, [
+          wrapped.item.title,
+          wrapped.item._id,
+          wrapped.item.incidentNumber,
+          wrapped.item.incidentNumberWithPrefix,
+          wrapped.item.description,
+          wrapped.item.currentIncidentState?.name,
+          wrapped.item.incidentSeverity?.name,
+          wrapped.projectName,
+          ...(wrapped.item.monitors ?? []).map((monitor: { name: string }) => {
+            return monitor.name;
+          }),
+        ]);
+      },
+    );
+    if (sortOrder === "newest") {
+      return matching;
+    }
+    return [...matching].sort(
+      (a: ProjectIncidentItem, b: ProjectIncidentItem): number => {
+        if (sortOrder === "oldest") {
+          return (
+            parseDateMs(a.item.declaredAt || a.item.createdAt) -
+            parseDateMs(b.item.declaredAt || b.item.createdAt)
+          );
+        }
+        const rankDiff: number =
+          getSeveritySortRank(a.item.incidentSeverity?.name) -
+          getSeveritySortRank(b.item.incidentSeverity?.name);
+        if (rankDiff !== 0) {
+          return rankDiff;
+        }
+        return (
+          parseDateMs(b.item.declaredAt || b.item.createdAt) -
+          parseDateMs(a.item.declaredAt || a.item.createdAt)
+        );
+      },
+    );
+  }, [allIncidents, search, sortOrder]);
 
   const filteredEpisodes: ProjectIncidentEpisodeItem[] = useMemo(() => {
-    return allEpisodes.filter((wrapped: ProjectIncidentEpisodeItem) => {
-      return matchesSearch(search, [
-        wrapped.item.title,
-        wrapped.item._id,
-        wrapped.item.episodeNumber,
-        wrapped.item.episodeNumberWithPrefix,
-        wrapped.projectName,
-      ]);
-    });
-  }, [allEpisodes, search]);
+    const matching: ProjectIncidentEpisodeItem[] = allEpisodes.filter(
+      (wrapped: ProjectIncidentEpisodeItem) => {
+        return matchesSearch(search, [
+          wrapped.item.title,
+          wrapped.item._id,
+          wrapped.item.episodeNumber,
+          wrapped.item.episodeNumberWithPrefix,
+          wrapped.item.description,
+          wrapped.item.currentIncidentState?.name,
+          wrapped.item.incidentSeverity?.name,
+          wrapped.projectName,
+        ]);
+      },
+    );
+    if (sortOrder === "newest") {
+      return matching;
+    }
+    return [...matching].sort(
+      (
+        a: ProjectIncidentEpisodeItem,
+        b: ProjectIncidentEpisodeItem,
+      ): number => {
+        if (sortOrder === "oldest") {
+          return (
+            parseDateMs(a.item.declaredAt || a.item.createdAt) -
+            parseDateMs(b.item.declaredAt || b.item.createdAt)
+          );
+        }
+        const rankDiff: number =
+          getSeveritySortRank(a.item.incidentSeverity?.name) -
+          getSeveritySortRank(b.item.incidentSeverity?.name);
+        if (rankDiff !== 0) {
+          return rankDiff;
+        }
+        return (
+          parseDateMs(b.item.declaredAt || b.item.createdAt) -
+          parseDateMs(a.item.declaredAt || a.item.createdAt)
+        );
+      },
+    );
+  }, [allEpisodes, search, sortOrder]);
 
   const incidentSections: IncidentSection[] = useMemo(() => {
     const active: ProjectIncidentItem[] = [];
@@ -440,6 +592,10 @@ export default function IncidentsScreen({
   const handleAcknowledge: (wrapped: ProjectIncidentItem) => Promise<void> =
     useCallback(
       async (wrapped: ProjectIncidentItem) => {
+        const incidentId: string = wrapped.item._id;
+        if (busyIdsRef.current.has(incidentId)) {
+          return;
+        }
         const projectStates: IncidentState[] | undefined = statesMap.get(
           wrapped.projectId,
         );
@@ -449,19 +605,23 @@ export default function IncidentsScreen({
         if (!acknowledgeState) {
           return;
         }
+        busyIdsRef.current.add(incidentId);
+        setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+          return { ...prev, [incidentId]: "ack" };
+        });
         try {
           const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
             {
               type: "incident-state-change",
               projectId: wrapped.projectId,
-              incidentId: wrapped.item._id,
+              incidentId,
               incidentStateId: acknowledgeState._id,
               stateName: acknowledgeState.name,
             },
             () => {
               return changeIncidentState(
                 wrapped.projectId,
-                wrapped.item._id,
+                incidentId,
                 acknowledgeState._id,
               );
             },
@@ -482,21 +642,92 @@ export default function IncidentsScreen({
           }
         } catch {
           await errorFeedback();
-          /*
-           * A buzz is not a report. The swipe leaves no trace once the row
-           * springs back, so a responder who acknowledged from a pocket, or
-           * who simply did not register the haptic, cannot tell an
-           * acknowledge that reached the server from one that never left the
-           * handset - and the escalation policy goes on paging somebody who
-           * believes they have already taken it. The detail screens say so out
-           * loud for exactly this failure; the list has to as well. The haptic
-           * stays: it is the faster of the two signals for anyone who does
-           * feel it.
-           */
           Alert.alert(
             "Error",
             "Failed to acknowledge this incident. It is still unacknowledged.",
           );
+        } finally {
+          busyIdsRef.current.delete(incidentId);
+          setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+            const next: Record<string, "ack" | "resolve"> = { ...prev };
+            delete next[incidentId];
+            return next;
+          });
+        }
+      },
+      [
+        statesMap,
+        successFeedback,
+        errorFeedback,
+        refetch,
+        queryClient,
+        showToast,
+      ],
+    );
+
+  const handleResolve: (wrapped: ProjectIncidentItem) => Promise<void> =
+    useCallback(
+      async (wrapped: ProjectIncidentItem) => {
+        const incidentId: string = wrapped.item._id;
+        if (busyIdsRef.current.has(incidentId)) {
+          return;
+        }
+        const projectStates: IncidentState[] | undefined = statesMap.get(
+          wrapped.projectId,
+        );
+        const resolvedState: IncidentState | undefined =
+          getResolvedState(projectStates);
+        if (!resolvedState) {
+          return;
+        }
+        busyIdsRef.current.add(incidentId);
+        setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+          return { ...prev, [incidentId]: "resolve" };
+        });
+        try {
+          const outcome: ExecuteOrQueueResult = await executeOrQueueMutation(
+            {
+              type: "incident-state-change",
+              projectId: wrapped.projectId,
+              incidentId,
+              incidentStateId: resolvedState._id,
+              stateName: resolvedState.name,
+            },
+            () => {
+              return changeIncidentState(
+                wrapped.projectId,
+                incidentId,
+                resolvedState._id,
+              );
+            },
+          );
+          await successFeedback();
+          if (outcome.status === "completed") {
+            await refetch();
+            await queryClient.invalidateQueries({ queryKey: ["incidents"] });
+            showToast({
+              message: "Incident resolved",
+              tone: "success",
+            });
+          } else {
+            showToast({
+              message: "Queued — will sync when online",
+              tone: "warning",
+            });
+          }
+        } catch {
+          await errorFeedback();
+          Alert.alert(
+            "Error",
+            "Failed to resolve this incident. Please try again.",
+          );
+        } finally {
+          busyIdsRef.current.delete(incidentId);
+          setBusyActionById((prev: Record<string, "ack" | "resolve">) => {
+            const next: Record<string, "ack" | "resolve"> = { ...prev };
+            delete next[incidentId];
+            return next;
+          });
         }
       },
       [
@@ -522,9 +753,14 @@ export default function IncidentsScreen({
         return statesMap.has(wrapped.projectId);
       },
     );
+  const currentItemsLength: number =
+    segment === "incidents" ? allIncidents.length : allEpisodes.length;
+  const listError: boolean = segment === "incidents" ? isError : episodesError;
   const showError: boolean =
     (statesError && !hasStateMetadata) ||
-    (segment === "incidents" ? isError : episodesError);
+    (listError && currentItemsLength === 0);
+  const showRefreshErrorNotice: boolean =
+    listError && currentItemsLength > 0 && !(statesError && !hasStateMetadata);
 
   const hasFilters: boolean =
     search.trim().length > 0 ||
@@ -536,15 +772,34 @@ export default function IncidentsScreen({
     recordFilters.clear();
     setVisibleCount(PAGE_SIZE);
     setVisibleEpisodeCount(PAGE_SIZE);
+    setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
+    setEpisodeServerLimit(DEFAULT_LIST_FETCH_LIMIT);
   };
-  const viewDescription: string =
-    segment === "incidents" ? INCIDENTS_DESCRIPTION : EPISODES_DESCRIPTION;
+  const currentServerTotal: number =
+    segment === "incidents"
+      ? serverIncidentTotal ?? allIncidents.length
+      : serverEpisodeTotal ?? allEpisodes.length;
+  const currentHasMoreOnServer: boolean =
+    segment === "incidents"
+      ? hasMoreIncidentsOnServer
+      : hasMoreEpisodesOnServer;
+  const visibleSectionResultCount: number = (
+    segment === "incidents" ? incidentSections : episodeSections
+  ).reduce((total: number, section: { count: number }) => {
+    return total + section.count;
+  }, 0);
+  const resultCountLabel: string | undefined =
+    showLoading || showError
+      ? undefined
+      : search.trim().length === 0 && currentHasMoreOnServer
+        ? `Showing ${visibleSectionResultCount} of ${currentServerTotal}`
+        : undefined;
+
   const listHeader: React.JSX.Element = (
     <View style={{ marginBottom: spacing.xs }}>
       {!embedded ? (
         <ScreenIntro
           title="Incidents"
-          description="One place to understand what needs your response."
           action={
             <GradientButton
               testID="declare-incident-button"
@@ -558,6 +813,7 @@ export default function IncidentsScreen({
               }}
             />
           }
+          style={{ marginBottom: spacing.md }}
         />
       ) : null}
       <ViewSwitch<Segment>
@@ -569,17 +825,7 @@ export default function IncidentsScreen({
           setVisibleEpisodeCount(PAGE_SIZE);
         }}
       />
-      <Text
-        style={{
-          ...typography.footnote,
-          marginTop: spacing.sm,
-          paddingHorizontal: spacing.xs,
-          color: theme.colors.textSecondary,
-        }}
-      >
-        {viewDescription}
-      </Text>
-      <View style={{ marginTop: spacing.md }}>
+      <View style={{ marginTop: spacing.sm + 2 }}>
         <SearchFilterRow
           search={search}
           onSearch={(value: string) => {
@@ -595,8 +841,7 @@ export default function IncidentsScreen({
             recordFilters.open();
           }}
         />
-        {(segment === "incidents" ? allIncidents.length : allEpisodes.length) >=
-        100 ? (
+        {currentHasMoreOnServer || currentItemsLength >= 100 ? (
           <View
             style={{
               flexDirection: "row",
@@ -619,9 +864,13 @@ export default function IncidentsScreen({
                 color: theme.colors.textSecondary,
               }}
             >
-              {recordFilters.hasActive
-                ? `Showing the 100 newest ${segment === "incidents" ? "incidents" : "episodes"} that match your filters.`
-                : `Search covers the 100 most recent ${segment === "incidents" ? "incidents" : "episodes"}.`}
+              {currentHasMoreOnServer
+                ? recordFilters.hasActive
+                  ? `Showing ${currentItemsLength} of ${currentServerTotal} matching ${segment === "incidents" ? "incidents" : "episodes"}.`
+                  : `Showing ${currentItemsLength} of ${currentServerTotal} ${segment === "incidents" ? "incidents" : "episodes"}.`
+                : recordFilters.hasActive
+                  ? `Showing the 100 newest ${segment === "incidents" ? "incidents" : "episodes"} that match your filters.`
+                  : `Search covers the 100 most recent ${segment === "incidents" ? "incidents" : "episodes"}.`}
             </Text>
           </View>
         ) : null}
@@ -631,6 +880,15 @@ export default function IncidentsScreen({
           <QueryErrorNotice
             message="Could not refresh incident states. Showing last loaded states."
             retryLabel="Retry incident states"
+            onRetry={onRefresh}
+          />
+        </View>
+      ) : null}
+      {showRefreshErrorNotice ? (
+        <View style={{ marginTop: spacing.md }}>
+          <QueryErrorNotice
+            message="Could not refresh incidents. Showing last loaded results."
+            retryLabel="Retry"
             onRetry={onRefresh}
           />
         </View>
@@ -650,16 +908,21 @@ export default function IncidentsScreen({
           setStateFilter(value);
           setVisibleCount(PAGE_SIZE);
           setVisibleEpisodeCount(PAGE_SIZE);
+          setServerLimit(DEFAULT_LIST_FETCH_LIMIT);
+          setEpisodeServerLimit(DEFAULT_LIST_FETCH_LIMIT);
         }}
         resultCount={
-          showLoading || showError
-            ? undefined
-            : (segment === "incidents"
-                ? incidentSections
-                : episodeSections
-              ).reduce((total: number, section: { count: number }) => {
-                return total + section.count;
-              }, 0)
+          showLoading || showError ? undefined : visibleSectionResultCount
+        }
+        resultCountLabel={resultCountLabel}
+        trailing={
+          !showLoading && !showError ? (
+            <ListSortButton<IncidentSort>
+              options={SORT_OPTIONS}
+              selected={sortOrder}
+              onSelect={setSortOrder}
+            />
+          ) : undefined
         }
         onReset={hasFilters ? resetFilters : undefined}
       >
@@ -683,7 +946,7 @@ export default function IncidentsScreen({
       noun={segment === "incidents" ? "incidents" : "episodes"}
       value={recordFilters.filters}
       options={recordFilters.options}
-      canFilterByMe
+      canFilterByMe={recordFilters.canFilterByMe}
       focusFacet={recordFilters.focusFacet}
       onApply={(next: RecordFilters): void => {
         /*
@@ -710,6 +973,7 @@ export default function IncidentsScreen({
   );
   const contentContainerStyle: ViewStyle = {
     padding: spacing.xl,
+    ...(embedded ? { paddingTop: spacing.md } : {}),
     paddingBottom: bottomPadding,
     ...gutters,
     flexGrow: 1,
@@ -833,6 +1097,12 @@ export default function IncidentsScreen({
                 projectStates,
                 wrapped.item.currentIncidentState?._id,
               );
+            const canResolve: boolean =
+              !isResolved &&
+              !canAcknowledge &&
+              Boolean(getResolvedState(projectStates));
+            const itemBusyAction: "ack" | "resolve" | null =
+              busyActionById[wrapped.item._id] ?? null;
             return (
               <SwipeableCard
                 actionInsetBottom={spacing.md}
@@ -846,7 +1116,16 @@ export default function IncidentsScreen({
                           return handleAcknowledge(wrapped);
                         },
                       }
-                    : undefined
+                    : canResolve
+                      ? {
+                          label: "Resolve",
+                          icon: "checkmark-done",
+                          color: theme.colors.statusSuccess,
+                          onAction: () => {
+                            return handleResolve(wrapped);
+                          },
+                        }
+                      : undefined
                 }
               >
                 <IncidentCard
@@ -857,10 +1136,18 @@ export default function IncidentsScreen({
                     projectId: wrapped.projectId,
                   })}
                   showChevron={!listPane.besideDetail}
+                  quickActionLoading={itemBusyAction}
                   onQuickAcknowledge={
                     canAcknowledge
                       ? () => {
                           void handleAcknowledge(wrapped);
+                        }
+                      : undefined
+                  }
+                  onQuickResolve={
+                    canResolve
+                      ? () => {
+                          void handleResolve(wrapped);
                         }
                       : undefined
                   }
@@ -883,6 +1170,24 @@ export default function IncidentsScreen({
               onAction={hasFilters ? resetFilters : undefined}
               icon={hasFilters ? "incidents" : "success"}
             />
+          }
+          ListFooterComponent={
+            hasMoreIncidentsOnServer ? (
+              <ListLoadMoreFooter
+                loadedCount={allIncidents.length}
+                totalCount={serverIncidentTotal ?? allIncidents.length}
+                isLoadingMore={isFetchingIncidents}
+                noun="incidents"
+                onLoadMore={() => {
+                  setServerLimit((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                  setVisibleCount((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                }}
+              />
+            ) : null
           }
           stickySectionHeadersEnabled={false}
           refreshControl={refreshControl}
@@ -957,6 +1262,24 @@ export default function IncidentsScreen({
               onAction={hasFilters ? resetFilters : undefined}
               icon="episodes"
             />
+          }
+          ListFooterComponent={
+            hasMoreEpisodesOnServer ? (
+              <ListLoadMoreFooter
+                loadedCount={allEpisodes.length}
+                totalCount={serverEpisodeTotal ?? allEpisodes.length}
+                isLoadingMore={isFetchingEpisodes}
+                noun="episodes"
+                onLoadMore={() => {
+                  setEpisodeServerLimit((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                  setVisibleEpisodeCount((prev: number) => {
+                    return prev + DEFAULT_LIST_FETCH_LIMIT;
+                  });
+                }}
+              />
+            ) : null
           }
           stickySectionHeadersEnabled={false}
           refreshControl={refreshControl}

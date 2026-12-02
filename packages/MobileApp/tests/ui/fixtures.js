@@ -399,6 +399,7 @@ async function installFixtures(page, { signedIn = true, loginMode = "normal", re
       if (stateIds?._type === "Includes") { rows = rows.filter((item) => { return stateIds.value.includes(item[idKey] ?? item[stateKey]?._id); }); }
     }
     if (body.query?.disableActiveMonitoring === true) { rows = rows.filter((item) => { return item.disableActiveMonitoring; }); }
+    if (body.query?.disableActiveMonitoring === false) { rows = rows.filter((item) => { return !item.disableActiveMonitoring; }); }
     if (body.query?.currentMonitorStatus?.isOperationalState === false) { rows = rows.filter((item) => { return !item.currentMonitorStatus?.isOperationalState; }); }
     if (!url.pathname.includes("get-list") && request.method() !== "GET") { mutations.push({ path: url.pathname, projectId, body }); }
     return reply({ data: rows.slice(Number(url.searchParams.get("skip") ?? 0), Number(url.searchParams.get("skip") ?? 0) + Number(url.searchParams.get("limit") ?? 100)), count: rows.length });

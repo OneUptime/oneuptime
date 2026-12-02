@@ -1399,20 +1399,21 @@ describe("The alerts/episodes switch", () => {
     ).toBe("Show related alerts grouped into episodes");
   });
 
-  test("the line under the switch describes the list that is showing", async () => {
+  test("the switch toggles between individual alerts and episodes without redundant filler copy", async () => {
     await renderAlertsScreen();
 
-    expect(screen.getByText("Each alert, listed on its own.")).toBeTruthy();
-    expect(
-      screen.queryByText("Related alerts, grouped into episodes."),
-    ).toBeNull();
+    expect(screen.queryByText("Each alert, listed on its own.")).toBeNull();
+    expect(screen.getByLabelText(ACTIVE_ALERT_LABEL)).toBeTruthy();
 
     await fireEvent.press(screen.getByRole("button", { name: "Episodes" }));
 
     expect(
-      screen.getByText("Related alerts, grouped into episodes."),
-    ).toBeTruthy();
-    expect(screen.queryByText("Each alert, listed on its own.")).toBeNull();
+      screen.queryByText("Related alerts, grouped into episodes."),
+    ).toBeNull();
+    expect(screen.queryByLabelText(ACTIVE_ALERT_LABEL)).toBeNull();
+    expect(isSelected(screen.getByRole("button", { name: "Episodes" }))).toBe(
+      true,
+    );
   });
 
   test("choosing the view that is already showing changes nothing", async () => {
@@ -1994,5 +1995,53 @@ describe("Drawn afresh in another pane after a fold", () => {
     expect(screen.getByRole("button", { name: "All states" })).toBeSelected();
     expect(screen.getByLabelText(ACTIVE_ALERT_LABEL)).toBeTruthy();
     expect(screen.queryByText("Certificate expiring")).toBeNull();
+  });
+});
+
+describe("Alerts quick resolve, sort & pagination (#11954)", () => {
+  test("shows Quick Resolve on an acknowledged alert and transitions it to resolved", async () => {
+    const acked: ProjectAlertItem = wrapAlert(
+      makeAlert({
+        _id: "alert-ack",
+        title: "Queue backlog",
+        currentAlertState: makeNamedEntityWithColor({
+          _id: ACKNOWLEDGED_STATE_ID,
+          name: "Acknowledged",
+        }),
+      }),
+    );
+    mockAlerts.current = alertsWith({ items: [acked] });
+    mockChangeAlertState.mockResolvedValue(undefined);
+
+    await renderAlertsScreen();
+
+    await fireEvent.press(screen.getByTestId("quick-resolve-alert-alert-ack"));
+
+    await waitFor(() => {
+      expect(mockChangeAlertState).toHaveBeenCalledWith(
+        PROJECT_ID,
+        "alert-ack",
+        RESOLVED_STATE_ID,
+      );
+    });
+  });
+
+  test("cycles sort order and renders Load more when server has additional alerts", async () => {
+    mockAlerts.current = {
+      ...alertsWith({ items: [activeAlert()] }),
+      totalCount: 150,
+      hasMore: true,
+      isFetching: false,
+    };
+    await renderAlertsScreen();
+
+    expect(screen.getByTestId("list-load-more")).toBeTruthy();
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Newest");
+    await fireEvent.press(screen.getByTestId("list-sort-button"));
+    expect(
+      screen.getByTestId("list-sort-button").props.accessibilityLabel,
+    ).toBe("Sort: Oldest");
   });
 });

@@ -30,6 +30,7 @@ function getMonitorSelect(withProjectId: boolean): Record<string, unknown> {
     _id: true,
     name: true,
     description: true,
+    updatedAt: true,
     ...rowStatusSelect,
     currentMonitorStatus: {
       _id: true,
@@ -100,16 +101,40 @@ async function postMonitorList(data: {
  * too, and Monitor issues counts none of them, so the screen a count opens
  * lists the monitors it counted (utils/monitorHealth).
  */
+export type MonitorHealthFilter = "all" | "issues" | "operational" | "disabled";
+
+function getBaseQueryForHealthFilter(
+  healthFilter: MonitorHealthFilter,
+): Record<string, unknown> {
+  switch (healthFilter) {
+    case "issues":
+      return getMonitorIssuesQuery();
+    case "disabled":
+      return getDisabledMonitorsQuery();
+    case "operational":
+      return {
+        ...getListedMonitorsQuery(),
+        disableActiveMonitoring: false,
+      };
+    case "all":
+    default:
+      return getListedMonitorsQuery();
+  }
+}
+
 export async function fetchMonitors(
   projectId: string,
   options: {
     skip?: number;
     limit?: number;
+    healthFilter?: MonitorHealthFilter;
     // The list's filters, asked of the server (api/recordFilters.ts).
     filter?: ListFilter;
   } = {},
 ): Promise<ListResponse<MonitorItem>> {
-  const { skip = 0, limit = 100, filter } = options;
+  const { skip = 0, limit = 100, healthFilter = "all", filter } = options;
+  const baseQuery: Record<string, unknown> =
+    getBaseQueryForHealthFilter(healthFilter);
 
   const post: (query: Record<string, unknown>) => Promise<AxiosResponse> = (
     query: Record<string, unknown>,
@@ -131,11 +156,11 @@ export async function fetchMonitors(
         list: "monitors",
         filters: filter.filters,
         owners: filter.owners,
-        baseQuery: getListedMonitorsQuery(),
+        baseQuery: baseQuery,
         post: post,
         limit: limit,
       })
-    : await post(getListedMonitorsQuery());
+    : await post(baseQuery);
   return response.data;
 }
 
