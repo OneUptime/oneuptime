@@ -63,8 +63,8 @@ interface MutableGracefulShutdown {
   started: Promise<void> | null;
   resolveStarted: (() => void) | null;
   signalListenersInstalled: boolean;
-  perHandlerTimeoutMs: number;
-  overallTimeoutMs: number;
+  perHandlerTimeoutMs: number | null;
+  overallTimeoutMs: number | null;
 }
 
 type ExitSpy = SpyInstance<(code?: number) => never>;
@@ -690,6 +690,14 @@ describe("GracefulShutdown", () => {
 
       expect(GracefulShutdown.getPerHandlerTimeoutMs()).toBe(12_000);
       expect(GracefulShutdown.getOverallTimeoutMs()).toBe(40_000);
+    });
+
+    test("resolves timeouts lazily on first read when uninitialized", () => {
+      internals.perHandlerTimeoutMs = null;
+      internals.overallTimeoutMs = null;
+
+      expect(GracefulShutdown.getPerHandlerTimeoutMs()).toBe(15_000);
+      expect(GracefulShutdown.getOverallTimeoutMs()).toBe(45_000);
     });
   });
 });

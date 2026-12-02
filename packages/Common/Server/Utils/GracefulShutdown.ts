@@ -158,11 +158,13 @@ export default class GracefulShutdown {
   }
 
   public static getPerHandlerTimeoutMs(): number {
-    return this.perHandlerTimeoutMs;
+    this.ensureTimeoutsLoaded();
+    return this.perHandlerTimeoutMs!;
   }
 
   public static getOverallTimeoutMs(): number {
-    return this.overallTimeoutMs;
+    this.ensureTimeoutsLoaded();
+    return this.overallTimeoutMs!;
   }
 
   /*
@@ -170,17 +172,38 @@ export default class GracefulShutdown {
    * Defaults to 15s (configurable via GRACEFUL_SHUTDOWN_HANDLER_TIMEOUT_MS)
    * so worker pods under Kubernetes terminationGracePeriodSeconds: 60 have
    * room to drain in-flight jobs before DB/Redis pools close.
+   *
+   * Resolved lazily on first read rather than at module load time so loading
+   * GracefulShutdown never touches Logger (which participates in the
+   * Logger -> Telemetry -> GracefulShutdown import cycle).
    */
-  private static perHandlerTimeoutMs: number =
-    GracefulShutdown.resolveTimeoutsFromEnv().perHandlerTimeoutMs;
+  private static perHandlerTimeoutMs: number | null = null;
 
   /*
    * Hard ceiling for the entire shutdown. Defaults to 45s (configurable via
    * GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS) so we force-exit cleanly ahead of
    * Kubernetes terminationGracePeriodSeconds: 60 instead of getting SIGKILLed.
    */
-  private static overallTimeoutMs: number =
-    GracefulShutdown.resolveTimeoutsFromEnv().overallTimeoutMs;
+  private static overallTimeoutMs: number | null = null;
+
+  private static ensureTimeoutsLoaded(): void {
+    if (this.perHandlerTimeoutMs !== null && this.overallTimeoutMs !== null) {
+      return;
+    }
+
+    const resolved: {
+      perHandlerTimeoutMs: number;
+      overallTimeoutMs: number;
+    } = this.resolveTimeoutsFromEnv();
+
+    if (this.perHandlerTimeoutMs === null) {
+      this.perHandlerTimeoutMs = resolved.perHandlerTimeoutMs;
+    }
+
+    if (this.overallTimeoutMs === null) {
+      this.overallTimeoutMs = resolved.overallTimeoutMs;
+    }
+  }
 
   /*
    * Register a cleanup callback to run on SIGTERM / SIGINT. Registering by a
@@ -241,12 +264,13 @@ export default class GracefulShutdown {
       `GracefulShutdown: received ${signal}. Draining ${this.handlers.length} handler(s)...`,
     );
 
+    const overallTimeoutMs: number = this.getOverallTimeoutMs();
     const forceExitTimer: ReturnType<typeof setTimeout> = setTimeout(() => {
       logger.error(
-        `GracefulShutdown: exceeded ${this.overallTimeoutMs}ms overall deadline. Forcing exit.`,
+        `GracefulShutdown: exceeded ${overallTimeoutMs}ms overall deadline. Forcing exit.`,
       );
       return process.exit(1);
-    }, this.overallTimeoutMs);
+    }, overallTimeoutMs);
 
     // Don't let this timer keep the event loop alive on its own.
     forceExitTimer.unref();
@@ -288,13 +312,14 @@ export default class GracefulShutdown {
 
     let timer: ReturnType<typeof setTimeout> | null = null;
 
+    const perHandlerTimeoutMs: number = this.getPerHandlerTimeoutMs();
     const timeout: Promise<void> = new Promise<void>((resolve: () => void) => {
       timer = setTimeout(() => {
         logger.warn(
-          `GracefulShutdown: handler "${handler.name}" exceeded ${this.perHandlerTimeoutMs}ms. Moving on.`,
+          `GracefulShutdown: handler "${handler.name}" exceeded ${perHandlerTimeoutMs}ms. Moving on.`,
         );
         return resolve();
-      }, this.perHandlerTimeoutMs);
+      }, perHandlerTimeoutMs);
       timer.unref();
     });
 
