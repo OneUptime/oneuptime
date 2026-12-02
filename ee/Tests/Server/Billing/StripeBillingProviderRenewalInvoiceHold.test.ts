@@ -325,7 +325,7 @@ describe("StripeBillingProvider.handleWebhookEvent - renewal hold", () => {
 
     jest
       .spyOn(renewalHoldOf(provider), "review")
-      .mockImplementation((): Promise<void> => {
+      .mockImplementation((): Promise<RenewalReviewOutcome> => {
         throw new Error("thrown synchronously");
       });
 
