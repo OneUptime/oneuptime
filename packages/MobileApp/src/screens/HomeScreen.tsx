@@ -33,6 +33,10 @@ import {
 import { useAllProjectCounts } from "../hooks/useAllProjectCounts";
 import { useSecurityCaseCounts } from "../hooks/useSecurityCases";
 import {
+  useScheduledMaintenanceSummary,
+  type UseScheduledMaintenanceSummaryResult,
+} from "../hooks/useScheduledMaintenance";
+import {
   useHomeUrgentItems,
   type HomeUrgentItem,
 } from "../hooks/useHomeUrgentItems";
@@ -354,6 +358,33 @@ export default function HomeScreen(): React.JSX.Element {
   const awaitingApproval: number = securityCounts.awaitingApprovalCount ?? 0;
 
   /*
+   * Active and upcoming scheduled maintenance windows: calm info row under
+   * Service health, hidden when the product is switched off or inaccessible.
+   */
+  const maintenanceSummary: UseScheduledMaintenanceSummaryResult =
+    useScheduledMaintenanceSummary();
+  const maintenanceKnown: boolean =
+    !maintenanceSummary.isLoading && !maintenanceSummary.isError;
+  const maintenanceSubtitle: string | undefined = useMemo(():
+    | string
+    | undefined => {
+    if (!maintenanceKnown) {
+      return undefined;
+    }
+    const { ongoingCount, upcomingCount } = maintenanceSummary;
+    if (ongoingCount > 0 && upcomingCount > 0) {
+      return `${ongoingCount} ongoing · ${upcomingCount} upcoming`;
+    }
+    if (ongoingCount > 0) {
+      return `${ongoingCount} ongoing`;
+    }
+    if (upcomingCount > 0) {
+      return `${upcomingCount} upcoming`;
+    }
+    return "None active or upcoming";
+  }, [maintenanceKnown, maintenanceSummary]);
+
+  /*
    * The Home card used to count assignments. A count is not what somebody
    * checking their phone at 7am wants to know - whether they are on, and for
    * how much longer, is - so the card leads with the duty state and the
@@ -508,6 +539,7 @@ export default function HomeScreen(): React.JSX.Element {
         refetchOnCall(),
         checkSsoStatus(),
         securityCounts.refetch(),
+        maintenanceSummary.refetch(),
         refetchUrgentItems(),
       ]);
       setLastRefreshedAt(new Date().toISOString());
@@ -942,6 +974,30 @@ export default function HomeScreen(): React.JSX.Element {
             });
           }}
         />
+        {maintenanceSummary.isAvailable ? (
+          <CountRow
+            testID="home-row-scheduled-maintenance"
+            count={maintenanceSummary.totalActiveCount}
+            label="Active & upcoming maintenance"
+            subtitle={maintenanceSubtitle}
+            iconColor={theme.colors.statusInfo}
+            highlightColor={
+              maintenanceSummary.ongoingCount > 0
+                ? theme.colors.statusInfo
+                : undefined
+            }
+            iconName="calendar-outline"
+            known={maintenanceKnown}
+            accessibilityHint="Opens scheduled maintenance windows"
+            onPress={() => {
+              return navigation.navigate("Monitors", {
+                screen: "ScheduledMaintenanceList",
+                initial: false,
+                params: { initialFilter: "all" },
+              });
+            }}
+          />
+        ) : null}
       </ListGroup>
     </View>
   ) : null;

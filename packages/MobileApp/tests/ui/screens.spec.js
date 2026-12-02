@@ -257,3 +257,26 @@ test.describe("in dark mode", () => {
     await capture(page, "settings-dark", testInfo);
   });
 });
+
+test("scheduled maintenance list and detail from Home", async ({ page }, testInfo) => {
+  const { mutations } = await installFixtures(page);
+  await page.goto("/");
+  await expect(page.getByText("Overview", { exact: true })).toBeVisible();
+  const maintenanceRow = page.getByTestId("home-row-scheduled-maintenance");
+  await expect(maintenanceRow).toBeVisible();
+  await expect(maintenanceRow).toContainText("1 ongoing · 1 upcoming");
+  await maintenanceRow.click();
+
+  await expect(page.getByText("Primary PostgreSQL 17 Upgrade", { exact: true })).toBeVisible();
+  await expect(page.getByText("Edge TLS Certificate Rotation", { exact: true })).toBeVisible();
+  await capture(page, "scheduled-maintenance-list", testInfo);
+
+  await page.getByTestId("maintenance-card-sm-1").click();
+  await expect(page.getByText("Maintenance in progress", { exact: true })).toBeVisible();
+  await expect(page.getByText("Acme Public Status", { exact: true })).toBeVisible();
+  await capture(page, "scheduled-maintenance-detail", testInfo);
+
+  await page.getByRole("button", { name: "Mark maintenance completed", exact: true }).click();
+  await expect(page.getByText("Maintenance completed", { exact: true })).toBeVisible();
+  expect(mutations.some((m) => m.path === "/api/scheduled-maintenance-state-timeline")).toBe(true);
+});

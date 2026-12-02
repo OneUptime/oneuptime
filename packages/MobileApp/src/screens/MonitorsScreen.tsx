@@ -60,6 +60,10 @@ import { matchesSearch } from "../utils/search";
 import { getMonitorHealth, type MonitorHealth } from "../utils/monitorHealth";
 import { DEFAULT_LIST_FETCH_LIMIT } from "../hooks/useAllProjectIncidents";
 import { useAllProjectMonitors } from "../hooks/useAllProjectMonitors";
+import {
+  useScheduledMaintenanceSummary,
+  type UseScheduledMaintenanceSummaryResult,
+} from "../hooks/useScheduledMaintenance";
 import { useHaptics } from "../hooks/useHaptics";
 import { useNow } from "../hooks/useNow";
 import MonitorCard from "../components/MonitorCard";
@@ -461,6 +465,8 @@ export default function MonitorsScreen(): React.JSX.Element {
     limit: serverLimit,
   });
   const { lightImpact } = useHaptics();
+  const maintenanceSummary: UseScheduledMaintenanceSummaryResult =
+    useScheduledMaintenanceSummary();
   // When a first result turns overdue, its row says so without a reload.
   const now: number = useNow();
   const lastAllCountsRef: React.MutableRefObject<MonitorCounts | null> =
@@ -630,11 +636,11 @@ export default function MonitorsScreen(): React.JSX.Element {
     setVisibleCount(PAGE_SIZE);
     setRefreshing(true);
     try {
-      await refetch();
+      await Promise.all([refetch(), maintenanceSummary.refetch()]);
     } finally {
       setRefreshing(false);
     }
-  }, [refetch, lightImpact]);
+  }, [refetch, maintenanceSummary, lightImpact]);
 
   const loadMore: () => void = useCallback(() => {
     if (visibleCount < totalCount) {
@@ -690,14 +696,97 @@ export default function MonitorsScreen(): React.JSX.Element {
     />
   );
 
+  const maintenanceButton: React.JSX.Element | null =
+    maintenanceSummary.isAvailable ? (
+      <Pressable
+        testID="monitors-maintenance-button"
+        accessibilityRole="button"
+        accessibilityLabel={
+          maintenanceSummary.totalActiveCount > 0
+            ? `Scheduled Maintenance, ${maintenanceSummary.totalActiveCount} active or upcoming`
+            : "Scheduled Maintenance"
+        }
+        accessibilityHint="Opens ongoing and upcoming maintenance windows"
+        onPress={() => {
+          lightImpact();
+          navigation.navigate("ScheduledMaintenanceList", {
+            initialFilter: "all",
+          });
+        }}
+        style={({ pressed }: { pressed: boolean }): ViewStyle => {
+          return {
+            flexDirection: "row",
+            alignItems: "center",
+            gap: spacing.xs + 2,
+            minHeight: 44,
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.xs + 2,
+            borderRadius: radius.pill,
+            borderWidth: 1,
+            borderColor:
+              maintenanceSummary.ongoingCount > 0
+                ? withAlpha(theme.colors.statusInfo, theme.dark ? 0.55 : 0.4)
+                : theme.colors.borderSubtle,
+            backgroundColor: pressed
+              ? theme.colors.backgroundTertiary
+              : maintenanceSummary.ongoingCount > 0
+                ? withAlpha(theme.colors.statusInfo, theme.dark ? 0.16 : 0.08)
+                : theme.colors.backgroundElevated,
+          };
+        }}
+      >
+        <Ionicons
+          name="calendar-outline"
+          size={16}
+          color={theme.colors.statusInfo}
+        />
+        <AppText variant="subhead" weight="600">
+          Maintenance
+        </AppText>
+        {maintenanceSummary.totalActiveCount > 0 ? (
+          <View
+            testID="monitors-maintenance-badge"
+            style={{
+              minWidth: 20,
+              paddingHorizontal: 6,
+              paddingVertical: 1,
+              borderRadius: radius.pill,
+              backgroundColor: theme.colors.statusInfo,
+              alignItems: "center",
+            }}
+          >
+            <AppText
+              variant="caption"
+              weight="700"
+              color={theme.colors.textInverse}
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {String(maintenanceSummary.totalActiveCount)}
+            </AppText>
+          </View>
+        ) : null}
+      </Pressable>
+    ) : null;
+
   const listHeader: React.JSX.Element = (
     <View style={{ marginBottom: spacing.sm }}>
       {showTitle ? (
         <ScreenIntro
           compact
           title="Monitors"
+          action={maintenanceButton}
           style={{ marginBottom: spacing.md }}
         />
+      ) : maintenanceButton ? (
+        <View
+          style={{
+            flexDirection: "row",
+            justifyContent: "flex-end",
+            marginBottom: spacing.sm,
+          }}
+        >
+          {maintenanceButton}
+        </View>
       ) : null}
       {(totalCount > 0 || Boolean(lastAllCountsRef.current)) &&
       !isLoading &&
