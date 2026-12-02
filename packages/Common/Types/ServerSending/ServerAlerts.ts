@@ -1,4 +1,9 @@
-import { InstallationHealthProbeBehind } from "../InstallationHealth/InstallationHealth";
+import {
+  InstallationHealthProbeBehind,
+  InstallationHealthValkeySnapshot,
+  POSTGRES_CONNECTIONS_FIX_PERCENT,
+  VALKEY_MEMORY_FIX_PERCENT,
+} from "../InstallationHealth/InstallationHealth";
 import { JSONObject } from "../JSON";
 import ProbeBehindUtil, {
   ProbeBehindBy,
@@ -71,6 +76,45 @@ export enum ServerAlertSubject {
   GlobalProbesBehind = "globalProbesBehind",
   // App replicas refusing the probes their work (#11323).
   ProbeWorkRefused = "probeWorkRefused",
+  // Valkey / Queue Valkey under critical memory, eviction, or wrong policy (#12025).
+  ValkeyPressure = "valkeyPressure",
+  // PostgreSQL connections near max_connections (#12025).
+  PostgresConnections = "postgresConnections",
+  // ClickHouse refusing telemetry inserts under backpressure (#12025).
+  ClickhouseBackpressure = "clickhouseBackpressure",
+}
+
+export interface ServerAlertValkeySnapshot
+  extends InstallationHealthValkeySnapshot {
+  memoryUtilizationPercent?: number | null | undefined;
+}
+
+export interface ServerAlertValkeySignal {
+  isFailing: boolean;
+  // "Valkey" or "Queue Valkey" when failing.
+  instance?: string | undefined;
+  // Concise reason included in the SMS/push/email alert body.
+  reason?: string | undefined;
+}
+
+export interface ServerAlertPostgresConnectionsSignal {
+  isFailing: boolean;
+  activeConnections?: number | undefined;
+  maxConnections?: number | undefined;
+  utilizationPercent?: number | undefined;
+}
+
+export interface ServerAlertClickhouseBackpressureSignal {
+  isFailing: boolean;
+}
+
+export interface ServerAlertClusterSignals {
+  valkeyPressure?: ServerAlertValkeySignal | null | undefined;
+  postgresConnections?: ServerAlertPostgresConnectionsSignal | null | undefined;
+  clickhouseBackpressure?:
+    | ServerAlertClickhouseBackpressureSignal
+    | null
+    | undefined;
 }
 
 export enum ServerAlertCondition {
@@ -191,6 +235,9 @@ const SUBJECTS: ReadonlyArray<ServerAlertSubject> = [
   ServerAlertSubject.GlobalProbes,
   ServerAlertSubject.GlobalProbesBehind,
   ServerAlertSubject.ProbeWorkRefused,
+  ServerAlertSubject.ValkeyPressure,
+  ServerAlertSubject.PostgresConnections,
+  ServerAlertSubject.ClickhouseBackpressure,
 ];
 
 // The server's own channel each alert channel goes out through.
@@ -264,6 +311,110 @@ export default class ServerAlertsUtil {
   }
 
   /*
+   * Evaluate primary and optional Queue Valkey snapshots for critical
+   * Day 2 pressure: wrong eviction policy (not noeviction), >=90% memory
+   * utilization, or evicted keys > 0. Returns null when neither Valkey
+   * snapshot was read.
+   */
+  public static evaluateValkeyPressure(data: {
+    primary?: ServerAlertValkeySnapshot | null | undefined;
+    queue?: ServerAlertValkeySnapshot | null | undefined;
+  }): ServerAlertValkeySignal | null {
+    const entries: Array<{
+      instance: string;
+      snapshot: ServerAlertValkeySnapshot;
+    }> = [];
+
+    if (data.primary) {
+      entries.push({ instance: "Valkey", snapshot: data.primary });
+    }
+
+    if (data.queue) {
+      entries.push({ instance: "Queue Valkey", snapshot: data.queue });
+    }
+
+    if (entries.length === 0) {
+      return null;
+    }
+
+    for (const entry of entries) {
+      const policy: string = (entry.snapshot.maxMemoryPolicy || "").trim();
+
+      if (
+        policy &&
+        policy.toLowerCase() !== "noeviction" &&
+        policy.toLowerCase() !== "unknown"
+      ) {
+        return {
+          isFailing: true,
+          instance: entry.instance,
+          reason: `maxmemory-policy is ${policy}, not noeviction`,
+        };
+      }
+
+      const usedBytes: number = entry.snapshot.usedMemoryInBytes ?? 0;
+      const maxBytes: number = entry.snapshot.maxMemoryInBytes ?? 0;
+
+      const usedPercent: number | null =
+        entry.snapshot.memoryUtilizationPercent !== null &&
+        entry.snapshot.memoryUtilizationPercent !== undefined
+          ? entry.snapshot.memoryUtilizationPercent
+          : maxBytes > 0
+            ? (usedBytes / maxBytes) * 100
+            : null;
+
+      if (usedPercent !== null && usedPercent >= VALKEY_MEMORY_FIX_PERCENT) {
+        return {
+          isFailing: true,
+          instance: entry.instance,
+          reason: `memory is at ${Math.round(usedPercent)}% of its limit`,
+        };
+      }
+
+      const evictedKeys: number = entry.snapshot.evictedKeys ?? 0;
+
+      if (evictedKeys > 0) {
+        return {
+          isFailing: true,
+          instance: entry.instance,
+          reason: `${evictedKeys} keys have been evicted`,
+        };
+      }
+    }
+
+    return { isFailing: false };
+  }
+
+  /*
+   * Evaluate PostgreSQL active vs max_connections against the critical Fix
+   * threshold (>=90%). Returns null when connection counts could not be read.
+   */
+  public static evaluatePostgresConnections(
+    data:
+      | {
+          activeConnections: number;
+          maxConnections: number;
+        }
+      | null
+      | undefined,
+  ): ServerAlertPostgresConnectionsSignal | null {
+    if (!data || data.maxConnections <= 0) {
+      return null;
+    }
+
+    const utilizationPercent: number = Math.round(
+      (data.activeConnections / data.maxConnections) * 100,
+    );
+
+    return {
+      isFailing: utilizationPercent >= POSTGRES_CONNECTIONS_FIX_PERCENT,
+      activeConnections: data.activeConnections,
+      maxConnections: data.maxConnections,
+      utilizationPercent,
+    };
+  }
+
+  /*
    * Where a thing stands now, or null when there is nothing to say of it:
    * email not set up, or not tried since its settings changed; a server
    * with no global probes; global probes behind that could not be read, or
@@ -279,13 +430,46 @@ export default class ServerAlertsUtil {
    * refuses, working once none is in an episode, and nothing to say in
    * between - one stopped refusing less than REFUSAL_EPISODE_QUIET_MS ago
    * - so what was last told stands (see the top of this file).
+   *
+   * clusterSignals: Valkey pressure, PostgreSQL connection saturation, and
+   * ClickHouse insert backpressure; any unread signal is null or omitted.
    */
   public static getCondition(
     subject: ServerAlertSubject,
     answer: ServerSendingStatusAnswer,
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null,
     probeWorkRefusals?: ProbeWorkRefusals | null,
+    clusterSignals?: ServerAlertClusterSignals | null,
   ): ServerAlertCondition | null {
+    if (subject === ServerAlertSubject.ValkeyPressure) {
+      if (!clusterSignals?.valkeyPressure) {
+        return null;
+      }
+
+      return clusterSignals.valkeyPressure.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
+    if (subject === ServerAlertSubject.PostgresConnections) {
+      if (!clusterSignals?.postgresConnections) {
+        return null;
+      }
+
+      return clusterSignals.postgresConnections.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
+
+    if (subject === ServerAlertSubject.ClickhouseBackpressure) {
+      if (!clusterSignals?.clickhouseBackpressure) {
+        return null;
+      }
+
+      return clusterSignals.clickhouseBackpressure.isFailing
+        ? ServerAlertCondition.Failing
+        : ServerAlertCondition.Working;
+    }
     if (subject === ServerAlertSubject.ProbeWorkRefused) {
       if (!probeWorkRefusals) {
         return null;
@@ -398,6 +582,8 @@ export default class ServerAlertsUtil {
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null;
     // The App replicas refusing probe work; left out: not read.
     probeWorkRefusals?: ProbeWorkRefusals | null;
+    // Cluster outage signals (Valkey, PostgreSQL, ClickHouse); left out: not read.
+    clusterSignals?: ServerAlertClusterSignals | null;
   }): ServerAlertPlan {
     const state: ServerAlertState = { ...data.state };
     const messages: Array<ServerAlertMessage> = [];
@@ -410,6 +596,7 @@ export default class ServerAlertsUtil {
           data.answer,
           data.globalProbesBehind,
           data.probeWorkRefusals,
+          data.clusterSignals,
         );
 
       if (!condition) {
@@ -500,10 +687,40 @@ export default class ServerAlertsUtil {
     globalProbesBehind?: Array<InstallationHealthProbeBehind> | null;
     // The App replicas refusing probe work, for that subject's words.
     probeWorkRefusals?: ProbeWorkRefusals | null;
+    // Cluster outage signals, for Valkey / PostgreSQL / ClickHouse wording.
+    clusterSignals?: ServerAlertClusterSignals | null;
     // When it is said: how long they have refused is counted to it.
     now?: Date | undefined;
   }): { title: string; body: string } {
     const server: string = data.serverName;
+
+    if (data.message.subject === ServerAlertSubject.ValkeyPressure) {
+      return ServerAlertsUtil.getValkeyPressureText({
+        condition: data.message.condition,
+        server: server,
+        signal: data.clusterSignals?.valkeyPressure || null,
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.PostgresConnections) {
+      return ServerAlertsUtil.getPostgresConnectionsText({
+        condition: data.message.condition,
+        server: server,
+        signal: data.clusterSignals?.postgresConnections || null,
+      });
+    }
+
+    if (data.message.subject === ServerAlertSubject.ClickhouseBackpressure) {
+      return data.message.condition === ServerAlertCondition.Failing
+        ? {
+            title: `ClickHouse on ${server} is refusing telemetry inserts`,
+            body: `ClickHouse on ${server} is under insert backpressure and telemetry ingestion is paused. ${BEHIND_SEE_WHY}`,
+          }
+        : {
+            title: `ClickHouse on ${server} is accepting telemetry inserts again`,
+            body: `ClickHouse on ${server} is accepting telemetry inserts again and ingestion has resumed.`,
+          };
+    }
 
     if (data.message.subject === ServerAlertSubject.ProbeWorkRefused) {
       return ServerAlertsUtil.getWorkRefusedText({
@@ -547,6 +764,58 @@ export default class ServerAlertsUtil {
           title: `Global probes of ${server} report again`,
           body: `Global probes of ${server} report again: ${reporting} of ${total}.`,
         };
+  }
+
+  private static getValkeyPressureText(data: {
+    condition: ServerAlertCondition;
+    server: string;
+    signal: ServerAlertValkeySignal | null;
+  }): { title: string; body: string } {
+    const server: string = data.server;
+
+    if (data.condition !== ServerAlertCondition.Failing) {
+      return {
+        title: `Valkey on ${server} is healthy again`,
+        body: `Valkey on ${server} is back within its memory limit with noeviction configured.`,
+      };
+    }
+
+    const instance: string = data.signal?.instance || "Valkey";
+    const reason: string | undefined = data.signal?.reason;
+
+    return {
+      title: `${instance} on ${server} is under pressure`,
+      body: reason
+        ? `${instance} on ${server} is under pressure (${reason}), risking lost background jobs and locks. ${BEHIND_SEE_WHY}`
+        : `${instance} on ${server} is under memory or eviction pressure, risking lost background jobs and locks. ${BEHIND_SEE_WHY}`,
+    };
+  }
+
+  private static getPostgresConnectionsText(data: {
+    condition: ServerAlertCondition;
+    server: string;
+    signal: ServerAlertPostgresConnectionsSignal | null;
+  }): { title: string; body: string } {
+    const server: string = data.server;
+
+    if (data.condition !== ServerAlertCondition.Failing) {
+      return {
+        title: `PostgreSQL connections on ${server} are healthy again`,
+        body: `PostgreSQL connection usage on ${server} is back within safe limits.`,
+      };
+    }
+
+    const active: number | undefined = data.signal?.activeConnections;
+    const max: number | undefined = data.signal?.maxConnections;
+    const percent: number | undefined = data.signal?.utilizationPercent;
+
+    return {
+      title: `PostgreSQL connections on ${server} are nearly full`,
+      body:
+        active !== undefined && max !== undefined && percent !== undefined
+          ? `PostgreSQL on ${server} is using ${active} of ${max} connections (${percent}%), and new queries may fail. ${BEHIND_SEE_WHY}`
+          : `PostgreSQL on ${server} is near its max_connections limit, and new queries may fail. ${BEHIND_SEE_WHY}`,
+    };
   }
 
   /*

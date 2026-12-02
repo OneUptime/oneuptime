@@ -1,6 +1,7 @@
 import ServerAlertsUtil, {
   SERVER_ALERT_MIN_INTERVAL_MS,
   ServerAlertChannel,
+  ServerAlertClusterSignals,
   ServerAlertCondition,
   ServerAlertMessage,
   ServerAlertPlan,
@@ -872,5 +873,300 @@ describe("a global probe behind", () => {
           .body,
       ).toContain("2 of 3 do not report.");
     });
+  });
+});
+
+describe("Day 2 cluster outage alerts (#12025)", () => {
+  const HEALTHY_SIGNALS: ServerAlertClusterSignals = {
+    valkeyPressure: { isFailing: false },
+    postgresConnections: {
+      isFailing: false,
+      activeConnections: 30,
+      maxConnections: 100,
+      utilizationPercent: 30,
+    },
+    clickhouseBackpressure: { isFailing: false },
+  };
+
+  const CLUSTER_WORKING_STATE: ServerAlertState = {
+    ...WORKING_STATE,
+    [ServerAlertSubject.ValkeyPressure]: told(ServerAlertCondition.Working),
+    [ServerAlertSubject.PostgresConnections]: told(
+      ServerAlertCondition.Working,
+    ),
+    [ServerAlertSubject.ClickhouseBackpressure]: told(
+      ServerAlertCondition.Working,
+    ),
+  };
+
+  test("evaluateValkeyPressure catches wrong policy, >=90% memory, and evicted keys across primary and Queue Valkey", () => {
+    expect(ServerAlertsUtil.evaluateValkeyPressure({})).toBe(null);
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: {
+          maxMemoryPolicy: "noeviction",
+          usedMemoryInBytes: 50,
+          maxMemoryInBytes: 100,
+          evictedKeys: 0,
+        },
+      }),
+    ).toEqual({ isFailing: false });
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: { maxMemoryPolicy: "allkeys-lru", evictedKeys: 0 },
+      }),
+    ).toMatchObject({
+      isFailing: true,
+      instance: "Valkey",
+      reason: expect.stringContaining("allkeys-lru"),
+    });
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: {
+          maxMemoryPolicy: "noeviction",
+          usedMemoryInBytes: 50,
+          maxMemoryInBytes: 100,
+          evictedKeys: 0,
+        },
+        queue: {
+          maxMemoryPolicy: "noeviction",
+          usedMemoryInBytes: 94,
+          maxMemoryInBytes: 100,
+          evictedKeys: 0,
+        },
+      }),
+    ).toMatchObject({
+      isFailing: true,
+      instance: "Queue Valkey",
+      reason: expect.stringContaining("94%"),
+    });
+
+    expect(
+      ServerAlertsUtil.evaluateValkeyPressure({
+        primary: {
+          maxMemoryPolicy: "noeviction",
+          usedMemoryInBytes: 40,
+          maxMemoryInBytes: 100,
+          evictedKeys: 12,
+        },
+      }),
+    ).toMatchObject({
+      isFailing: true,
+      instance: "Valkey",
+      reason: expect.stringContaining("12"),
+    });
+  });
+
+  test("evaluatePostgresConnections flags >=90% of max_connections and returns null when unreadable", () => {
+    expect(ServerAlertsUtil.evaluatePostgresConnections(null)).toBe(null);
+    expect(
+      ServerAlertsUtil.evaluatePostgresConnections({
+        activeConnections: 10,
+        maxConnections: 0,
+      }),
+    ).toBe(null);
+
+    expect(
+      ServerAlertsUtil.evaluatePostgresConnections({
+        activeConnections: 89,
+        maxConnections: 100,
+      }),
+    ).toEqual({
+      isFailing: false,
+      activeConnections: 89,
+      maxConnections: 100,
+      utilizationPercent: 89,
+    });
+
+    expect(
+      ServerAlertsUtil.evaluatePostgresConnections({
+        activeConnections: 92,
+        maxConnections: 100,
+      }),
+    ).toEqual({
+      isFailing: true,
+      activeConnections: 92,
+      maxConnections: 100,
+      utilizationPercent: 92,
+    });
+  });
+
+  test("first look only notes where cluster signals stand and sends nothing", () => {
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: WORKING_STATE,
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: {
+        valkeyPressure: { isFailing: true, instance: "Valkey" },
+        postgresConnections: { isFailing: true },
+        clickhouseBackpressure: { isFailing: true },
+      },
+    });
+
+    expect(plan.messages).toEqual([]);
+    expect(plan.hasStateChanged).toBe(true);
+    expect(plan.state[ServerAlertSubject.ValkeyPressure]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+    expect(plan.state[ServerAlertSubject.PostgresConnections]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+    expect(plan.state[ServerAlertSubject.ClickhouseBackpressure]?.told).toBe(
+      ServerAlertCondition.Failing,
+    );
+  });
+
+  test("working -> failing transitions alert via Push, SMS, and Admin Notification Email", () => {
+    const signals: ServerAlertClusterSignals = {
+      valkeyPressure: {
+        isFailing: true,
+        instance: "Queue Valkey",
+        reason: "memory is at 95% of its limit",
+      },
+      postgresConnections: {
+        isFailing: true,
+        activeConnections: 92,
+        maxConnections: 100,
+        utilizationPercent: 92,
+      },
+      clickhouseBackpressure: { isFailing: true },
+    };
+
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: CLUSTER_WORKING_STATE,
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: signals,
+    });
+
+    expect(plan.messages).toEqual([
+      {
+        subject: ServerAlertSubject.ValkeyPressure,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+      {
+        subject: ServerAlertSubject.PostgresConnections,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+      {
+        subject: ServerAlertSubject.ClickhouseBackpressure,
+        condition: ServerAlertCondition.Failing,
+        channels: [
+          ServerAlertChannel.Push,
+          ServerAlertChannel.SMS,
+          ServerAlertChannel.Email,
+        ],
+      },
+    ]);
+
+    for (const msg of plan.messages) {
+      const text: { title: string; body: string } = ServerAlertsUtil.getText({
+        message: msg,
+        serverName: "oneuptime.acme.io",
+        probes: { total: 2, reporting: 2 },
+        clusterSignals: signals,
+      });
+
+      expect(text.title).toContain("oneuptime.acme.io");
+      expect(text.body).toContain("OneUptime Health");
+      expect(text.body.length).toBeLessThanOrEqual(200);
+    }
+  });
+
+  test("failing -> working recovery respects the 1-hour rate limit and sends recovery text", () => {
+    const recentFailing: ServerAlertState = {
+      ...WORKING_STATE,
+      [ServerAlertSubject.ValkeyPressure]: told(
+        ServerAlertCondition.Failing,
+        20,
+      ),
+      [ServerAlertSubject.PostgresConnections]: told(
+        ServerAlertCondition.Failing,
+        61,
+      ),
+      [ServerAlertSubject.ClickhouseBackpressure]: told(
+        ServerAlertCondition.Failing,
+        61,
+      ),
+    };
+
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state: recentFailing,
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: HEALTHY_SIGNALS,
+    });
+
+    // ValkeyPressure waited (<1h); PostgresConnections and ClickhouseBackpressure recovered (>1h).
+    expect(
+      plan.messages.map((m: ServerAlertMessage): ServerAlertSubject => {
+        return m.subject;
+      }),
+    ).toEqual([
+      ServerAlertSubject.PostgresConnections,
+      ServerAlertSubject.ClickhouseBackpressure,
+    ]);
+
+    const pgRecovery: { title: string; body: string } =
+      ServerAlertsUtil.getText({
+        message: plan.messages[0]!,
+        serverName: "oneuptime.acme.io",
+        probes: null,
+        clusterSignals: HEALTHY_SIGNALS,
+      });
+    expect(pgRecovery.title).toContain("healthy again");
+
+    const chRecovery: { title: string; body: string } =
+      ServerAlertsUtil.getText({
+        message: plan.messages[1]!,
+        serverName: "oneuptime.acme.io",
+        probes: null,
+        clusterSignals: HEALTHY_SIGNALS,
+      });
+    expect(chRecovery.title).toContain("accepting telemetry inserts again");
+  });
+
+  test("null/unread cluster signals say nothing and leave saved state unchanged", () => {
+    const state: ServerAlertState = {
+      ...CLUSTER_WORKING_STATE,
+      [ServerAlertSubject.ValkeyPressure]: told(
+        ServerAlertCondition.Failing,
+        90,
+      ),
+    };
+
+    const plan: ServerAlertPlan = ServerAlertsUtil.plan({
+      answer: answer(),
+      state,
+      settings: EVERYWHERE,
+      now: NOW,
+      clusterSignals: {
+        valkeyPressure: null,
+        postgresConnections: null,
+        clickhouseBackpressure: null,
+      },
+    });
+
+    expect(plan.messages).toEqual([]);
+    expect(plan.hasStateChanged).toBe(false);
+    expect(ServerAlertsUtil.readState(ServerAlertsUtil.toJSON(state))).toEqual(
+      state,
+    );
   });
 });
