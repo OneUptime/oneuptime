@@ -1,4 +1,4 @@
-<main class="py-12">
+<div class="py-12">
    <article class="prose">
       <!-- Hero Section -->
       <div class="mb-10">
@@ -28,15 +28,21 @@
                <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">limit</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.limitDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">skip</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.skipDescription') %></dd>
                      </dl>
                   </li>
@@ -48,29 +54,41 @@
                <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">data</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeJsonArray') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.dataDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">count</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.countDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">limit</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.limitDescription') %></dd>
                      </dl>
                   </li>
                   <li class="m-0 px-4 py-3">
                      <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
+                        <dt class="sr-only"><%= t('ui.srName') %></dt>
                         <dd><code class="inline-code">skip</code></dd>
+                        <dt class="sr-only"><%= t('ui.srType') %></dt>
                         <dd class="font-mono text-xs text-ink-subtle"><%= t('pages.pagination.typeNumber') %></dd>
+                        <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                         <dd class="w-full flex-none text-sm text-ink-muted"><%= t('pages.pagination.skipDescription') %></dd>
                      </dl>
                   </li>
@@ -78,9 +96,9 @@
             </div>
          </div>
          <div class="[&amp;>:first-child]:mt-0 [&amp;>:last-child]:mb-0 2xl:sticky 2xl:top-20">
-            <%- include('../partials/code', {title: t('pages.pagination.exampleRequestTitle'), requestUrl: "/api/monitor/get-list?skip=0&limit=3", requestType: "POST", code: pageData.requestCode }) -%>
+            <%- include('../partials/code', {title: t('pages.pagination.exampleRequestTitle'), requestUrl: "/api/monitor/get-list?skip=0&limit=3", requestType: "POST", code: pageData.requestCode, language: "http" }) -%>
             <%- include('../partials/code', {title: t('pages.pagination.exampleResponseTitle'), requestUrl: "", requestType: "", code: pageData.responseCode }) -%>
          </div>
       </div>
    </article>
-</main>
+</div>

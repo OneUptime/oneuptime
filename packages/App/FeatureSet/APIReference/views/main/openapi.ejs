@@ -1,4 +1,4 @@
-<main class="py-16">
+<div class="py-12">
     <article class="prose ">
         <h1><%= t('pages.openapi.title') %></h1>
         <p class="lead"><%= t('pages.openapi.intro') %></p>
@@ -36,6 +36,7 @@
                             <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
                                 <dt class="sr-only"><%= t('ui.srEndpoint') %></dt>
                                 <dd><code class="inline-code"><%= pageData.hostUrl %>api/openapi/spec?group=<%= group.key %></code></dd>
+                                <dt class="sr-only"><%= t('ui.srName') %></dt>
                                 <dd class="text-xs font-semibold text-ink"><bdi><%= group.title %></bdi></dd>
                                 <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                                 <dd class="w-full flex-none text-sm text-ink-muted"><bdi><%= group.description %></bdi></dd>
@@ -76,4 +77,4 @@
             </div>
         </div>
     </article>
-</main>
+</div>

@@ -1,22 +1,9 @@
 <%#
    Light / dark / system, cycled in that order. The icon that is visible is
-   chosen by CSS from data-theme-preference on <html>, which the bootstrap
-   script in head.ejs sets before first paint - so the button is never briefly
-   showing the wrong state.
+   chosen by CSS (in styles.ejs) from data-theme-preference on <html>, which
+   the bootstrap script in head.ejs sets before first paint - so the button is
+   never briefly showing the wrong state.
 -%>
-<style>
-   [data-theme-preference="light"] .theme-icon-light,
-   [data-theme-preference="dark"] .theme-icon-dark,
-   [data-theme-preference="system"] .theme-icon-system {
-      display: block;
-   }
-
-   .theme-icon-light,
-   .theme-icon-dark,
-   .theme-icon-system {
-      display: none;
-   }
-</style>
 <button type="button" id="theme-toggle"
    class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-ink-subtle transition-colors hover:bg-surface-soft hover:text-ink"
    aria-label="<%= t('ui.toggleTheme') %>" title="<%= t('ui.toggleTheme') %>">

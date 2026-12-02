@@ -25,7 +25,7 @@ const DataTypesByPath: Dictionary<DataTypeDocumentation> =
  * Matches patterns like "See MonitorStep", "See CriteriaFilter, CheckOn, and FilterType"
  * and converts them to clickable links.
  */
-function linkifyDescription(text: string): string {
+export function linkifyDescription(text: string, lang: string = "en"): string {
   // Escape HTML entities first
   let escaped: string = text
     .replace(/&/g, "&amp;")
@@ -50,7 +50,7 @@ function linkifyDescription(text: string): string {
     const regex: RegExp = new RegExp(`\\b${typeName}\\b`, "g");
     escaped = escaped.replace(
       regex,
-      `<a href="/reference/${path}" class="text-indigo-600 hover:text-indigo-700 hover:underline font-medium">${typeName}</a>`,
+      `<a href="/reference/${lang}/${path}" class="text-accent hover:text-accent-strong hover:underline font-medium">${typeName}</a>`,
     );
   }
 
@@ -3521,7 +3521,7 @@ export default class ServiceHandler {
       (prop: DataTypeProperty) => {
         return {
           ...prop,
-          description: linkifyDescription(prop.description),
+          description: linkifyDescription(prop.description, ctx.lang),
         };
       },
     );
@@ -3530,7 +3530,7 @@ export default class ServiceHandler {
       (val: DataTypeValue) => {
         return {
           ...val,
-          description: linkifyDescription(val.description),
+          description: linkifyDescription(val.description, ctx.lang),
         };
       },
     );
@@ -3577,7 +3577,7 @@ export default class ServiceHandler {
 
     const pageData: Dictionary<unknown> = {
       title: detail.title,
-      description: linkifyDescription(detail.description),
+      description: linkifyDescription(detail.description, ctx.lang),
       isEnum: detail.isEnum,
       properties: linkedProperties,
       values: linkedValues,

@@ -1,8 +1,8 @@
-<main class="py-12">
+<div class="py-12">
     <article class="prose">
         <!-- Type Hierarchy Breadcrumb -->
         <% if (pageData.typeHierarchy && pageData.typeHierarchy.length > 0) { %>
-            <nav class="mb-6">
+            <nav class="mb-6" aria-label="<%= t('ui.typeHierarchyAria') %>">
                 <ol class="flex items-center flex-wrap gap-1 text-sm">
                     <% for (var h = 0; h < pageData.typeHierarchy.length; h++) { %>
                         <% if (h > 0) { %>
@@ -37,7 +37,7 @@
 
         <!-- At a Glance Summary Box -->
         <div class="mb-10 rounded-xl border border-line bg-surface-soft p-5">
-            <h4 class="text-xs font-semibold text-ink-subtle uppercase tracking-wider mb-3"><%= t('pages.dataType.atGlance') %></h4>
+            <h2 class="mt-0 text-xs font-semibold text-ink-subtle uppercase tracking-wider mb-3"><%= t('pages.dataType.atGlance') %></h2>
             <div class="flex flex-wrap gap-x-8 gap-y-3 text-sm">
                 <div>
                     <span class="text-ink-subtle"><%= t('pages.dataType.kind') %></span>
@@ -76,7 +76,7 @@
                 </div>
             <% } %>
 
-            <h3 id="values" class="text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.possibleValues') %></h3>
+            <h2 id="values" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.possibleValues') %></h2>
             <div class="my-6 rounded-xl border border-line bg-surface overflow-hidden">
                 <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft p-0">
                     <% for (var v = 0; v < pageData.values.length; v++) { %>
@@ -105,7 +105,7 @@
                 </div>
             <% } %>
 
-            <h3 id="properties" class="text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.propertiesLabel') %></h3>
+            <h2 id="properties" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.propertiesLabel') %></h2>
             <div class="my-6 rounded-xl border border-line bg-surface overflow-hidden">
                 <ul role="list" class="m-0 w-full list-none divide-y divide-line-soft p-0">
                     <% for (var p = 0; p < pageData.properties.length; p++) { %>
@@ -142,7 +142,7 @@
 
         <!-- JSON Example Section -->
         <div class="border-t border-line pt-8 mt-10">
-            <h3 id="example" class="text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.jsonExample') %></h3>
+            <h2 id="example" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.jsonExample') %></h2>
             <%- include('../partials/code', { title: "JSON", code: pageData.jsonExample, requestType: "", requestUrl: "" }) %>
         </div>
 
@@ -158,7 +158,7 @@
         <!-- Related Types Section -->
         <% if (pageData.relatedTypes && pageData.relatedTypes.length > 0) { %>
             <div class="border-t border-line pt-8 mt-10">
-                <h3 id="related-types" class="text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.relatedTypes') %></h3>
+                <h2 id="related-types" class="mt-0 text-base font-semibold text-ink mb-4 scroll-mt-24"><%= t('pages.dataType.relatedTypes') %></h2>
                 <div class="my-6 grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <% for (var r = 0; r < pageData.relatedTypes.length; r++) { %>
                         <a href="/reference/<%= lang %>/<%= pageData.relatedTypes[r].path %>" class="group flex items-start gap-3 rounded-xl border border-line bg-surface p-5 hover:border-accent/40 hover:shadow-sm transition-all no-underline">
@@ -181,4 +181,4 @@
         <% } %>
 
     </article>
-</main>
+</div>

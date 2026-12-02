@@ -1,4 +1,4 @@
-<main class="py-12">
+<div class="py-12">
    <article class="prose">
       <!-- Hero Section -->
       <div class="mb-10">
@@ -62,6 +62,7 @@
                title: t('pages.masterAdminApis.exampleRequestTitle'),
                requestUrl: "",
                requestType: "",
+               language: "bash",
                code: "curl --header \"ApiKey: {master-api-key}\" \\\n  " + pageData.hostUrl + "api/admin/health/overview"
             }) -%>
          </div>
@@ -77,9 +78,11 @@
             <% pageData.endpoints.forEach(function(endpoint){ %>
             <li class="m-0 px-5 py-4">
                <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-2">
-                  <dt class="sr-only"><%= t('ui.srEndpoint') %></dt>
+                  <dt class="sr-only"><%= t('ui.srType') %></dt>
                   <dd><code class="inline-flex items-center rounded-md bg-success-soft px-2 py-1 text-xs font-medium text-success ring-1 ring-inset ring-success/30">GET</code></dd>
+                  <dt class="sr-only"><%= t('ui.srEndpoint') %></dt>
                   <dd><code class="text-sm font-mono text-ink break-all"><%= pageData.basePath %><%= endpoint.path %></code></dd>
+                  <dt class="sr-only"><%= t('ui.srValue') %></dt>
                   <dd>
                      <% if(endpoint.isEnterpriseEdition){ %>
                      <span class="inline-flex items-center rounded-md bg-accent-soft px-2 py-1 text-xs font-medium text-accent ring-1 ring-inset ring-accent/25"><%= t('pages.masterAdminApis.enterpriseOnly') %></span>
@@ -87,6 +90,7 @@
                      <span class="inline-flex items-center rounded-md bg-surface-soft px-2 py-1 text-xs font-medium text-ink-muted ring-1 ring-inset ring-line"><%= t('pages.masterAdminApis.allEditions') %></span>
                      <% } %>
                   </dd>
+                  <dt class="sr-only"><%= t('ui.srDescription') %></dt>
                   <%# Drawn raw, like the page's other strings with markup: every description comes from the locale files, and some hold <code>. -%>
                   <dd class="w-full flex-none text-sm text-ink-muted mt-1"><%- t('pages.masterAdminApis.' + endpoint.key + 'Desc') %></dd>
                </dl>
@@ -157,4 +161,4 @@
       </h2>
       <p class="text-ink-muted leading-relaxed"><%- t('pages.masterAdminApis.notAvailableBody') %></p>
    </article>
-</main>
+</div>

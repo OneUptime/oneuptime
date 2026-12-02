@@ -1,11 +1,13 @@
 import {
   countMatches,
   countOccurrences,
+  DATA_TYPES_GUIDE_PAGE,
   PAGE_FIXTURES,
   PageFixture,
   renderPage,
   VIEWS_ROOT,
 } from "./ReferenceFixtures";
+import { linkifyDescription } from "../../../FeatureSet/APIReference/Service/DataTypeDetail";
 import { beforeAll, describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -127,6 +129,10 @@ describe("assets", () => {
       "/oneuptime-assets/highlight/styles/github-dark.min.css",
     );
     expect(html).toContain("/reference/fonts/InterVariable.woff2");
+    expect(html).toContain("/reference/fonts/JetBrainsMono-Regular.woff2");
+    expect(html).not.toContain(
+      "/oneuptime-assets/highlight/languages/csharp.min.js",
+    );
   });
 
   it("reaches no third-party host", async () => {
@@ -574,5 +580,71 @@ describe("template sources", () => {
     );
 
     expect(contents).not.toContain("Math.random(");
+  });
+});
+
+describe("API Reference bug & metadata regressions (#11966)", () => {
+  it("renders dynamic page-specific OG and Twitter metadata", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(html).toContain(
+      '<meta property="og:title" content="OneUptime API Reference - monitor">',
+    );
+    expect(html).toContain(
+      '<meta name="twitter:title" content="OneUptime API Reference - monitor">',
+    );
+    expect(html).not.toContain("One Complete Open-Source Observability");
+  });
+
+  it("uses language-bash for cURL code blocks and language-http for HTTP requests", async () => {
+    const authHtml: string = await renderPage(PAGE_FIXTURES["authentication"]!);
+    const paginationHtml: string = await renderPage(
+      PAGE_FIXTURES["pagination"]!,
+    );
+
+    expect(authHtml).toContain('class="language-bash"');
+    expect(paginationHtml).toContain('class="language-http"');
+  });
+
+  it("renders unique operator headings, accurate titles, and *OrNull operators on Data Types guide", async () => {
+    const html: string = await renderPage(DATA_TYPES_GUIDE_PAGE);
+
+    expect(html).not.toContain('id="example-using-cursors"');
+    for (const id of [
+      "equal-to",
+      "not-equal-to",
+      "equal-to-or-null",
+      "is-null",
+      "is-not-null",
+      "greater-than",
+      "greater-than-or-equal",
+      "greater-than-or-null",
+      "less-than",
+      "less-than-or-equal",
+      "less-than-or-null",
+      "includes",
+    ]) {
+      expect(countOccurrences(html, `id="${id}"`)).toBe(1);
+    }
+
+    expect(html).toContain("Example EqualToOrNull Request Body");
+    expect(html).toContain("Example IsNull Request Body");
+    expect(html).toContain("Example NotNull Request Body");
+    expect(html).toContain("Example GreaterThanOrNull Request Body");
+    expect(html).toContain("Example LessThanOrNull Request Body");
+    expect(html).toContain("Example Includes Request Body");
+    expect(html).not.toContain("`is null`");
+    expect(html).not.toContain("`includes`");
+  });
+
+  it("localizes linked data types in descriptions and uses theme-aware accent classes", () => {
+    const linked: string = linkifyDescription(
+      "Uses MonitorStep to configure checks.",
+      "de",
+    );
+
+    expect(linked).toContain('href="/reference/de/monitor-step"');
+    expect(linked).toContain("text-accent");
+    expect(linked).not.toContain("text-indigo-600");
   });
 });

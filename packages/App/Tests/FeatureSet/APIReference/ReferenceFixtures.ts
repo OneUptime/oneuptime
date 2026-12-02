@@ -339,12 +339,41 @@ export const DATA_TYPE_PAGE: PageFixture = {
     values: [],
     jsonExample: '{ "_type": "MonitorSteps", "value": {} }',
     relatedTypes: [],
-    typeHierarchy: [],
+    typeHierarchy: [
+      { name: "MonitorSteps", path: "monitor-steps" },
+      { name: "MonitorStep", path: "monitor-step" },
+    ],
     propertyCount: 1,
     valueCount: 0,
     jsonWrapperType: "MonitorSteps",
     jsonWrapperKeys: ["value"],
   },
+};
+
+export const DATA_TYPES_GUIDE_PAGE: PageFixture = {
+  page: "data-types",
+  slug: "data-types",
+  pageData: Object.fromEntries(
+    [
+      "select",
+      "sort",
+      "sortThroughRelation",
+      "equalTo",
+      "notEqualTo",
+      "equalToOrNull",
+      "isNull",
+      "notNull",
+      "greaterThan",
+      "greaterThanOrEqual",
+      "greaterThanOrNull",
+      "lessThan",
+      "lessThanOrEqual",
+      "lessThanOrNull",
+      "includes",
+    ].map((sample: string): [string, string] => {
+      return [`${sample}Code`, '{ "query": {} }'];
+    }),
+  ),
 };
 
 export interface RenderOptions {
