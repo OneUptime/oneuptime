@@ -65,6 +65,10 @@ import {
 import Span from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
 import Incident from "Common/Models/DatabaseModels/Incident";
+import {
+  hasOpenModalDialog,
+  shouldIgnoreGlobalKeyPress,
+} from "Common/UI/Utils/GlobalKeyboardShortcut";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import AddTelemetryToDashboardModal, {
@@ -198,6 +202,7 @@ const SPAN_SELECT: Select<Span> = {
   primaryEntityId: true,
   durationUnixNano: true,
   statusCode: true,
+  hasException: true,
   // The span's pod: its logs are read by pod and time when none carry the trace.
   k8sPodEntityKey: true,
 };
@@ -832,6 +837,24 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
       });
   }, [tree, visibility]);
 
+  // Error spans in tree order, collapsed or not, for the Prev / Next error stepper.
+  const errorSpanIds: Array<string> = useMemo(() => {
+    if (summary.errorCount === 0) {
+      return [];
+    }
+    return flattenVisibleRows(tree, EMPTY_ID_SET, null)
+      .filter((row: WaterfallRow): boolean => {
+        return row.node.span.isError;
+      })
+      .map((row: WaterfallRow): string => {
+        return row.node.span.spanId;
+      });
+  }, [tree, summary.errorCount]);
+
+  const currentErrorIndex: number = selectedSpanId
+    ? errorSpanIds.indexOf(selectedSpanId)
+    : -1;
+
   const criticalPath: CriticalPathResult | null = useMemo(() => {
     if (!showCriticalPath || waterfallSpans.length === 0) {
       return null;
@@ -1010,6 +1033,53 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
       window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
+
+  const goToError: (direction: 1 | -1) => void = useCallback(
+    (direction: 1 | -1): void => {
+      if (errorSpanIds.length === 0) {
+        return;
+      }
+      const currentIndex: number = selectedSpanId
+        ? errorSpanIds.indexOf(selectedSpanId)
+        : -1;
+      const nextIndex: number =
+        currentIndex === -1
+          ? direction === 1
+            ? 0
+            : errorSpanIds.length - 1
+          : (currentIndex + direction + errorSpanIds.length) %
+            errorSpanIds.length;
+      const targetSpanId: string = errorSpanIds[nextIndex]!;
+      if (visibility && !visibility.has(targetSpanId)) {
+        setSearchText("");
+        setSelectedServiceIds([]);
+      }
+      if (viewMode === "operations") {
+        setViewMode("waterfall");
+      }
+      selectSpan(targetSpanId);
+    },
+    [errorSpanIds, selectedSpanId, visibility, viewMode, selectSpan],
+  );
+
+  // "e" / "Shift+e" steps through error spans without hiding surrounding context.
+  useEffect(() => {
+    const onKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (shouldIgnoreGlobalKeyPress(event) || hasOpenModalDialog(document)) {
+        return;
+      }
+      if ((event.key === "e" || event.key === "E") && errorSpanIds.length > 0) {
+        event.preventDefault();
+        goToError(event.shiftKey ? -1 : 1);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [errorSpanIds.length, goToError]);
 
   const goToMatch: (direction: 1 | -1) => void = (direction: 1 | -1): void => {
     if (matchIds.length === 0) {
@@ -1618,6 +1688,55 @@ const TraceExplorer: FunctionComponent<ComponentProps> = (
                   {summary.errorCount.toLocaleString(getReaderNumberLocale())}
                 </span>
               </button>
+              {summary.errorCount > 0 && errorSpanIds.length > 0 && (
+                <div
+                  className="inline-flex items-center rounded-md border border-gray-300 bg-white text-xs text-gray-700"
+                  role="group"
+                  aria-label={translator.translateText(
+                    "Step through error spans",
+                  )}
+                  data-testid="trace-error-stepper"
+                >
+                  <button
+                    type="button"
+                    className="inline-flex items-center justify-center rounded-s-md px-1.5 py-1.5 text-gray-600 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
+                    aria-label={translator.translateText(
+                      "Previous error (Shift+E)",
+                    )}
+                    title={translator.translateText("Previous error (Shift+E)")}
+                    data-testid="trace-prev-error"
+                    onClick={() => {
+                      goToError(-1);
+                    }}
+                  >
+                    <Icon icon={IconProp.ChevronUp} className="h-3.5 w-3.5" />
+                  </button>
+                  <span
+                    className="border-x border-gray-200 px-2 py-1 text-xs font-medium tabular-nums text-gray-700"
+                    data-testid="trace-error-stepper-count"
+                    aria-live="polite"
+                  >
+                    {translator.translateTemplate("{{position}}/{{total}}", {
+                      position: translator.formatNumber(
+                        currentErrorIndex >= 0 ? currentErrorIndex + 1 : 0,
+                      ),
+                      total: translator.formatNumber(errorSpanIds.length),
+                    })}
+                  </span>
+                  <button
+                    type="button"
+                    className="inline-flex items-center justify-center rounded-e-md px-1.5 py-1.5 text-gray-600 hover:bg-gray-50 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500"
+                    aria-label={translator.translateText("Next error (E)")}
+                    title={translator.translateText("Next error (E)")}
+                    data-testid="trace-next-error"
+                    onClick={() => {
+                      goToError(1);
+                    }}
+                  >
+                    <Icon icon={IconProp.ChevronDown} className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
               {viewMode === "waterfall" && (
                 <button
                   type="button"

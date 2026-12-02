@@ -419,6 +419,7 @@ const WATERFALL_WORDS: Array<string> = [
   "The same request, recorded twice (for example by the Kubernetes agent and by an SDK in the app). Shown inside the other recording so their spans read as one.",
   "Same request",
   "No spans match the current filters.",
+  "Exception event recorded on this span",
   "Expand {{name}}",
   "Collapse {{name}}",
   "{{name}} · {{duration}} · starts {{offset}}",
@@ -468,6 +469,9 @@ const TOOLBAR_WORDS: Array<string> = [
   "No span in this trace has an error status",
   "Show only spans with an error status",
   "Errors only",
+  "Step through error spans",
+  "Previous error (Shift+E)",
+  "Next error (E)",
   "Highlight the chain of spans that determined how long the trace took",
   "Critical path",
   "Critical path:",
@@ -1430,6 +1434,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.history.replaceState({}, "", "/");
   getListMock.mockReset();
   countMock.mockReset();
   serviceListMock.mockReset();
