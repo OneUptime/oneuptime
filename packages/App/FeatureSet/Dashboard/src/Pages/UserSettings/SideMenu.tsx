@@ -205,7 +205,7 @@ const DashboardSideMenu: () => ReactElement = (): ReactElement => {
     ...(workspaceSection ? [workspaceSection] : []),
   ];
 
-  return <SideMenu sections={sections} />;
+  return <SideMenu sections={sections} filterPlaceholder="Filter settings…" />;
 };
 
 export default DashboardSideMenu;

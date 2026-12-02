@@ -53,7 +53,7 @@ import Toggle from "Common/UI/Components/Toggle/Toggle";
 import API from "Common/UI/Utils/API/API";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
 import ProjectUtil from "Common/UI/Utils/Project";
-import Toast from "Common/UI/Utils/Toast";
+import Toast, { ToastAction } from "Common/UI/Utils/Toast";
 import {
   translatableTerm,
   Translator,
@@ -92,6 +92,32 @@ export interface ComponentProps {
   // The dashboard's selected project, for the Monitor Groups switch.
   currentProject?: Project | null | undefined;
 }
+
+export enum ProductsStatusFilter {
+  All = "all",
+  Shown = "shown",
+  Hidden = "hidden",
+  InUse = "in_use",
+}
+
+const STATUS_FILTER_OPTIONS: ReadonlyArray<{
+  value: ProductsStatusFilter;
+  label: string;
+}> = [
+  { value: ProductsStatusFilter.All, label: ProductsSettingsCopy.filterAll },
+  {
+    value: ProductsStatusFilter.Shown,
+    label: ProductsSettingsCopy.filterShown,
+  },
+  {
+    value: ProductsStatusFilter.Hidden,
+    label: ProductsSettingsCopy.filterHidden,
+  },
+  {
+    value: ProductsStatusFilter.InUse,
+    label: ProductsSettingsCopy.filterInUse,
+  },
+];
 
 const getCategorySlug: (items: ReadonlyArray<MoreMenuItem>) => string = (
   items: ReadonlyArray<MoreMenuItem>,
@@ -146,6 +172,10 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
   const [isHidingUnused, setIsHidingUnused] = useState<boolean>(false);
   const [isShowingAll, setIsShowingAll] = useState<boolean>(false);
   const [showAllError, setShowAllError] = useState<string>("");
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const [statusFilter, setStatusFilter] = useState<ProductsStatusFilter>(
+    ProductsStatusFilter.All,
+  );
 
   const projectId: string = ProjectUtil.getCurrentProjectId()?.toString() || "";
   const canChoose: boolean = answer.canChooseProducts;
@@ -259,8 +289,30 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
     );
   };
 
+  const createUndoAction: (previousHidden: Array<ProductKey>) => ToastAction = (
+    previousHidden: Array<ProductKey>,
+  ): ToastAction => {
+    return {
+      title:
+        translator.translateText(ProductsSettingsCopy.undoAction) || "Undo",
+      onClick: () => {
+        setShowAllError("");
+        ProjectProducts.setHiddenProducts(projectId, previousHidden)
+          .then(() => {
+            Toast.success(
+              translator.translateText(ProductsSettingsCopy.undoRestoredToast),
+            );
+          })
+          .catch((err: unknown) => {
+            setShowAllError(API.getFriendlyMessage(err));
+          });
+      },
+    };
+  };
+
   const showEveryProduct: () => Promise<void> = async (): Promise<void> => {
-    const hiddenCount: number = answer.hidden.length;
+    const previousHidden: Array<ProductKey> = [...answer.hidden];
+    const hiddenCount: number = previousHidden.length;
 
     setIsShowingAll(true);
     setShowAllError("");
@@ -270,6 +322,14 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
       ProductEvents.send(ProductEventName.AllProductsShown, {
         hidden_count: hiddenCount,
       });
+      if (hiddenCount > 0) {
+        Toast.success(
+          translator.translateText(ProductsSettingsCopy.allProductsShownToast),
+          {
+            action: createUndoAction(previousHidden),
+          },
+        );
+      }
     } catch (err) {
       setShowAllError(API.getFriendlyMessage(err));
     }
@@ -280,7 +340,8 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
   const applyPreset: (preset: ProjectProductsPreset) => Promise<void> = async (
     preset: ProjectProductsPreset,
   ): Promise<void> => {
-    const hiddenCount: number = answer.hidden.length;
+    const previousHidden: Array<ProductKey> = [...answer.hidden];
+    const hiddenCount: number = previousHidden.length;
 
     setSavingPreset(preset);
     setShowAllError("");
@@ -301,6 +362,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
         translator.translateTemplate(ProductsSettingsCopy.presetAppliedToast, {
           preset: translatableTerm(PROJECT_PRESET_LABELS[preset]),
         }),
+        {
+          action: createUndoAction(previousHidden),
+        },
       );
     } catch (err) {
       setShowAllError(API.getFriendlyMessage(err));
@@ -314,6 +378,7 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
       return;
     }
 
+    const previousHidden: Array<ProductKey> = [...answer.hidden];
     const toHide: Array<ProductKey> = [...unusedShownProducts];
 
     setIsHidingUnused(true);
@@ -329,6 +394,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
           ProductsSettingsCopy.unusedHiddenToast,
           toHide.length,
         ),
+        {
+          action: createUndoAction(previousHidden),
+        },
       );
     } catch (err) {
       setShowAllError(API.getFriendlyMessage(err));
@@ -491,6 +559,69 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
   const categories: Array<MenuCategory> = groupItemsByCategory(
     navigation.moreMenuItems,
   );
+  const normalizedQuery: string = searchQuery.trim().toLowerCase();
+  const hasActiveFilter: boolean =
+    normalizedQuery.length > 0 || statusFilter !== ProductsStatusFilter.All;
+
+  const matchesItemFilters: (
+    item: MoreMenuItem,
+    categoryTitle: string,
+  ) => boolean = (item: MoreMenuItem, categoryTitle: string): boolean => {
+    const product: ProductKey | null = getItemProduct(item);
+    if (!product) {
+      return false;
+    }
+
+    if (statusFilter === ProductsStatusFilter.Shown) {
+      if (answer.offOnServer[product] || !isShown(product)) {
+        return false;
+      }
+    } else if (statusFilter === ProductsStatusFilter.Hidden) {
+      if (answer.offOnServer[product] || isShown(product)) {
+        return false;
+      }
+    } else if (statusFilter === ProductsStatusFilter.InUse) {
+      if (answer.usage[product] !== ProductUsage.InUse) {
+        return false;
+      }
+    }
+
+    if (!normalizedQuery) {
+      return true;
+    }
+
+    const haystacks: Array<string> = [
+      item.title,
+      item.description,
+      categoryTitle,
+      ...(item.keywords || []),
+    ];
+
+    return haystacks.some((text: string): boolean => {
+      return text.toLowerCase().includes(normalizedQuery);
+    });
+  };
+
+  const filteredCategories: Array<{
+    category: MenuCategory;
+    visibleItems: Array<MoreMenuItem>;
+  }> = categories
+    .map((category: MenuCategory) => {
+      const visibleItems: Array<MoreMenuItem> = hasActiveFilter
+        ? category.items.filter((item: MoreMenuItem): boolean => {
+            return matchesItemFilters(item, category.title);
+          })
+        : category.items;
+      return { category, visibleItems };
+    })
+    .filter(
+      (entry: {
+        category: MenuCategory;
+        visibleItems: Array<MoreMenuItem>;
+      }): boolean => {
+        return !hasActiveFilter || entry.visibleItems.length > 0;
+      },
+    );
 
   const renderProduct: (item: MoreMenuItem) => ReactElement = (
     item: MoreMenuItem,
@@ -628,124 +759,249 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
               {PROJECT_PRODUCTS_PRESETS.map(renderPreset)}
             </div>
           </div>
+          <div className="flex flex-col gap-3 border-t border-gray-100 pt-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="relative min-w-0 flex-1 sm:max-w-xs">
+              <Icon
+                icon={IconProp.Search}
+                className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400"
+              />
+              <input
+                data-unsaved-changes-ignore
+                data-testid="products-settings-search"
+                type="text"
+                value={searchQuery}
+                onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+                  setSearchQuery(event.target.value);
+                }}
+                onKeyDown={(event: React.KeyboardEvent<HTMLInputElement>) => {
+                  if (event.key === "Escape" && searchQuery) {
+                    event.preventDefault();
+                    setSearchQuery("");
+                  }
+                }}
+                placeholder={translator.translateText(
+                  ProductsSettingsCopy.searchPlaceholder,
+                )}
+                aria-label={translator.translateText(
+                  ProductsSettingsCopy.searchLabel,
+                )}
+                autoComplete="off"
+                className="w-full rounded-lg border border-gray-200 bg-white py-1.5 pe-8 ps-9 text-sm text-gray-900 placeholder-gray-500 transition-colors focus:border-indigo-400 focus:outline-none focus:ring-1 focus:ring-indigo-500"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  data-testid="products-settings-search-clear"
+                  aria-label={
+                    translator.translateText("Clear search") || "Clear search"
+                  }
+                  onClick={() => {
+                    setSearchQuery("");
+                  }}
+                  className="absolute end-2 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-600 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                >
+                  <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <></>
+              )}
+            </div>
+            <div
+              role="group"
+              aria-label={translator.translateText(
+                ProductsSettingsCopy.filterByStatusLabel,
+              )}
+              data-testid="products-settings-status-filters"
+              className="flex flex-wrap items-center gap-1.5"
+            >
+              {STATUS_FILTER_OPTIONS.map(
+                (option: {
+                  value: ProductsStatusFilter;
+                  label: string;
+                }): ReactElement => {
+                  const isSelected: boolean = statusFilter === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      aria-pressed={isSelected}
+                      data-testid={`products-settings-filter-${option.value}`}
+                      onClick={() => {
+                        setStatusFilter(option.value);
+                      }}
+                      className={`inline-flex items-center rounded-full border px-3 py-1 text-xs font-medium transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${
+                        isSelected
+                          ? "border-indigo-300 bg-indigo-50 text-indigo-700"
+                          : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50 hover:text-gray-900"
+                      }`}
+                    >
+                      {translator.translateText(option.label)}
+                    </button>
+                  );
+                },
+              )}
+            </div>
+          </div>
           {showAllError ? <ErrorMessage message={showAllError} /> : <></>}
         </div>
       </Card>
 
-      {categories.map((category: MenuCategory): ReactElement => {
-        const hideable: Array<MoreMenuItem> = category.items.filter(
-          (item: MoreMenuItem): boolean => {
-            const product: ProductKey | null = getItemProduct(item);
-            return Boolean(
-              product &&
-                isHideableProduct(product) &&
-                !answer.offOnServer[product],
+      {hasActiveFilter && filteredCategories.length === 0 ? (
+        <Card>
+          <div
+            data-testid="products-settings-filter-empty"
+            className="flex flex-col items-center justify-center py-8 text-center"
+          >
+            <p className="text-sm font-medium text-gray-900">
+              {translator.translateText(
+                ProductsSettingsCopy.noMatchingProducts,
+              )}
+            </p>
+            <p className="mt-1 text-sm text-gray-600">
+              {translator.translateText(
+                ProductsSettingsCopy.noMatchingProductsDescription,
+              )}
+            </p>
+            <div className="mt-4">
+              <Button
+                title={ProductsSettingsCopy.clearFilters}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                dataTestId="products-settings-clear-filters"
+                onClick={() => {
+                  setSearchQuery("");
+                  setStatusFilter(ProductsStatusFilter.All);
+                }}
+              />
+            </div>
+          </div>
+        </Card>
+      ) : (
+        filteredCategories.map(
+          (entry: {
+            category: MenuCategory;
+            visibleItems: Array<MoreMenuItem>;
+          }): ReactElement => {
+            const { category, visibleItems } = entry;
+            const hideable: Array<MoreMenuItem> = category.items.filter(
+              (item: MoreMenuItem): boolean => {
+                const product: ProductKey | null = getItemProduct(item);
+                return Boolean(
+                  product &&
+                    isHideableProduct(product) &&
+                    !answer.offOnServer[product],
+                );
+              },
+            );
+            const hideableProducts: Array<ProductKey> = hideable
+              .map((item: MoreMenuItem): ProductKey | null => {
+                return getItemProduct(item);
+              })
+              .filter((product: ProductKey | null): product is ProductKey => {
+                return Boolean(product);
+              });
+            const isEveryProductOff: boolean =
+              category.items.length > 0 &&
+              category.items.every((item: MoreMenuItem): boolean => {
+                const product: ProductKey | null = getItemProduct(item);
+                return Boolean(product && answer.offOnServer[product]);
+              });
+            const shownCount: number = hideable.filter(
+              (item: MoreMenuItem): boolean => {
+                const product: ProductKey | null = getItemProduct(item);
+                return Boolean(product && isShown(product));
+              },
+            ).length;
+            const categorySlug: string = getCategorySlug(category.items);
+            const categorySaveState: ProductSwitchSaveState =
+              categorySaveStates[categorySlug] || ProductSwitchSaveState.Idle;
+            const categoryError: string | undefined =
+              categoryErrors[categorySlug];
+
+            return (
+              <Card
+                key={category.title}
+                title={category.title}
+                description={
+                  isEveryProductOff
+                    ? translator.translateText(
+                        ServerProductOffCopy.rowSwitchedOff,
+                      )
+                    : hideable.length > 0
+                      ? translator.translatePlural(
+                          ProductsSettingsCopy.shownCount,
+                          hideable.length,
+                          { shown: translator.formatNumber(shownCount) },
+                        )
+                      : translator.translateText(
+                          ProductsSettingsCopy.alwaysShown,
+                        )
+                }
+                rightElement={
+                  hideableProducts.length > 0 && !isEveryProductOff ? (
+                    <div className="flex items-center gap-3">
+                      {categorySaveState === ProductSwitchSaveState.Saving ? (
+                        <span
+                          role="status"
+                          className="text-sm text-gray-500"
+                          data-testid={`${getCategorySwitchTestId(categorySlug)}-status`}
+                        >
+                          {translator.translateText("Saving…")}
+                        </span>
+                      ) : categorySaveState === ProductSwitchSaveState.Saved ? (
+                        <span
+                          role="status"
+                          className="inline-flex items-center gap-1 text-sm text-emerald-700"
+                          data-testid={`${getCategorySwitchTestId(categorySlug)}-status`}
+                        >
+                          <Icon icon={IconProp.Check} className="h-4 w-4" />
+                          {translator.translateText("Saved")}
+                        </span>
+                      ) : (
+                        <></>
+                      )}
+                      <Toggle
+                        ariaLabel={translator.translateTemplate(
+                          ProductsSettingsCopy.categoryToggleLabel,
+                          { category: category.title },
+                        )}
+                        isAriaLabelTranslated={true}
+                        value={shownCount > 0}
+                        disabled={
+                          !canChoose ||
+                          isBatchSaving ||
+                          categorySaveState === ProductSwitchSaveState.Saving
+                        }
+                        tooltip={lockedReason}
+                        dataTestId={getCategorySwitchTestId(categorySlug)}
+                        onChange={(shown: boolean) => {
+                          changeCategory(
+                            categorySlug,
+                            hideableProducts,
+                            shown,
+                          ).catch(() => {
+                            // Said on the card.
+                          });
+                        }}
+                      />
+                    </div>
+                  ) : undefined
+                }
+              >
+                {categoryError ? (
+                  <div className="mb-3">
+                    <ErrorMessage message={categoryError} />
+                  </div>
+                ) : (
+                  <></>
+                )}
+                <div className="divide-y divide-gray-100">
+                  {visibleItems.map(renderProduct)}
+                </div>
+              </Card>
             );
           },
-        );
-        const hideableProducts: Array<ProductKey> = hideable
-          .map((item: MoreMenuItem): ProductKey | null => {
-            return getItemProduct(item);
-          })
-          .filter((product: ProductKey | null): product is ProductKey => {
-            return Boolean(product);
-          });
-        const isEveryProductOff: boolean =
-          category.items.length > 0 &&
-          category.items.every((item: MoreMenuItem): boolean => {
-            const product: ProductKey | null = getItemProduct(item);
-            return Boolean(product && answer.offOnServer[product]);
-          });
-        const shownCount: number = hideable.filter(
-          (item: MoreMenuItem): boolean => {
-            const product: ProductKey | null = getItemProduct(item);
-            return Boolean(product && isShown(product));
-          },
-        ).length;
-        const categorySlug: string = getCategorySlug(category.items);
-        const categorySaveState: ProductSwitchSaveState =
-          categorySaveStates[categorySlug] || ProductSwitchSaveState.Idle;
-        const categoryError: string | undefined = categoryErrors[categorySlug];
-
-        return (
-          <Card
-            key={category.title}
-            title={category.title}
-            description={
-              isEveryProductOff
-                ? translator.translateText(ServerProductOffCopy.rowSwitchedOff)
-                : hideable.length > 0
-                  ? translator.translatePlural(
-                      ProductsSettingsCopy.shownCount,
-                      hideable.length,
-                      { shown: translator.formatNumber(shownCount) },
-                    )
-                  : translator.translateText(ProductsSettingsCopy.alwaysShown)
-            }
-            rightElement={
-              hideableProducts.length > 0 && !isEveryProductOff ? (
-                <div className="flex items-center gap-3">
-                  {categorySaveState === ProductSwitchSaveState.Saving ? (
-                    <span
-                      role="status"
-                      className="text-sm text-gray-500"
-                      data-testid={`${getCategorySwitchTestId(categorySlug)}-status`}
-                    >
-                      {translator.translateText("Saving…")}
-                    </span>
-                  ) : categorySaveState === ProductSwitchSaveState.Saved ? (
-                    <span
-                      role="status"
-                      className="inline-flex items-center gap-1 text-sm text-emerald-700"
-                      data-testid={`${getCategorySwitchTestId(categorySlug)}-status`}
-                    >
-                      <Icon icon={IconProp.Check} className="h-4 w-4" />
-                      {translator.translateText("Saved")}
-                    </span>
-                  ) : (
-                    <></>
-                  )}
-                  <Toggle
-                    ariaLabel={translator.translateTemplate(
-                      ProductsSettingsCopy.categoryToggleLabel,
-                      { category: category.title },
-                    )}
-                    isAriaLabelTranslated={true}
-                    value={shownCount > 0}
-                    disabled={
-                      !canChoose ||
-                      isBatchSaving ||
-                      categorySaveState === ProductSwitchSaveState.Saving
-                    }
-                    tooltip={lockedReason}
-                    dataTestId={getCategorySwitchTestId(categorySlug)}
-                    onChange={(shown: boolean) => {
-                      changeCategory(
-                        categorySlug,
-                        hideableProducts,
-                        shown,
-                      ).catch(() => {
-                        // Said on the card.
-                      });
-                    }}
-                  />
-                </div>
-              ) : undefined
-            }
-          >
-            {categoryError ? (
-              <div className="mb-3">
-                <ErrorMessage message={categoryError} />
-              </div>
-            ) : (
-              <></>
-            )}
-            <div className="divide-y divide-gray-100">
-              {category.items.map(renderProduct)}
-            </div>
-          </Card>
-        );
-      })}
+        )
+      )}
     </div>
   );
 };

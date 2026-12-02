@@ -97,6 +97,12 @@ describe("Settings > Project > Project Details", () => {
     expect(projectDetailsCard).toContain("isEditable={true}");
     expect(formFields).toContain('title: "Project Name"');
   });
+
+  test("updates the project in place without calling Navigation.reload (#11991)", () => {
+    expect(projectSettingsSource).not.toContain("Navigation.reload");
+    expect(projectSettingsSource).toContain("EventName.PROJECT_UPDATED");
+    expect(projectSettingsSource).toContain("ProjectUtil.setCurrentProject");
+  });
 });
 
 describe("hiding the row when there is nothing to show", () => {
