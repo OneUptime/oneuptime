@@ -254,12 +254,16 @@ const lightBoxes: (page: Page) => Promise<Array<string>> = async (
          * Neutral dark-mode primary CTAs (Subscribe, Sign In, Submit) use a
          * deliberate light slate surface (#f1f5f9) with dark slate ink
          * (#0f172a) in StatusPageNeutral.css for crisp contrast on dark
-         * canvases. Allow them only when their ink is dark so a broken
+         * canvases: the form buttons, and the header's Subscribe, which is a
+         * link. Allow them only when their ink is dark so a broken
          * white-on-light button would still fail.
          */
         if (
-          element.tagName === "BUTTON" &&
-          element.matches(".bg-indigo-600, .bg-indigo-500, .bg-indigo-700")
+          (element.tagName === "BUTTON" &&
+            element.matches(
+              ".bg-indigo-600, .bg-indigo-500, .bg-indigo-700",
+            )) ||
+          element.matches("a.status-page-header-subscribe")
         ) {
           const ink: [number, number, number, number] | null = read(
             style.color,
@@ -1042,6 +1046,11 @@ test.describe("the dark theme on every surface", () => {
     expect(lightShadow).toBe("none");
   });
 
+  /*
+   * An event's card and a group's card are the dark card. The page's own
+   * description is no card: it sits on the canvas as the page's intro, in
+   * words light enough to read there.
+   */
   test("the cards are the dark card, under light text", async ({
     page,
   }: {
@@ -1049,13 +1058,54 @@ test.describe("the dark theme on every surface", () => {
   }) => {
     await openPage(page, PAGE, "theme=Dark");
 
-    const card: Locator = page.locator("#status-page-description");
+    for (const selector of [
+      ".status-page-event-card",
+      ".status-page-group-card",
+    ]) {
+      expect(
+        await page
+          .locator(selector)
+          .first()
+          .evaluate((element: Element): string => {
+            return getComputedStyle(element).backgroundColor;
+          }),
+        selector,
+      ).toBe(DARK_CARD);
+    }
+
+    const intro: Locator = page.locator("#status-page-description");
 
     expect(
-      await card.evaluate((element: Element): string => {
+      await intro.evaluate((element: Element): string => {
         return getComputedStyle(element).backgroundColor;
       }),
-    ).toBe(DARK_CARD);
+    ).toBe("rgba(0, 0, 0, 0)");
+
+    // The intro's words: light, on the dark canvas.
+    const inkLuminance: number = await intro
+      .locator("p")
+      .first()
+      .evaluate((element: Element): number => {
+        const channels: Array<number> = (
+          getComputedStyle(element).color.match(/[\d.]+/g) || []
+        )
+          .slice(0, 3)
+          .map((value: string): number => {
+            const channel: number = Number(value) / 255;
+
+            return channel <= 0.03928
+              ? channel / 12.92
+              : Math.pow((channel + 0.055) / 1.055, 2.4);
+          });
+
+        return (
+          0.2126 * (channels[0] || 0) +
+          0.7152 * (channels[1] || 0) +
+          0.0722 * (channels[2] || 0)
+        );
+      });
+
+    expect(inkLuminance).toBeGreaterThan(0.4);
   });
 });
 

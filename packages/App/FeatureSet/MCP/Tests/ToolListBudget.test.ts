@@ -158,9 +158,13 @@ import ModelType from "../Types/ModelType";
  * to 371,497, and the default `core` listing from 58,042 to 59,637. The
  * title on the tool stays, as MCP's 2025-06-18 spec and ChatGPT name a tool
  * by it, so there was nothing to cut in exchange. The budget is that and a
- * small margin.
+ * small margin. 373,500 on 2026-12-02 (#12038): `oneuptime_call_read_tool`
+ * joined the catalog as a strictly read-only cross-domain dispatcher for
+ * agents on the default `core` profile (and `oneuptime_help` gained a one-line
+ * mention of it), taking the full ?toolsets=all catalog (449 tools) from
+ * 371,497 to 372,513 bytes.
  */
-const MAX_TOOLS_LIST_BYTES: number = 372_000;
+const MAX_TOOLS_LIST_BYTES: number = 373_500;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000
@@ -173,9 +177,14 @@ const MAX_TOOLS_LIST_BYTES: number = 372_000;
  * 58,042. Staying under 50,000 meant cutting 8,000 bytes from descriptions
  * that the full catalog serves too. Kept at 60,000 on 2026-12-02, when each
  * tool's title in its annotations, for the Claude Connectors Directory, took
- * core's 57 tools to 59,637 bytes.
+ * core's 57 tools to 59,637 bytes. 64,000 on 2026-12-02 (#12038): `core`
+ * filled its last three slots (57 -> 60 of 60 max) with
+ * `oneuptime_call_read_tool`, `list_incident_internal_notes`, and
+ * `list_monitor_status_events` so agents on default `/mcp` can read responder
+ * notes, monitor outage timelines, and any other read-only resource across the
+ * product without switching toolsets, taking core from 59,637 to 62,946 bytes.
  */
-const MAX_CORE_TOOLS_LIST_BYTES: number = 60_000;
+const MAX_CORE_TOOLS_LIST_BYTES: number = 64_000;
 
 /*
  * The most any one tool may take of it. 5,500 on 2026-12-01 (#11910): a

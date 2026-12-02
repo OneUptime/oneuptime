@@ -111,6 +111,25 @@ describe("the footer's language picker", () => {
 
     expect(picked).toEqual(["de"]);
   });
+
+  test("supports compact sizing for dense footer and toolbar rows", () => {
+    const { container } = render(
+      <LanguagePicker
+        inputId="compact-language-switcher"
+        label="Switch language"
+        languages={languages}
+        value="en"
+        isCompact={true}
+        onChange={() => {}}
+      />,
+    );
+
+    const combobox: HTMLElement = screen.getByRole("combobox", {
+      name: "Switch language",
+    });
+    expect(combobox).toHaveAttribute("id", "compact-language-switcher");
+    expect(container.querySelector(".w-36")).not.toBeNull();
+  });
 });
 
 describe("a filter chip's operator", () => {

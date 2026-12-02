@@ -1,0 +1,259 @@
+<%#
+  An OpenStack cloud's overview page in the Dashboard: prod-cloud-01 starting
+  with its Data status card and Region selector, Needs attention surfacing a
+  down nova-compute worker, an orphaned router and a filling Cinder pool, five
+  golden metric tiles, Services health, and What the cloud stands on.
+  Uses neutral in-house iconography and makes no endorsement claims.
+-%>
+<%
+  const statusChips = [
+    { label: '2 regions', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '6 availability zones', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '48 services', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '24 hypervisors', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '312 instances', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '18 networks', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '9 routers', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '84 volumes', tone: 'bg-gray-50 text-gray-700 ring-gray-200', chevron: false },
+    { label: '1 service down', tone: 'bg-red-50 text-red-700 ring-red-200', chevron: true },
+  ];
+
+  const attentionItems = [
+    {
+      kind: 'Compute Service',
+      name: 'nova-compute on compute-07',
+      scope: 'RegionOne',
+      reason: 'Compute Service Down · 14 instances across 3 projects',
+      badge: 'Critical',
+      iconTone: 'text-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      kind: 'Router',
+      name: 'router-edge-2',
+      scope: 'RegionTwo',
+      reason: 'Router Without Active Agent',
+      badge: 'Critical',
+      iconTone: 'text-red-500',
+      badgeTone: 'bg-red-50 text-red-700 ring-red-200',
+    },
+    {
+      kind: 'Storage Pool',
+      name: 'cinder pool ceph-ssd',
+      scope: '',
+      reason: 'Storage Pool Warning · 86% full',
+      badge: 'Needs a look',
+      iconTone: 'text-amber-500',
+      badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+    },
+  ];
+
+  const goldenTiles = [
+    {
+      title: 'Control plane',
+      value: '11/12',
+      sublabel: 'APIs up · 1 worker down',
+      percent: 92,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M5.25 14.25h13.5m-13.5 0a3 3 0 01-3-3m3 3a3 3 0 100 6h13.5a3 3 0 100-6m-16.5-3a3 3 0 013-3h13.5a3 3 0 013 3',
+    },
+    {
+      title: 'Hypervisors',
+      value: '23/24',
+      sublabel: 'up · 1 lost',
+      percent: 96,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-sky-50 text-sky-600 ring-sky-200',
+      icon: 'M21 7.5l-9-5.25L3 7.5m18 0l-9 5.25m9-5.25v9l-9 5.25M3 7.5l9 5.25M3 7.5v9l9 5.25m0-9v9',
+    },
+    {
+      title: 'vCPUs allocated',
+      value: '68%',
+      sublabel: '1,044 of 1,536',
+      percent: 68,
+      bar: 'bg-emerald-500',
+      iconBg: 'bg-blue-50 text-blue-600 ring-blue-200',
+      icon: 'M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z',
+    },
+    {
+      title: 'Memory allocated',
+      value: '74%',
+      sublabel: '4.5 of 6.1 TiB',
+      percent: 74,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-violet-50 text-violet-600 ring-violet-200',
+      icon: 'M20.25 6.375c0 2.278-3.694 4.125-8.25 4.125S3.75 8.653 3.75 6.375m16.5 0c0-2.278-3.694-4.125-8.25-4.125S3.75 4.097 3.75 6.375m16.5 0v11.25c0 2.278-3.694 4.125-8.25 4.125s-8.25-1.847-8.25-4.125V6.375',
+    },
+    {
+      title: 'Storage used',
+      value: '79%',
+      sublabel: 'fullest pool 86%',
+      percent: 79,
+      bar: 'bg-amber-500',
+      iconBg: 'bg-amber-50 text-amber-600 ring-amber-200',
+      icon: 'M3.75 6A2.25 2.25 0 016 3.75h2.25A2.25 2.25 0 0110.5 6v2.25a2.25 2.25 0 01-2.25 2.25H6a2.25 2.25 0 01-2.25-2.25V6zM3.75 15.75A2.25 2.25 0 016 13.5h2.25a2.25 2.25 0 012.25 2.25V18a2.25 2.25 0 01-2.25 2.25H6A2.25 2.25 0 013.75 18v-2.25z',
+    },
+  ];
+
+  const services = [
+    { name: 'Nova', detail: '23/24 workers up', badge: '1 worker down', badgeTone: 'bg-red-50 text-red-700 ring-red-200', dot: 'bg-red-500' },
+    { name: 'Neutron', detail: '12/12 agents up', badge: 'Up', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'Cinder', detail: '8/8 workers up', badge: 'Up', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'Keystone', detail: 'Identity API', badge: 'API Up', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'Placement', detail: 'Resource tracking API', badge: 'API Up', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+  ];
+
+  const dependencies = [
+    { name: 'RabbitMQ', detail: '3-node quorum · 0 unacked backlog', badge: 'Answering', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'MariaDB', detail: 'Galera 3/3 synced · 1.8 ms p95', badge: 'Answering', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'OVN', detail: '1 southbound chassis stale', badge: 'Needs a look', badgeTone: 'bg-amber-50 text-amber-700 ring-amber-200', dot: 'bg-amber-500' },
+    { name: 'Memcached', detail: '99.4% hit rate', badge: 'Answering', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+    { name: 'HAProxy', detail: 'All VIP backends healthy', badge: 'Answering', badgeTone: 'bg-emerald-50 text-emerald-700 ring-emerald-200', dot: 'bg-emerald-500' },
+  ];
+
+  const chevron = 'M8.25 4.5l7.5 7.5-7.5 7.5';
+-%>
+<div role="img" aria-label="OneUptime OpenStack overview for prod-cloud-01: Data status shows Connected and Degraded, last seen 15s ago across all regions with 2 regions, 6 availability zones, 48 services, 24 hypervisors, 312 instances, 18 networks, 9 routers, 84 volumes and 1 service down. Needs attention lists Compute Service Down on nova-compute on compute-07 in RegionOne affecting 14 instances across 3 projects, Router Without Active Agent on router-edge-2 in RegionTwo, and Storage Pool Warning on cinder pool ceph-ssd at 86% full. Five golden tiles show Control plane 11/12, Hypervisors 23/24, vCPUs allocated 68%, Memory allocated 74% and Storage used 79%, alongside Services (Nova, Neutron, Cinder, Keystone, Placement) and What the cloud stands on (RabbitMQ, MariaDB, OVN, Memcached, HAProxy).">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <!-- Breadcrumb -->
+      <div class="flex items-center gap-1.5 text-[11.5px] text-gray-500">
+        <span>Project</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span>OpenStack</span>
+        <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+        <span class="font-medium text-gray-700">prod-cloud-01</span>
+      </div>
+
+      <!-- Data status card (crisp white card matching real OpenStack Overview) -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-3">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-[13.5px] font-semibold text-gray-950">Data status</span>
+            <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200">
+              <span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected
+            </span>
+            <span class="inline-flex items-center gap-0.5 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">
+              <span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded
+              <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </span>
+            <span class="text-[11px] text-gray-500">· Last seen 15s ago</span>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[10.5px] font-medium text-gray-700">
+            <span class="text-gray-400">Region:</span>
+            <span>All regions</span>
+            <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M19.5 8.25l-7.5 7.5-7.5-7.5" /></svg>
+          </span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 border-t border-gray-100 bg-gray-50/60 px-4 py-2">
+          <% statusChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= chip.tone %>">
+            <%= chip.label %>
+            <% if (chip.chevron) { -%>
+            <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            <% } -%>
+          </span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white">
+        <div class="flex items-center justify-between gap-3 px-4 py-2">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <p class="text-[10.5px] text-gray-500">What is broken or needs a look, the most urgent first.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-medium text-red-700 ring-1 ring-inset ring-red-200">2 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">2 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100 border-t border-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center justify-between gap-3 px-4 py-1.5">
+            <div class="flex min-w-0 items-center gap-2">
+              <svg class="h-3.5 w-3.5 flex-none <%= item.iconTone %>" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" /></svg>
+              <span class="flex-none rounded bg-gray-100 px-1.5 py-0.5 text-[9.5px] font-medium text-gray-600"><%= item.kind %></span>
+              <span class="flex-none font-mono text-[11px] font-semibold text-gray-900"><%= item.name %></span>
+              <% if (item.scope) { -%>
+              <span class="flex-none text-[10px] text-gray-400">(<%= item.scope %>)</span>
+              <% } -%>
+              <span class="truncate text-[11px] text-gray-600">— <%= item.reason %></span>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <span class="rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= item.badgeTone %>"><%= item.badge %></span>
+              <svg class="h-3 w-3 text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= chevron %>" /></svg>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 5 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-5 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white p-3">
+          <div class="flex items-center justify-between gap-1">
+            <span class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.title %></span>
+            <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md ring-1 ring-inset <%= tile.iconBg %>">
+              <svg class="h-3.5 w-3.5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="<%= tile.icon %>" /></svg>
+            </span>
+          </div>
+          <p class="mt-1.5 text-[18px] font-semibold leading-none tabular-nums text-gray-950"><%= tile.value %></p>
+          <p class="mt-1 truncate text-[10px] text-gray-500"><%= tile.sublabel %></p>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.bar %>" style="width: <%= tile.percent %>%;"></div>
+          </div>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Bottom 2-column row -->
+      <div class="mt-3 grid grid-cols-2 gap-3">
+        <!-- Left: Services -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12.5px] font-semibold text-gray-950">Services</p>
+            <span class="text-[10px] text-gray-400">Control plane &amp; workers</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% services.forEach(function (svc) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-1.5 w-1.5 flex-none rounded-full <%= svc.dot %>"></span>
+                <span class="text-[11.5px] font-semibold text-gray-900"><%= svc.name %></span>
+                <span class="truncate text-[10.5px] text-gray-500"><%= svc.detail %></span>
+              </div>
+              <span class="flex-none rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= svc.badgeTone %>"><%= svc.badge %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+
+        <!-- Right: What the cloud stands on -->
+        <div class="overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="flex items-center justify-between border-b border-gray-100 px-4 py-2.5">
+            <p class="text-[12.5px] font-semibold text-gray-950">What the cloud stands on</p>
+            <span class="text-[10px] text-gray-400">Underlying infrastructure</span>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% dependencies.forEach(function (dep) { -%>
+            <div class="flex items-center justify-between gap-2 px-4 py-2">
+              <div class="flex min-w-0 items-center gap-2">
+                <span class="h-1.5 w-1.5 flex-none rounded-full <%= dep.dot %>"></span>
+                <span class="text-[11.5px] font-semibold text-gray-900"><%= dep.name %></span>
+                <span class="truncate text-[10.5px] text-gray-500"><%= dep.detail %></span>
+              </div>
+              <span class="flex-none rounded-full px-2 py-0.5 text-[9.5px] font-medium ring-1 ring-inset <%= dep.badgeTone %>"><%= dep.badge %></span>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

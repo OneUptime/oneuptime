@@ -439,6 +439,15 @@ export const DatabaseUsername: string =
 export const DatabasePassword: string =
   process.env["DATABASE_PASSWORD"] || "password";
 
+/*
+ * A file that holds the Postgres password, read again for every new
+ * connection (PostgresPassword), so a password rotated in it is used without
+ * restarting the process. The Helm chart mounts the password's Secret at
+ * one. DATABASE_PASSWORD stands in until the file has been read.
+ */
+export const DatabasePasswordFile: string =
+  process.env["DATABASE_PASSWORD_FILE"]?.trim() || "";
+
 export const DatabaseName: string =
   process.env["DATABASE_NAME"] || "oneuptimedb";
 
@@ -463,8 +472,13 @@ export const DatabaseReadReplicaPort: Port = new Port(
 export const DatabaseReadReplicaUsername: string =
   process.env["DATABASE_READ_REPLICA_USERNAME"]?.trim() || DatabaseUsername;
 
-export const DatabaseReadReplicaPassword: string =
-  process.env["DATABASE_READ_REPLICA_PASSWORD"] || DatabasePassword;
+/*
+ * The replica's own password, when it has one. Without it the replica is
+ * reached with the primary's, read from DATABASE_PASSWORD_FILE like the
+ * primary's when that is set.
+ */
+export const DatabaseReadReplicaPassword: string | undefined =
+  process.env["DATABASE_READ_REPLICA_PASSWORD"] || undefined;
 
 export const DatabaseSslCa: string | undefined =
   process.env["DATABASE_SSL_CA"] || undefined;

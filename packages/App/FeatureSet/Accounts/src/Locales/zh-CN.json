@@ -335,6 +335,7 @@
     "closed": "已关闭",
     "conversation": "对话",
     "noMessages": "还没有消息。您或团队写下的消息会显示在这里。",
+    "stateChanged": "状态已变为“{{state}}”",
     "you": "您",
     "theTeam": "团队",
     "messageLabel": "消息",
@@ -342,7 +343,7 @@
     "send": "发送",
     "replyFailed": "您的消息未能发送。请过几分钟再试。",
     "people": "关注者",
-    "peopleDescription": "这里的每个人都能打开此请求，有人写消息时都会收到电子邮件。",
+    "peopleDescription": "这里的每个人都能打开此请求，有人写消息或其状态变化时都会收到电子邮件。",
     "submitter": "提交了表单",
     "addPerson": "添加人员",
     "personEmail": "电子邮件",
@@ -808,5 +809,10 @@
     "note": "注意",
     "tip": "提示",
     "warning": "警告"
-  }
+  },
+  "Video": "视频",
+  "Unable to play video.": "无法播放视频。",
+  "Open video": "打开视频",
+  "[video: {{alt}}]": "[视频：{{alt}}]",
+  "[video]": "[视频]"
 }

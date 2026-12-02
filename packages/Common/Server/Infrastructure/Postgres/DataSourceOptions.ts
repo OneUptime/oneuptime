@@ -1,7 +1,6 @@
 import {
   DatabaseHost,
   DatabaseName,
-  DatabasePassword,
   DatabasePort,
   DatabaseReadReplicaHost,
   DatabaseReadReplicaPassword,
@@ -28,6 +27,7 @@ import {
   ShouldDatabaseSslEnable,
 } from "../../../Server/EnvironmentConfig";
 import CancelOnTimeoutClient from "./CancelOnTimeoutClient";
+import PostgresPassword, { PostgresPasswordOption } from "./PostgresPassword";
 import PostgresQueryLogger from "./PostgresQueryLogger";
 import Migrations from "./SchemaMigrations/Index";
 import logger from "../../Utils/Logger";
@@ -107,7 +107,8 @@ export interface PostgresReplicationConfig {
   replicaHost: string | null;
   replicaPort: number;
   username: string;
-  password: string;
+  // A function when it is read from DATABASE_PASSWORD_FILE (PostgresPassword).
+  password: PostgresPasswordOption;
   replicaUsername?: string | undefined;
   replicaPassword?: string | undefined;
   database: string;
@@ -184,6 +185,14 @@ const databaseSslOptions:
     }
   : false;
 
+/*
+ * DATABASE_PASSWORD, or with DATABASE_PASSWORD_FILE a function node-postgres
+ * calls for every new connection, so a rotated password is used without a
+ * restart. See PostgresPassword.
+ */
+const databasePassword: PostgresPasswordOption =
+  PostgresPassword.forConnections();
+
 const replicationOptions:
   | { replication: PostgresReplicationBlock }
   | Record<never, never> = postgresReplicationOptions({
@@ -194,7 +203,7 @@ const replicationOptions:
     : null,
   replicaPort: DatabaseReadReplicaPort.toNumber(),
   username: DatabaseUsername,
-  password: DatabasePassword,
+  password: databasePassword,
   replicaUsername: DatabaseReadReplicaUsername,
   replicaPassword: DatabaseReadReplicaPassword,
   database: DatabaseName,
@@ -206,7 +215,7 @@ const dataSourceOptions: DataSourceOptions = {
   host: DatabaseHost.toString(),
   port: DatabasePort.toNumber(),
   username: DatabaseUsername,
-  password: DatabasePassword,
+  password: databasePassword,
   database: DatabaseName,
   ...("replication" in replicationOptions
     ? { replication: replicationOptions.replication }

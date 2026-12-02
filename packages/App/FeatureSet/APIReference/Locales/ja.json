@@ -448,6 +448,8 @@
       "schemaFilterWritable": "書き込み可能",
       "schemaFilterReadOnly": "読み取り専用",
       "schemaFilterEmpty": "条件に一致するプロパティはありません。",
+      "schemaShowAll": "すべてのプロパティを表示（{{count}}）",
+      "schemaShowFewer": "一部のプロパティのみ表示",
       "aggregateFieldsHeading": "aggregateBy フィールド",
       "responseStatusLabel": "レスポンスステータス",
       "codeLanguageSelectAria": "コード言語を選択"

@@ -2,13 +2,7 @@ import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
-import {
-  elevation,
-  radius,
-  spacing,
-  touchTarget,
-  typography,
-} from "../theme/tokens";
+import { radius, spacing, touchTarget, typography } from "../theme/tokens";
 import getToggleAccessibilityProps from "../utils/getToggleAccessibilityProps";
 
 interface FilterOption<T extends string> {
@@ -31,6 +25,9 @@ interface ListFiltersProps<T extends string> {
   children?: React.ReactNode;
 }
 
+/** The visible height of a quick chip, inside its 48-point touch row. */
+export const QUICK_CHIP_HEIGHT: number = 34;
+
 /** Keep the current filter, result count and way back to the full list together. */
 export default function ListFilters<T extends string>({
   options,
@@ -44,18 +41,19 @@ export default function ListFilters<T extends string>({
 }: ListFiltersProps<T>): React.JSX.Element {
   const { theme } = useTheme();
   return (
-    <View style={{ marginTop: spacing.sm + 2, gap: spacing.xs }}>
+    <View style={{ marginTop: spacing.xs, gap: 0 }}>
       {/*
        * Chips wrap rather than scroll sideways: a filter hidden past the edge
-       * of a small phone is a filter nobody finds. Compact horizontal padding
-       * keeps up to 4 chips on one tidy row on standard 375-390pt phones.
+       * of a small phone is a filter nobody finds. Each chip answers to a
+       * 48-point row but draws a compact capsule inside it, so a row of
+       * three reads as one quiet control rather than three big buttons.
        */}
       <View
         testID="list-filter-chips"
         style={{
           flexDirection: "row",
           flexWrap: "wrap",
-          gap: spacing.xs + 2,
+          columnGap: spacing.sm,
         }}
       >
         {options.map((option: FilterOption<T>) => {
@@ -69,46 +67,43 @@ export default function ListFilters<T extends string>({
               onPress={() => {
                 return onSelect(option.key);
               }}
-              style={({ pressed }: { pressed: boolean }) => {
-                return {
-                  minHeight: touchTarget,
-                  paddingHorizontal: spacing.md + 1,
-                  borderRadius: radius.pill,
-                  borderWidth: 1,
-                  borderColor: active
-                    ? theme.colors.actionPrimary
-                    : theme.colors.borderDefault,
-                  backgroundColor: active
-                    ? theme.colors.actionPrimary
-                    : pressed
-                      ? theme.colors.backgroundTertiary
-                      : theme.colors.backgroundElevated,
-                  flexDirection: "row",
-                  alignItems: "center",
-                  justifyContent: "center",
-                  gap: spacing.xs + 1,
-                  ...(active ? elevation("card", theme.dark) : {}),
-                };
-              }}
+              style={{ minHeight: touchTarget, justifyContent: "center" }}
             >
-              {active ? (
-                <Ionicons
-                  name="checkmark"
-                  size={15}
-                  color={theme.colors.textInverse}
-                />
-              ) : null}
-              <Text
-                style={{
-                  ...typography.subhead,
-                  fontWeight: "600",
-                  color: active
-                    ? theme.colors.textInverse
-                    : theme.colors.textPrimary,
-                }}
-              >
-                {option.label}
-              </Text>
+              {({ pressed }: { pressed: boolean }) => {
+                return (
+                  <View
+                    style={{
+                      minHeight: QUICK_CHIP_HEIGHT,
+                      paddingHorizontal: spacing.md + 2,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: active
+                        ? theme.colors.actionPrimary
+                        : theme.colors.borderDefault,
+                      backgroundColor: active
+                        ? theme.colors.cardAccent
+                        : pressed
+                          ? theme.colors.backgroundTertiary
+                          : theme.colors.backgroundElevated,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        ...typography.subhead,
+                        fontWeight: active ? "600" : "500",
+                        color: active
+                          ? theme.colors.actionPrimary
+                          : theme.colors.textPrimary,
+                      }}
+                    >
+                      {option.label}
+                    </Text>
+                  </View>
+                );
+              }}
             </Pressable>
           );
         })}

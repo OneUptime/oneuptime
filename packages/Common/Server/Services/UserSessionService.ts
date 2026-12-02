@@ -19,6 +19,7 @@ import {
   SessionAuditEvent,
 } from "../../Types/AuditLog/AuditLogSessionEvent";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
+import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import ObjectID from "../../Types/ObjectID";
 import LIMIT_MAX from "../../Types/Database/LimitMax";
 import { JSONObject } from "../../Types/JSON";
@@ -1594,6 +1595,94 @@ export class Service extends DatabaseService<Model> {
     await this.revokeSessionById(session.id, options);
 
     return true;
+  }
+
+  @CaptureSpan()
+  public async listActiveSessionsOfUser(
+    userId: ObjectID,
+  ): Promise<Array<Model>> {
+    return await this.findBy({
+      query: {
+        userId: userId,
+        isRevoked: false,
+        refreshTokenExpiresAt: QueryHelper.greaterThan(
+          OneUptimeDate.getCurrentDate(),
+        ),
+      },
+      select: {
+        _id: true,
+        userId: true,
+        deviceName: true,
+        deviceType: true,
+        deviceOS: true,
+        deviceBrowser: true,
+        ipAddress: true,
+        userAgent: true,
+        lastActiveAt: true,
+        createdAt: true,
+        refreshTokenExpiresAt: true,
+      },
+      sort: {
+        lastActiveAt: SortOrder.Descending,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+  }
+
+  @CaptureSpan()
+  public async revokeOtherSessionsOfUser(
+    data: { userId: ObjectID; exceptSessionId: ObjectID },
+    options?: RevokeSessionOptions,
+  ): Promise<number> {
+    const otherSessions: Array<Model> = await this.findBy({
+      query: {
+        userId: data.userId,
+        isRevoked: false,
+        _id: QueryHelper.notEquals(data.exceptSessionId),
+      },
+      select: {
+        _id: true,
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: {
+        isRoot: true,
+      },
+    });
+
+    const sessionIds: Array<ObjectID> = otherSessions
+      .map((session: Model): ObjectID | null => {
+        return session.id || null;
+      })
+      .filter((id: ObjectID | null): id is ObjectID => {
+        return Boolean(id);
+      });
+
+    if (sessionIds.length === 0) {
+      return 0;
+    }
+
+    await this.updateBy({
+      query: {
+        _id: QueryHelper.any(sessionIds),
+        userId: data.userId,
+        isRevoked: false,
+      },
+      data: {
+        isRevoked: true,
+        revokedAt: OneUptimeDate.getCurrentDate(),
+        revokedReason: Service.getRevokedReason(options),
+      },
+      limit: LIMIT_MAX,
+      skip: 0,
+      props: Service.getRevocationProps(options),
+    });
+
+    return sessionIds.length;
   }
 
   public async revokeAllSessionsByUserId(

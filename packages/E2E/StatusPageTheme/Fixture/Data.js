@@ -20,6 +20,10 @@
  * nothing checks - their monitor's monitoring is off - which the page draws
  * as Not monitored, in gray: a group of its own, "Legacy", whose one row
  * and whose rollup say so, and the grid's API cell in Asia Pacific (#6989).
+ * With allOperational (the query's allOperational=1) the page is the one
+ * most visitors see: every resource operational now, and no incident,
+ * maintenance event or announcement under way. The history keeps its past
+ * outages.
  * Colours are the product's defaults for new projects.
  */
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -310,6 +314,10 @@ const WIDE_GRID_RESOURCES = Object.entries(WIDE_GRID_STATUSES).flatMap(
 
 export const buildFixture = (data) => {
   const now = Date.now();
+  // What a resource is now: as listed, or operational on an all-clear page.
+  const statusNowOf = (entry) => {
+    return data.allOperational ? OPERATIONAL : entry.statusNow;
+  };
   const gridGroupShown = data.wideGrid ? wideGridGroup : gridGroup;
   const gridResources = data.wideGrid ? WIDE_GRID_RESOURCES : GRID_RESOURCES;
   const monitors = [];
@@ -319,10 +327,11 @@ export const buildFixture = (data) => {
   const notMonitoredResourceIds = [];
 
   LIST_RESOURCES.forEach((entry, index) => {
+    const statusNow = statusNowOf(entry);
     const monitor = Object.assign(new Monitor(), {
       _id: id(100 + index),
       name: entry.name,
-      currentMonitorStatusId: entry.statusNow.id,
+      currentMonitorStatusId: statusNow.id,
     });
     monitors.push(monitor);
 
@@ -351,10 +360,15 @@ export const buildFixture = (data) => {
       cursor = start + length;
     }
 
+    /*
+     * A resource listed as down closes its history the same way on an
+     * all-clear page, its last two hours in the status it has now: the
+     * stretch before them is what covers the days since its outages.
+     */
     if (entry.statusNow !== OPERATIONAL) {
       const start = now - 2 * HOUR;
       parts.push([cursor, start, OPERATIONAL]);
-      parts.push([start, undefined, entry.statusNow]);
+      parts.push([start, undefined, statusNow]);
     } else {
       parts.push([cursor, undefined, OPERATIONAL]);
     }
@@ -374,10 +388,11 @@ export const buildFixture = (data) => {
   });
 
   gridResources.forEach((entry, index) => {
+    const statusNow = statusNowOf(entry);
     const monitor = Object.assign(new Monitor(), {
       _id: id(150 + index),
       name: entry.name,
-      currentMonitorStatusId: entry.statusNow.id,
+      currentMonitorStatusId: statusNow.id,
     });
     monitors.push(monitor);
 
@@ -400,8 +415,8 @@ export const buildFixture = (data) => {
       Object.assign(new MonitorStatusTimeline(), {
         _id: id(1500 + index),
         monitorId: monitor.id,
-        monitorStatusId: entry.statusNow.id,
-        monitorStatus: entry.statusNow,
+        monitorStatusId: statusNow.id,
+        monitorStatus: statusNow,
         startsAt: new Date(now - 80 * DAY),
       }),
     );
@@ -592,17 +607,26 @@ export const buildFixture = (data) => {
         barColorRules,
         StatusPageHistoryChartBarColorRule,
       ),
-      overallStatus: json(OFFLINE, MonitorStatus),
-      activeIncidents: jsonArray([incident], Incident),
+      overallStatus: json(
+        data.allOperational ? OPERATIONAL : OFFLINE,
+        MonitorStatus,
+      ),
+      activeIncidents: jsonArray(
+        data.allOperational ? [] : [incident],
+        Incident,
+      ),
       incidentPublicNotes: jsonArray([incidentNote], IncidentPublicNote),
       incidentStateTimelines: jsonArray(
         [incidentTimeline],
         IncidentStateTimeline,
       ),
       incidentStates: jsonArray([identified, resolved], IncidentState),
-      activeAnnouncements: jsonArray([announcement], StatusPageAnnouncement),
+      activeAnnouncements: jsonArray(
+        data.allOperational ? [] : [announcement],
+        StatusPageAnnouncement,
+      ),
       scheduledMaintenanceEvents: jsonArray(
-        [maintenance],
+        data.allOperational ? [] : [maintenance],
         ScheduledMaintenance,
       ),
       scheduledMaintenanceEventsPublicNotes: [],

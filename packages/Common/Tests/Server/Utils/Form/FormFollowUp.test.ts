@@ -40,8 +40,19 @@ jest.mock("../../../../Server/Utils/Form/FormTargets", () => {
 jest.mock("../../../../Server/Utils/Form/FormFollowUpRecords", () => {
   return { __esModule: true, getFormFollowUpRecordKind: jest.fn() };
 });
+jest.mock("../../../../Server/Utils/ServerProducts/ServerProducts", () => {
+  return { __esModule: true, default: {} };
+});
+jest.mock("../../../../Server/Infrastructure/PostgresDatabase", () => {
+  return { __esModule: true, default: {} };
+});
 
-import FormFollowUp from "../../../../Server/Utils/Form/FormFollowUp";
+import FormFollowUp, {
+  FormFollowUpStateChange,
+} from "../../../../Server/Utils/Form/FormFollowUp";
+import PostgresAppInstance from "../../../../Server/Infrastructure/PostgresDatabase";
+import logger from "../../../../Server/Utils/Logger";
+import ServerProducts from "../../../../Server/Utils/ServerProducts/ServerProducts";
 import FormService from "../../../../Server/Services/FormService";
 import FormSubmissionFollowerService from "../../../../Server/Services/FormSubmissionFollowerService";
 import FormSubmissionMessageService from "../../../../Server/Services/FormSubmissionMessageService";
@@ -73,11 +84,14 @@ import {
   formatFormFollowUpCredential,
   PublicFormMyRequests,
   PublicFormRequest,
+  PublicFormRequestStateChange,
 } from "../../../../Types/Form/FormFollowUp";
 import { FORM_SIGN_IN_REQUIRED_MESSAGE } from "../../../../Types/Form/FormPrivateUserSignIn";
 import { PublicFormSubmissionFollowUp } from "../../../../Types/Form/FormPublic";
 import FormTargetType from "../../../../Types/Form/FormTargetType";
 import ObjectID from "../../../../Types/ObjectID";
+import ProductKey from "../../../../Types/Product/ProductKey";
+import { StateListType } from "../../../../Utils/StateListType";
 import {
   afterEach,
   beforeEach,
@@ -250,6 +264,8 @@ const recordKind: Record<string, Mock<AnyFunction>> = {
   assertMayReadNotes: jest.fn(),
   addNoteAs: jest.fn(),
   readFacts: jest.fn(),
+  readState: jest.fn(),
+  readStateChanges: jest.fn(),
 };
 
 const makeForm: (overrides?: Partial<Form>) => Form = (
@@ -387,9 +403,25 @@ beforeEach(() => {
         projectId: PROJECT_ID,
         name: "Support",
         shareKey: new ObjectID(SHARE_KEY),
+        isEnabled: true,
         requireSignIn: false,
         enableFollowUps: true,
       };
+    }),
+    isProjectOnPlan: jest.fn(async (): Promise<boolean> => {
+      return true;
+    }),
+  });
+
+  Object.assign(ServerProducts, {
+    getOffReasonOfServerWork: jest.fn(async (): Promise<null> => {
+      return null;
+    }),
+  });
+
+  Object.assign(PostgresAppInstance, {
+    isConnected: jest.fn((): boolean => {
+      return false;
     }),
   });
 
@@ -441,6 +473,19 @@ beforeEach(() => {
       reference: "INC-42",
     };
   });
+  recordKind["readState"]!.mockImplementation(async (): Promise<Row> => {
+    return {
+      name: "Resolved",
+      list: StateListType.IncidentState,
+      color: "#16a34a",
+      isClosed: true,
+    };
+  });
+  recordKind["readStateChanges"]!.mockImplementation(
+    async (): Promise<Array<Row>> => {
+      return [];
+    },
+  );
 
   (getFormFollowUpRecordKind as unknown as Mock<AnyFunction>).mockReturnValue(
     recordKind,
@@ -1541,5 +1586,607 @@ describe("the record's page", () => {
     expect(getFormFollowUpRecordKind).toHaveBeenCalledWith(
       FormTargetType.Alert,
     );
+  });
+});
+
+/*
+ * ---------------------------------------------------------------------------
+ * The record's moves into another state: in the request's conversation, and
+ * emailed to everybody following.
+ * ---------------------------------------------------------------------------
+ */
+
+const STATE_ID: ObjectID = new ObjectID("88888888-8888-4888-8888-888888888888");
+
+const moveOf: (
+  overrides?: Partial<FormFollowUpStateChange>,
+) => FormFollowUpStateChange = (
+  overrides?: Partial<FormFollowUpStateChange>,
+): FormFollowUpStateChange => {
+  return {
+    recordType: FormTargetType.Incident,
+    recordId: INCIDENT_ID,
+    projectId: PROJECT_ID,
+    stateId: STATE_ID,
+    ...(overrides || {}),
+  };
+};
+
+// The form FormService reads for a move, with what the test changes of it.
+const formForMove: (overrides?: Row) => void = (overrides?: Row): void => {
+  (FormService.findOneById as unknown as Mock<AnyFunction>).mockImplementation(
+    async (): Promise<Row> => {
+      return {
+        id: FORM_ID,
+        projectId: PROJECT_ID,
+        name: "Support",
+        shareKey: new ObjectID(SHARE_KEY),
+        isEnabled: true,
+        requireSignIn: false,
+        enableFollowUps: true,
+        ...(overrides || {}),
+      };
+    },
+  );
+};
+
+// Lets what runs in the background finish.
+const settle: () => Promise<void> = async (): Promise<void> => {
+  for (let turn: number = 0; turn < 10; turn++) {
+    await new Promise<void>((resolve: () => void) => {
+      setTimeout(resolve, 0);
+    });
+  }
+};
+
+describe("a request's conversation shows its record's moves", () => {
+  test("every move into another state its record's timeline has, as the record kind reads them", async () => {
+    const submission: Row = addSubmission();
+    const jane: Row = addFollower({ submission, email: "jane@example.com" });
+
+    const moves: Array<PublicFormRequestStateChange> = [
+      {
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        changedAt: "2026-11-28T10:05:00.000Z",
+        name: "Acknowledged",
+        list: StateListType.IncidentState,
+        color: "#d97706",
+      },
+      {
+        id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        changedAt: "2026-11-28T11:30:00.000Z",
+        name: "Resolved",
+        list: StateListType.IncidentState,
+      },
+    ];
+
+    recordKind["readStateChanges"]!.mockImplementation(
+      async (): Promise<Array<PublicFormRequestStateChange>> => {
+        return moves;
+      },
+    );
+
+    const request: PublicFormRequest = await FormFollowUp.getRequest({
+      form: makeForm(),
+      shareKey: SHARE_KEY,
+      access: { credential: credentialOf(jane) },
+    });
+
+    expect(request.stateChanges).toEqual(moves);
+    expect(recordKind["readStateChanges"]).toHaveBeenCalledWith(INCIDENT_ID);
+    expect(getFormFollowUpRecordKind).toHaveBeenCalledWith(
+      FormTargetType.Incident,
+    );
+  });
+
+  test("a request whose moves cannot be read is shown without them", async () => {
+    const submission: Row = addSubmission();
+    const jane: Row = addFollower({ submission, email: "jane@example.com" });
+
+    recordKind["readStateChanges"]!.mockImplementation(
+      async (): Promise<never> => {
+        throw new Error("The timeline could not be read.");
+      },
+    );
+
+    const errors: unknown = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {});
+
+    const request: PublicFormRequest = await FormFollowUp.getRequest({
+      form: makeForm(),
+      shareKey: SHARE_KEY,
+      access: { credential: credentialOf(jane) },
+    });
+
+    expect(request.stateChanges).toEqual([]);
+    expect(request.state).toEqual({
+      name: "Investigating",
+      color: "#ff0000",
+      isClosed: false,
+    });
+    expect(errors).toHaveBeenCalled();
+  });
+
+  test("a submission whose record was never created has no moves, and none is read", async () => {
+    const submission: Row = addSubmission({ incidentId: undefined });
+    const jane: Row = addFollower({ submission, email: "jane@example.com" });
+
+    const request: PublicFormRequest = await FormFollowUp.getRequest({
+      form: makeForm(),
+      shareKey: SHARE_KEY,
+      access: { credential: credentialOf(jane) },
+    });
+
+    expect(request.stateChanges).toEqual([]);
+    expect(recordKind["readStateChanges"]).not.toHaveBeenCalled();
+  });
+
+  test("a reply sent answers with the moves too", async () => {
+    const submission: Row = addSubmission();
+    const jane: Row = addFollower({ submission, email: "jane@example.com" });
+
+    recordKind["readStateChanges"]!.mockImplementation(
+      async (): Promise<Array<PublicFormRequestStateChange>> => {
+        return [
+          {
+            id: "cccccccc-cccc-4ccc-8ccc-cccccccccccc",
+            changedAt: "2026-11-28T10:05:00.000Z",
+            name: "Acknowledged",
+          },
+        ];
+      },
+    );
+
+    const request: PublicFormRequest = await FormFollowUp.reply({
+      form: makeForm(),
+      shareKey: SHARE_KEY,
+      access: { credential: credentialOf(jane) },
+      answers: { message: "It is back again" },
+    });
+
+    expect(
+      request.stateChanges.map((move: Row): string => {
+        return move["name"];
+      }),
+    ).toEqual(["Acknowledged"]);
+  });
+});
+
+describe("when the record moves into another state", () => {
+  beforeEach(() => {
+    formForMove();
+  });
+
+  test("everybody following is emailed its new state, each with their own link", async () => {
+    const submission: Row = addSubmission();
+    const jane: Row = addFollower({
+      submission,
+      email: "jane@example.com",
+      name: "Jane",
+      isSubmitter: true,
+    });
+    const bob: Row = addFollower({ submission, email: "bob@example.com" });
+
+    const emailed: number = await FormFollowUp.tellOfStateChange(moveOf());
+
+    expect(emailed).toBe(2);
+    expect(
+      sentMail.map((mail: Row): string => {
+        return mail["toEmail"].toString();
+      }),
+    ).toEqual(["jane@example.com", "bob@example.com"]);
+
+    const people: Array<Row> = [jane, bob];
+
+    sentMail.forEach((mail: Row, index: number) => {
+      expect(mail["templateType"]).toBe(
+        EmailTemplateType.FormFollowUpStateChanged,
+      );
+      expect(mail["isSubjectLiteral"]).toBe(true);
+      expect(mail["subject"]).toBe(
+        "Your request is now Resolved: INC-42: Checkout fails",
+      );
+      expect(mail["vars"]["requestUrl"]).toBe(
+        `${FORM_URL}?followUp=${encodeURIComponent(credentialOf(people[index]!))}`,
+      );
+      expect(mail["vars"]["formName"]).toBe("Support");
+      expect(mail["vars"]["requestTitle"]).toBe("INC-42: Checkout fails");
+      expect(mail["vars"]["currentState"]).toBe("Resolved");
+      expect(mail["vars"]["isClosed"]).toBe("true");
+      expect(mail["vars"]["isSignInRequired"]).toBe("");
+      expect(text(mail["options"]["projectId"])).toBe(text(PROJECT_ID));
+    });
+
+    // The state the record moved into, read in the record's own project.
+    expect(recordKind["readState"]).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      stateId: STATE_ID,
+    });
+  });
+
+  test("the state is painted in its own colour, as the email's colour pair", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    expect(sentMail[0]!["vars"]["currentStateColor"]).toBe("#16a34a");
+    expect(sentMail[0]!["vars"]["currentStateTextColor"]).toMatch(
+      /^#[0-9a-f]{6}$/,
+    );
+  });
+
+  test("a state without a colour is drawn without one", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    recordKind["readState"]!.mockImplementation(async (): Promise<Row> => {
+      return { name: "Investigating", isClosed: false };
+    });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    expect(sentMail[0]!["subject"]).toBe(
+      "Your request is now Investigating: INC-42: Checkout fails",
+    );
+    expect(sentMail[0]!["vars"]["isClosed"]).toBe("");
+    expect(sentMail[0]!["vars"]).not.toHaveProperty("currentStateColor");
+    expect(sentMail[0]!["vars"]).not.toHaveProperty("currentStateTextColor");
+  });
+
+  test("a state written with markup in its colour is drawn without one", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    recordKind["readState"]!.mockImplementation(async (): Promise<Row> => {
+      return {
+        name: "Investigating",
+        color: "red; background: url(https://tracker.example/x.png)",
+        isClosed: false,
+      };
+    });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    expect(sentMail[0]!["vars"]).not.toHaveProperty("currentStateColor");
+  });
+
+  test("on a form that asks its visitors to sign in, each link names the request alone, to sign in to", async () => {
+    formForMove({ requireSignIn: true });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    expect(sentMail[0]!["vars"]["requestUrl"]).toBe(
+      `${FORM_URL}?request=${submission["id"].toString()}`,
+    );
+    expect(sentMail[0]!["vars"]["isSignInRequired"]).toBe("true");
+    expect(sentMail[0]!["vars"]["requestUrl"]).not.toContain("followUp=");
+  });
+
+  test("a request with no title is named by its first answer, and one with no number by its title alone", async () => {
+    const submission: Row = addSubmission({
+      title: "",
+      answers: [
+        {
+          fieldId: "f1",
+          label: "What is wrong?",
+          value: "Card declined",
+          displayValue: "Card declined",
+        },
+      ],
+    });
+    addFollower({ submission, email: "jane@example.com" });
+
+    recordKind["readFacts"]!.mockImplementation(async (): Promise<Row> => {
+      return { state: null };
+    });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    expect(sentMail[0]!["subject"]).toBe(
+      "Your request is now Resolved: Card declined",
+    );
+    expect(sentMail[0]!["vars"]["requestTitle"]).toBe("Card declined");
+  });
+
+  test("tells nobody of a record no submission created - most records - and reads nothing more", async () => {
+    addSubmission({ incidentId: ObjectID.generate() });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(FormService.findOneById).not.toHaveBeenCalled();
+    expect(recordKind["readState"]).not.toHaveBeenCalled();
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells nobody of a submission of another project", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(
+      await FormFollowUp.tellOfStateChange(
+        moveOf({ projectId: ObjectID.generate() }),
+      ),
+    ).toBe(0);
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells nobody while the form's follow-ups are off", async () => {
+    formForMove({ enableFollowUps: false });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test.each([
+    ["off", false],
+    ["of no setting", undefined],
+  ])(
+    "still tells them while the form is not accepting submissions (%s): it takes no new requests, but the ones it took end",
+    async (_name: string, isEnabled: boolean | undefined) => {
+      formForMove({ isEnabled: isEnabled });
+
+      const submission: Row = addSubmission();
+      addFollower({ submission, email: "jane@example.com" });
+
+      expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(1);
+      expect(sentMail[0]!["templateType"]).toBe(
+        EmailTemplateType.FormFollowUpStateChanged,
+      );
+    },
+  );
+
+  test("reads the form's follow-ups switch, and not its Accepting Submissions one", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    await FormFollowUp.tellOfStateChange(moveOf());
+
+    const read: Row = (FormService.findOneById as unknown as Mock<AnyFunction>)
+      .mock.calls[0]![0] as Row;
+
+    expect(read["select"]["enableFollowUps"]).toBe(true);
+    expect(read["select"]).not.toHaveProperty("isEnabled");
+    expect(read["props"]).toEqual({ isRoot: true });
+  });
+
+  test("tells nobody of a form that is gone", async () => {
+    (
+      FormService.findOneById as unknown as Mock<AnyFunction>
+    ).mockImplementation(async (): Promise<null> => {
+      return null;
+    });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells nobody when nobody follows the request, without reading the server's products or the plan", async () => {
+    addSubmission();
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(ServerProducts.getOffReasonOfServerWork).not.toHaveBeenCalled();
+    expect(FormService.isProjectOnPlan).not.toHaveBeenCalled();
+  });
+
+  test("tells nobody while Forms is off on this server", async () => {
+    (
+      ServerProducts.getOffReasonOfServerWork as unknown as Mock<AnyFunction>
+    ).mockImplementation(async (): Promise<string> => {
+      return "SwitchedOff";
+    });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(ServerProducts.getOffReasonOfServerWork).toHaveBeenCalledWith(
+      ProductKey.Forms,
+    );
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells nobody while the project is below the plan that includes forms", async () => {
+    (
+      FormService.isProjectOnPlan as unknown as Mock<AnyFunction>
+    ).mockImplementation(async (): Promise<boolean> => {
+      return false;
+    });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(FormService.isProjectOnPlan).toHaveBeenCalledWith(PROJECT_ID);
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells nobody of a state that is gone", async () => {
+    recordKind["readState"]!.mockImplementation(async (): Promise<null> => {
+      return null;
+    });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells nobody once the record is gone", async () => {
+    recordKind["readFacts"]!.mockImplementation(async (): Promise<null> => {
+      return null;
+    });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(0);
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("somebody whose link cannot be made is left out, and everybody else is still told", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+    addFollower({ submission, email: "bob@example.com" });
+
+    (FormService.getPublicFormUrl as unknown as Mock<AnyFunction>)
+      .mockImplementationOnce(async (): Promise<never> => {
+        throw new Error("The form's address could not be read.");
+      })
+      .mockImplementation(async (): Promise<string> => {
+        return FORM_URL;
+      });
+
+    const errors: unknown = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {});
+
+    expect(await FormFollowUp.tellOfStateChange(moveOf())).toBe(1);
+    expect(sentMail).toHaveLength(1);
+    expect(sentMail[0]!["toEmail"].toString()).toBe("bob@example.com");
+    expect(errors).toHaveBeenCalled();
+  });
+
+  test("an alert's and a maintenance event's requests are found by their own column", async () => {
+    const alertId: ObjectID = ObjectID.generate();
+    const eventId: ObjectID = ObjectID.generate();
+
+    const alertSubmission: Row = addSubmission({
+      targetType: FormTargetType.Alert,
+      incidentId: undefined,
+      alertId: alertId,
+    });
+    addFollower({ submission: alertSubmission, email: "alert@example.com" });
+
+    const eventSubmission: Row = addSubmission({
+      targetType: FormTargetType.ScheduledMaintenance,
+      incidentId: undefined,
+      scheduledMaintenanceId: eventId,
+    });
+    addFollower({ submission: eventSubmission, email: "event@example.com" });
+
+    expect(
+      await FormFollowUp.tellOfStateChange(
+        moveOf({ recordType: FormTargetType.Alert, recordId: alertId }),
+      ),
+    ).toBe(1);
+    expect(getFormFollowUpRecordKind).toHaveBeenCalledWith(
+      FormTargetType.Alert,
+    );
+
+    expect(
+      await FormFollowUp.tellOfStateChange(
+        moveOf({
+          recordType: FormTargetType.ScheduledMaintenance,
+          recordId: eventId,
+        }),
+      ),
+    ).toBe(1);
+    expect(getFormFollowUpRecordKind).toHaveBeenCalledWith(
+      FormTargetType.ScheduledMaintenance,
+    );
+
+    expect(
+      sentMail.map((mail: Row): string => {
+        return mail["toEmail"].toString();
+      }),
+    ).toEqual(["alert@example.com", "event@example.com"]);
+  });
+
+  test("an incident's id finds no alert's request: each record type reads its own column", async () => {
+    const sharedId: ObjectID = ObjectID.generate();
+    const alertSubmission: Row = addSubmission({
+      targetType: FormTargetType.Alert,
+      incidentId: undefined,
+      alertId: sharedId,
+    });
+    addFollower({ submission: alertSubmission, email: "alert@example.com" });
+
+    expect(
+      await FormFollowUp.tellOfStateChange(moveOf({ recordId: sharedId })),
+    ).toBe(0);
+    expect(sentMail).toHaveLength(0);
+  });
+});
+
+describe("telling of a move in the background", () => {
+  beforeEach(() => {
+    formForMove();
+  });
+
+  test("reads nothing, and tells nobody, without a database - a unit test of a state timeline service", async () => {
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    FormFollowUp.tellOfStateChangeInBackground(moveOf());
+    await settle();
+
+    expect(FormSubmissionService.findOneBy).not.toHaveBeenCalled();
+    expect(sentMail).toHaveLength(0);
+  });
+
+  test("tells everybody following, and returns before any email is sent", async () => {
+    (
+      PostgresAppInstance.isConnected as unknown as Mock<AnyFunction>
+    ).mockImplementation((): boolean => {
+      return true;
+    });
+
+    const submission: Row = addSubmission();
+    addFollower({ submission, email: "jane@example.com" });
+
+    const returned: unknown =
+      FormFollowUp.tellOfStateChangeInBackground(moveOf());
+
+    expect(returned).toBeUndefined();
+    expect(sentMail).toHaveLength(0);
+
+    await settle();
+
+    expect(sentMail).toHaveLength(1);
+    expect(sentMail[0]!["templateType"]).toBe(
+      EmailTemplateType.FormFollowUpStateChanged,
+    );
+  });
+
+  test("a failure is logged, never thrown: the state change it follows stands", async () => {
+    (
+      PostgresAppInstance.isConnected as unknown as Mock<AnyFunction>
+    ).mockImplementation((): boolean => {
+      return true;
+    });
+    (
+      FormSubmissionService.findOneBy as unknown as Mock<AnyFunction>
+    ).mockImplementation(async (): Promise<never> => {
+      throw new Error("The database went away.");
+    });
+
+    const errors: unknown = jest
+      .spyOn(logger, "error")
+      .mockImplementation((): void => {});
+
+    expect(() => {
+      FormFollowUp.tellOfStateChangeInBackground(moveOf());
+    }).not.toThrow();
+
+    await settle();
+
+    expect(errors).toHaveBeenCalledWith(
+      expect.stringContaining(
+        `could not tell the people following the request of Incident ${INCIDENT_ID.toString()}`,
+      ),
+      { projectId: PROJECT_ID.toString() },
+    );
+    expect(sentMail).toHaveLength(0);
   });
 });

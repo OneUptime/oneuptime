@@ -48,6 +48,8 @@ import HashedString from "Common/Types/HashedString";
 import Toast from "Common/UI/Utils/Toast";
 import { useServerCanSendEmail } from "Common/UI/Utils/ServerSending";
 import Page from "Common/UI/Components/Page/Page";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -598,6 +600,11 @@ const Users: FunctionComponent = (): ReactElement => {
           ]}
           showRefreshButton={true}
           viewPageRoute={Navigation.getCurrentRoute()}
+          selectMoreFields={{
+            isBlocked: true,
+            isMasterAdmin: true,
+            enableTwoFactorAuth: true,
+          }}
           filters={[
             {
               field: {
@@ -629,6 +636,27 @@ const Users: FunctionComponent = (): ReactElement => {
             },
             {
               field: {
+                isBlocked: true,
+              },
+              title: "Blocked",
+              type: FieldType.Boolean,
+            },
+            {
+              field: {
+                isMasterAdmin: true,
+              },
+              title: "Master Admin",
+              type: FieldType.Boolean,
+            },
+            {
+              field: {
+                enableTwoFactorAuth: true,
+              },
+              title: "Two Factor Auth Enabled",
+              type: FieldType.Boolean,
+            },
+            {
+              field: {
                 isEmailVerified: true,
               },
               title: "Email Verified",
@@ -656,6 +684,48 @@ const Users: FunctionComponent = (): ReactElement => {
               },
               title: "Email",
               type: FieldType.Email,
+            },
+            {
+              field: {
+                isBlocked: true,
+              },
+              title: "Status",
+              type: FieldType.Element,
+              getElement: (item: User): ReactElement => {
+                return (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Pill
+                      text={
+                        item.isBlocked
+                          ? translationKey("Blocked")
+                          : translationKey("Active")
+                      }
+                      tone={item.isBlocked ? PillTone.Danger : PillTone.Success}
+                      size={PillSize.Small}
+                    />
+                    {item.isMasterAdmin ? (
+                      <Pill
+                        text={translationKey("Master Admin")}
+                        tone={PillTone.Info}
+                        isDotHidden={true}
+                        size={PillSize.Small}
+                      />
+                    ) : (
+                      <Fragment />
+                    )}
+                    {item.enableTwoFactorAuth ? (
+                      <Pill
+                        text={translationKey("2FA")}
+                        tone={PillTone.Success}
+                        isDotHidden={true}
+                        size={PillSize.Small}
+                      />
+                    ) : (
+                      <Fragment />
+                    )}
+                  </div>
+                );
+              },
             },
             {
               field: {

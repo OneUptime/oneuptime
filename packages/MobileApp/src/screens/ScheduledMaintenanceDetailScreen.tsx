@@ -688,7 +688,6 @@ export default function ScheduledMaintenanceDetailScreen({
                   {
                     testID: "maintenance-change-state",
                     icon: "swap-horizontal-outline" as const,
-                    iconColor: theme.colors.actionPrimary,
                     label: "Change State",
                     accessibilityLabel: "Change State",
                     disabled: changingState,
@@ -702,7 +701,6 @@ export default function ScheduledMaintenanceDetailScreen({
             {
               testID: "maintenance-post-update",
               icon: "megaphone-outline",
-              iconColor: theme.colors.statusSuccess,
               label: "Status Update",
               accessibilityLabel: "Status Update",
               onPress: () => {
@@ -715,7 +713,6 @@ export default function ScheduledMaintenanceDetailScreen({
             {
               testID: "maintenance-add-internal-note",
               icon: "chatbubble-outline",
-              iconColor: theme.colors.accentCyan,
               label: "Internal Note",
               accessibilityLabel: "Internal Note",
               onPress: () => {
@@ -742,7 +739,6 @@ export default function ScheduledMaintenanceDetailScreen({
         <ResponseSection
           testID="maintenance-schedule-section"
           title="Schedule & Details"
-          iconName="calendar-outline"
         >
           {maintenance.startsAt ? (
             <ResponseInfoRow
@@ -862,7 +858,6 @@ export default function ScheduledMaintenanceDetailScreen({
           <ResponseSection
             testID="maintenance-description-section"
             title="Description"
-            iconName="document-text-outline"
           >
             <View style={{ paddingVertical: spacing.xs }}>
               <MarkdownContent content={maintenance.description} />
@@ -956,7 +951,6 @@ export default function ScheduledMaintenanceDetailScreen({
           <ResponseSection
             testID="maintenance-feed-section"
             title="Activity Feed"
-            iconName="pulse-outline"
             count={feed.length}
           >
             <FeedTimeline feed={feed} maxInitialItems={5} />

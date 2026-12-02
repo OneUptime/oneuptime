@@ -7,7 +7,9 @@ import MailService from "../../Services/MailService";
 import UserService from "../../Services/UserService";
 import Markdown, { MarkdownContentType } from "../../Types/Markdown";
 import FormRateLimit from "../../Middleware/FormRateLimit";
+import PostgresAppInstance from "../../Infrastructure/PostgresDatabase";
 import logger, { LogAttributes } from "../Logger";
+import ServerProducts from "../ServerProducts/ServerProducts";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 import FormFollowUpToken from "./FormFollowUpToken";
 import {
@@ -72,6 +74,8 @@ import {
   PublicFormRequestAnswer,
   PublicFormRequestMessage,
   PublicFormRequestPerson,
+  PublicFormRequestState,
+  PublicFormRequestStateChange,
   PublicFormRequestSummary,
   readFormFollowUpCredential,
   readFormFollowUpEmail,
@@ -93,6 +97,8 @@ import FormTargetType, {
   readFormTargetType,
 } from "../../../Types/Form/FormTargetType";
 import ObjectID from "../../../Types/ObjectID";
+import ProductKey from "../../../Types/Product/ProductKey";
+import EmailColorUtil from "../../../Utils/Email/EmailColorUtil";
 import FeedMarkdown from "../../../Utils/Markdown/FeedMarkdown";
 import QueryHelper from "../../Types/Database/QueryHelper";
 
@@ -129,6 +135,20 @@ import QueryHelper from "../../Types/Database/QueryHelper";
  * takes; reading the conversation on the record's page takes reading its
  * private notes. The submission's answers are on the record already, on the
  * private note the submission left.
+ *
+ * WHEN THE RECORD MOVES
+ *
+ * Every time the record moves into another state - acknowledged, resolved,
+ * reopened, a state of the project's own - everybody following is emailed
+ * its new state (tellOfStateChange), and the move shows in the request's
+ * conversation, read from the record's own state timeline. The state the
+ * record is created in is no move, and neither is a row filled in back in
+ * its timeline: the timeline services ask only for a move of the record's
+ * current state, as they refresh its chat announcement. Nobody is emailed
+ * with follow-ups off, with the form's project below the plan that
+ * includes forms, or with Forms off on this server. A form that is not
+ * accepting submissions still tells: it takes no new requests, but the
+ * people following the ones it took hear how they end.
  *
  * Emails are best-effort: one that cannot be sent is logged and the request
  * stands, so nobody is invited to send the same message again.
@@ -211,6 +231,17 @@ interface FormFollowUpMessageAuthor {
   name: string;
   // The person following who wrote it, who is not emailed about it.
   followerId?: ObjectID | undefined;
+}
+
+/*
+ * A record that moved into another state, as its state timeline service
+ * tells: what it is, its project, and the state it moved into.
+ */
+export interface FormFollowUpStateChange {
+  recordType: FormTargetType;
+  recordId: ObjectID;
+  projectId: ObjectID;
+  stateId: ObjectID;
 }
 
 export default class FormFollowUp {
@@ -832,6 +863,168 @@ export default class FormFollowUp {
 
   /*
    * ---------------------------------------------------------------------
+   * The record moved into another state.
+   * ---------------------------------------------------------------------
+   */
+
+  /**
+   * What a state timeline service calls once a record's current state
+   * moved - never for the state it is created in, nor for a row filled in
+   * back in its timeline: tellOfStateChange, in the background, so the
+   * change never waits for an email and never fails for one. Without a
+   * database (a unit test of a service) nothing is read, and nobody told.
+   */
+  public static tellOfStateChangeInBackground(
+    data: FormFollowUpStateChange,
+  ): void {
+    if (!PostgresAppInstance?.isConnected?.()) {
+      return;
+    }
+
+    this.tellOfStateChange(data).catch((err: Error) => {
+      const attributes: LogAttributes = {
+        projectId: data.projectId.toString(),
+      };
+
+      logger.error(
+        `FormFollowUp: could not tell the people following the request of ${data.recordType} ${data.recordId.toString()} of its new state.`,
+        attributes,
+      );
+      logger.error(err, attributes);
+    });
+  }
+
+  /**
+   * Everybody following the request a record was created by is emailed the
+   * state the record moved into, each with their own link. Nobody, for a
+   * record no submission created - most of them - and nobody with the
+   * form's follow-ups off, its project below the plan that includes forms,
+   * or Forms off on this server. How many were emailed.
+   */
+  @CaptureSpan()
+  public static async tellOfStateChange(
+    data: FormFollowUpStateChange,
+  ): Promise<number> {
+    const submission: FormSubmission | null = await this.findSubmissionOf({
+      recordType: data.recordType,
+      recordId: data.recordId,
+    });
+
+    if (
+      !submission ||
+      !submission.formId ||
+      submission.projectId?.toString() !== data.projectId.toString()
+    ) {
+      return 0;
+    }
+
+    /*
+     * Its follow-ups switch, not its Accepting Submissions one: a form that
+     * takes no new requests still has the ones it took, and the people
+     * following them hear how they end, as they hear the team's replies.
+     */
+    const form: Form | null = await FormService.findOneById({
+      id: submission.formId,
+      select: {
+        _id: true,
+        projectId: true,
+        name: true,
+        requireSignIn: true,
+        enableFollowUps: true,
+      },
+      props: { isRoot: true },
+    });
+
+    if (!form || !form.enableFollowUps) {
+      return 0;
+    }
+
+    const people: Array<FormSubmissionFollower> =
+      await FormSubmissionFollowerService.findBy({
+        query: { formSubmissionId: submission.id! },
+        select: { ...FOLLOWER_SELECT, accessToken: true },
+        sort: { createdAt: SortOrder.Ascending },
+        limit: FORM_FOLLOW_UP_MAX_PEOPLE + 1,
+        skip: 0,
+        props: { isRoot: true },
+      });
+
+    if (people.length === 0) {
+      return 0;
+    }
+
+    if (await ServerProducts.getOffReasonOfServerWork(ProductKey.Forms)) {
+      return 0;
+    }
+
+    if (!(await FormService.isProjectOnPlan(data.projectId))) {
+      return 0;
+    }
+
+    const kind: FormFollowUpRecordKind = getFormFollowUpRecordKind(
+      data.recordType,
+    );
+
+    const state: PublicFormRequestState | null = await kind.readState({
+      projectId: data.projectId,
+      stateId: data.stateId,
+    });
+
+    // The record's number - and null once the record is gone.
+    const facts: FormFollowUpRecordFacts | null =
+      await this.readFacts(submission);
+
+    if (!state || !facts) {
+      return 0;
+    }
+
+    const requestTitle: string = this.getTitleText({
+      title: this.getRequestTitle({ form: form, submission: submission }),
+      reference: facts.reference,
+    });
+
+    let emailed: number = 0;
+
+    for (const person of people) {
+      const email: string = person.email?.toString() || "";
+
+      if (!email) {
+        continue;
+      }
+
+      try {
+        await this.sendEmail({
+          form: form,
+          to: email,
+          subject: `Your request is now ${state.name}: ${requestTitle}`,
+          templateType: EmailTemplateType.FormFollowUpStateChanged,
+          vars: {
+            formName: this.getFormName(form),
+            requestTitle: requestTitle,
+            currentState: state.name,
+            // The state's colour, as the email may draw it: #rrggbb or nothing.
+            ...EmailColorUtil.getTemplateVariables("currentState", state.color),
+            isClosed: state.isClosed ? "true" : "",
+            requestUrl: await this.getLink({ form: form, follower: person }),
+            isSignInRequired: form.requireSignIn ? "true" : "",
+          },
+        });
+
+        emailed++;
+      } catch (err) {
+        logger.error(
+          `FormFollowUp: could not tell a person following submission ${submission.id?.toString()} of its record's new state.`,
+          this.getLogAttributes(form),
+        );
+        logger.error(err, this.getLogAttributes(form));
+      }
+    }
+
+    return emailed;
+  }
+
+  /*
+   * ---------------------------------------------------------------------
    * Reading who is asking.
    * ---------------------------------------------------------------------
    */
@@ -1326,6 +1519,9 @@ export default class FormFollowUp {
     const facts: FormFollowUpRecordFacts | null =
       await this.readFacts(submission);
 
+    const stateChanges: Array<PublicFormRequestStateChange> =
+      await this.readStateChanges(submission);
+
     const request: PublicFormRequest = {
       submissionId: submission.id!.toString(),
       formName: this.getFormName(data.form),
@@ -1357,6 +1553,7 @@ export default class FormFollowUp {
           };
         },
       ),
+      stateChanges: stateChanges,
       people: people.map(toPerson),
       you: toPerson(data.reader.follower),
       canAddPeople: people.length < FORM_FOLLOW_UP_MAX_PEOPLE,
@@ -1463,6 +1660,34 @@ export default class FormFollowUp {
       logger.error(err);
 
       return null;
+    }
+  }
+
+  /*
+   * The record's moves into another state, oldest first; none once it is
+   * gone, or while they cannot be read - the request is shown without them.
+   */
+  private static async readStateChanges(
+    submission: FormSubmission,
+  ): Promise<Array<PublicFormRequestStateChange>> {
+    const target: { type: FormTargetType; id: ObjectID } | null =
+      this.getTarget(submission);
+
+    if (!target) {
+      return [];
+    }
+
+    try {
+      return await getFormFollowUpRecordKind(target.type).readStateChanges(
+        target.id,
+      );
+    } catch (err) {
+      logger.error(
+        `FormFollowUp: could not read the state changes of the record of submission ${submission.id?.toString()}.`,
+      );
+      logger.error(err);
+
+      return [];
     }
   }
 

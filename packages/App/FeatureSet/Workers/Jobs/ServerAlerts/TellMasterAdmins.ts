@@ -8,6 +8,8 @@ import GlobalConfig from "Common/Models/DatabaseModels/GlobalConfig";
 import User from "Common/Models/DatabaseModels/User";
 import UserPush from "Common/Models/DatabaseModels/UserPush";
 import { Host, IsBillingEnabled } from "Common/Server/EnvironmentConfig";
+import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
+import Redis from "Common/Server/Infrastructure/Redis";
 import GlobalConfigService from "Common/Server/Services/GlobalConfigService";
 import MailService from "Common/Server/Services/MailService";
 import PushNotificationService from "Common/Server/Services/PushNotificationService";
@@ -15,6 +17,11 @@ import SmsService from "Common/Server/Services/SmsService";
 import UserPushService from "Common/Server/Services/UserPushService";
 import UserService from "Common/Server/Services/UserService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
+import {
+  getQueueRedisInfoSnapshot,
+  getRedisInfoSnapshot,
+  RedisInfoSnapshot,
+} from "Common/Server/Utils/InstanceHealth/RedisHealth";
 import logger from "Common/Server/Utils/Logger";
 import PushNotificationUtil from "Common/Server/Utils/PushNotificationUtil";
 import GlobalProbesBehind from "Common/Server/Utils/Probe/GlobalProbesBehind";
@@ -23,6 +30,7 @@ import ProbeAlarmLog, {
 } from "Common/Server/Utils/Probe/ProbeAlarmLog";
 import ProbeSchedulingFleetMetrics from "Common/Server/Utils/Probe/ProbeSchedulingFleetMetrics";
 import ServerSendingStatus from "Common/Server/Utils/ServerSending/ServerSendingStatus";
+import TelemetryInsertBackpressure from "Common/Server/Utils/Telemetry/TelemetryInsertBackpressure";
 import EmptyResponseData from "Common/Types/API/EmptyResponse";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -38,11 +46,15 @@ import PushDeviceType from "Common/Types/PushNotification/PushDeviceType";
 import PushNotificationMessage from "Common/Types/PushNotification/PushNotificationMessage";
 import ServerAlertsUtil, {
   ServerAlertChannel,
+  ServerAlertClickhouseBackpressureSignal,
+  ServerAlertClusterSignals,
   ServerAlertMessage,
   ServerAlertPlan,
+  ServerAlertPostgresConnectionsSignal,
   ServerAlertSettings,
   ServerAlertState,
   ServerAlertSubject,
+  ServerAlertValkeySignal,
   getServerAlertSettings,
 } from "Common/Types/ServerSending/ServerAlerts";
 import { ServerSendingStatusAnswer } from "Common/Types/ServerSending/ServerSendingStatus";
@@ -335,12 +347,118 @@ const raiseGlobalProbesBehindAlarm: (data: {
   }
 };
 
+// Valkey / Queue Valkey pressure, or null when Valkey could not be read.
+const readValkeyPressure: () => Promise<ServerAlertValkeySignal | null> =
+  async (): Promise<ServerAlertValkeySignal | null> => {
+    try {
+      const [primary, queue]: [
+        RedisInfoSnapshot | null,
+        RedisInfoSnapshot | null,
+      ] = await Promise.all([
+        getRedisInfoSnapshot(),
+        getQueueRedisInfoSnapshot(),
+      ]);
+
+      return ServerAlertsUtil.evaluateValkeyPressure({ primary, queue });
+    } catch (err) {
+      logger.warn(
+        "Could not read Valkey health; master admins are told nothing of Valkey pressure this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+// PostgreSQL active vs max_connections, or null when Postgres could not be read.
+const readPostgresConnections: () => Promise<ServerAlertPostgresConnectionsSignal | null> =
+  async (): Promise<ServerAlertPostgresConnectionsSignal | null> => {
+    try {
+      if (!PostgresAppInstance.isConnected()) {
+        return null;
+      }
+
+      const dataSource: ReturnType<typeof PostgresAppInstance.getDataSource> =
+        PostgresAppInstance.getDataSource();
+
+      if (!dataSource || !dataSource.isInitialized) {
+        return null;
+      }
+
+      const rows: Array<{
+        active_connections?: string | number | null;
+        max_connections?: string | number | null;
+      }> = await dataSource.query(`
+        SELECT
+          (SELECT count(*)::int FROM pg_stat_activity) AS active_connections,
+          current_setting('max_connections')::int AS max_connections
+      `);
+
+      const row:
+        | {
+            active_connections?: string | number | null;
+            max_connections?: string | number | null;
+          }
+        | undefined = rows[0];
+
+      if (!row) {
+        return null;
+      }
+
+      const activeConnections: number = Number(row.active_connections);
+      const maxConnections: number = Number(row.max_connections);
+
+      if (
+        !Number.isFinite(activeConnections) ||
+        !Number.isFinite(maxConnections) ||
+        maxConnections <= 0
+      ) {
+        return null;
+      }
+
+      return ServerAlertsUtil.evaluatePostgresConnections({
+        activeConnections,
+        maxConnections,
+      });
+    } catch (err) {
+      logger.warn(
+        "Could not read PostgreSQL connection usage; master admins are told nothing of it this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
+/*
+ * ClickHouse insert backpressure flag in Valkey, or null when Valkey is
+ * disconnected or unreadable (so a Valkey outage never looks like recovery).
+ */
+const readClickhouseBackpressure: () => Promise<ServerAlertClickhouseBackpressureSignal | null> =
+  async (): Promise<ServerAlertClickhouseBackpressureSignal | null> => {
+    try {
+      if (!Redis.isConnected() || !Redis.getClient()) {
+        return null;
+      }
+
+      return {
+        isFailing: await TelemetryInsertBackpressure.isActive(),
+      };
+    } catch (err) {
+      logger.warn(
+        "Could not read ClickHouse insert backpressure; master admins are told nothing of it this time.",
+      );
+      logger.warn(err);
+      return null;
+    }
+  };
+
 export const tellMasterAdmins: (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
+  clusterSignals?: ServerAlertClusterSignals;
 }) => Promise<void> = async (options?: {
   now?: Date;
   senders?: ServerAlertSenders;
+  clusterSignals?: ServerAlertClusterSignals;
 }): Promise<void> => {
   const now: Date = options?.now || new Date();
   const senders: ServerAlertSenders = options?.senders || SERVER_ALERT_SENDERS;
@@ -379,6 +497,28 @@ export const tellMasterAdmins: (options?: {
   const probeWorkRefusals: ProbeWorkRefusals | null =
     await ProbeSchedulingFleetMetrics.readWorkRefusals();
 
+  let clusterSignals: ServerAlertClusterSignals;
+
+  if (options?.clusterSignals !== undefined) {
+    clusterSignals = options.clusterSignals;
+  } else {
+    const [valkeyPressure, postgresConnections, clickhouseBackpressure]: [
+      ServerAlertValkeySignal | null,
+      ServerAlertPostgresConnectionsSignal | null,
+      ServerAlertClickhouseBackpressureSignal | null,
+    ] = await Promise.all([
+      readValkeyPressure(),
+      readPostgresConnections(),
+      readClickhouseBackpressure(),
+    ]);
+
+    clusterSignals = {
+      valkeyPressure,
+      postgresConnections,
+      clickhouseBackpressure,
+    };
+  }
+
   const plan: ServerAlertPlan = ServerAlertsUtil.plan({
     answer: answer,
     state: ServerAlertsUtil.readState(config?.serverAlertState),
@@ -386,6 +526,7 @@ export const tellMasterAdmins: (options?: {
     now: now,
     globalProbesBehind: globalProbesBehind,
     probeWorkRefusals: probeWorkRefusals,
+    clusterSignals: clusterSignals,
   });
 
   let state: ServerAlertState = plan.state;
@@ -398,6 +539,7 @@ export const tellMasterAdmins: (options?: {
       probes: answer.globalProbes,
       globalProbesBehind: globalProbesBehind,
       probeWorkRefusals: probeWorkRefusals,
+      clusterSignals: clusterSignals,
       now: now,
     });
 

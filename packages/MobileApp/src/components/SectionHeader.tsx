@@ -1,22 +1,25 @@
 import React from "react";
 import { Pressable, View } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { radius, spacing, typography } from "../theme/tokens";
 import AppText from "./AppText";
 
 interface SectionHeaderProps {
   title: string;
-  iconName?: keyof typeof Ionicons.glyphMap;
   /** A total shown beside the title, e.g. how many rows follow. */
   count?: number;
   actionLabel?: string;
   onAction?: () => void;
 }
 
+/**
+ * A section's heading: its name in words, how many it holds, and the one
+ * thing to do with it. Headings carry no icon of their own - an icon beside
+ * every heading made each section shout at the same volume - so the eye lands
+ * on the words, and the only accent on the row is the action.
+ */
 export default function SectionHeader({
   title,
-  iconName,
   count,
   actionLabel,
   onAction,
@@ -28,18 +31,10 @@ export default function SectionHeader({
         flexDirection: "row",
         alignItems: "center",
         gap: spacing.sm,
-        marginBottom: spacing.md,
+        marginBottom: spacing.sm + 2,
         minHeight: 28,
       }}
     >
-      {iconName ? (
-        <Ionicons
-          name={iconName}
-          size={18}
-          color={theme.colors.textTertiary}
-          style={{ width: 20, textAlign: "center" }}
-        />
-      ) : null}
       <AppText
         accessibilityRole="header"
         variant="title3"
@@ -51,19 +46,17 @@ export default function SectionHeader({
         <View
           style={{
             minWidth: 22,
-            paddingHorizontal: spacing.sm - 1,
+            paddingHorizontal: spacing.sm - 2,
             paddingVertical: 1,
             borderRadius: radius.pill,
             backgroundColor: theme.colors.backgroundTertiary,
-            borderWidth: 1,
-            borderColor: theme.colors.borderSubtle,
             alignItems: "center",
           }}
         >
           <AppText
             variant="caption"
             tone="secondary"
-            weight="700"
+            weight="600"
             style={{ fontVariant: ["tabular-nums"] }}
           >
             {count}

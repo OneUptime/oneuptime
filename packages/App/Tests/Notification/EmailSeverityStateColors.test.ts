@@ -147,6 +147,12 @@ interface ColouredRow {
 }
 
 const COLOURED_ROWS: Array<ColouredRow> = [
+  // A form request's record moved: its new status, to the people following it.
+  {
+    template: "FormFollowUpStateChanged.hbs",
+    label: "Status",
+    variable: "currentState",
+  },
   // On-call page-outs: labels with no colon, as on every other card (fu-i18n-larger).
   {
     template: "AcknowledgeAlert.hbs",

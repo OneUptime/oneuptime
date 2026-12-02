@@ -452,7 +452,7 @@ export default function BackupCodesScreen(): React.JSX.Element {
   return (
     <AuthLayout
       title={isShowingCodes ? "Keep a way back in" : "Add backup codes"}
-      eyebrow="ACCOUNT RECOVERY"
+      eyebrow="Account recovery"
       icon="key-outline"
       iconTone={isShowingCodes ? "accent" : "warning"}
       compact

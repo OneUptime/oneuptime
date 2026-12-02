@@ -19,11 +19,15 @@ import {
   TemplateValues,
   translationKey,
 } from "Common/Types/Translator";
+import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import WhereToLookWords from "Common/UI/Components/ErrorMessage/WhereToLookWords";
 import Icon, { SizeProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import { APP_API_URL } from "Common/UI/Config";
 import API from "Common/UI/Utils/API/API";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -64,6 +68,10 @@ export const INSTALLATION_HEALTH_COPY: {
   loadError: string;
   loadFailed: string;
   readTheGuide: string;
+  recheck: string;
+  checkedAt: string;
+  fixCount: { one: string; other: string };
+  warnCount: { one: string; other: string };
 } = {
   title: translationKey("What needs attention"),
   description: translationKey(
@@ -77,6 +85,10 @@ export const INSTALLATION_HEALTH_COPY: {
   // What failed, first, when the server's own answer explains why.
   loadFailed: translationKey("What needs attention could not be read."),
   readTheGuide: translationKey("Read the guide"),
+  recheck: translationKey("Re-check"),
+  checkedAt: translationKey("Checked {{time}}"),
+  fixCount: { one: "{{count}} fix", other: "{{count}} fixes" },
+  warnCount: { one: "{{count}} warning", other: "{{count}} warnings" },
 };
 
 /*
@@ -242,7 +254,8 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
   const [state, setState] = useState<InstallationHealthState>({
     kind: "loading",
   });
-  // Bumped by Try again: the card reads the answer again, and stays while it does.
+  const [isRechecking, setIsRechecking] = useState<boolean>(false);
+  // Bumped by Re-check or Try again: the card reads the answer again in place.
   const [attempt, setAttempt] = useState<number>(0);
 
   useEffect(() => {
@@ -252,11 +265,13 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
       .then((next: InstallationHealthState): void => {
         if (isCurrent) {
           setState(next);
+          setIsRechecking(false);
         }
       })
       .catch((err: unknown): void => {
         if (isCurrent) {
           setState({ kind: "failed", message: API.getFriendlyMessage(err) });
+          setIsRechecking(false);
         }
       });
 
@@ -265,9 +280,37 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
     };
   }, [attempt]);
 
-  if (state.kind === "loading") {
-    return <></>;
-  }
+  const handleRecheck: () => void = (): void => {
+    setIsRechecking(true);
+    setAttempt((count: number): number => {
+      return count + 1;
+    });
+  };
+
+  const fixCount: number =
+    state.kind === "answer"
+      ? state.answer.findings.filter(
+          (finding: InstallationHealthFinding): boolean => {
+            return finding.level === InstallationHealthLevel.Fix;
+          },
+        ).length
+      : 0;
+  const warnCount: number =
+    state.kind === "answer"
+      ? state.answer.findings.filter(
+          (finding: InstallationHealthFinding): boolean => {
+            return finding.level === InstallationHealthLevel.Warn;
+          },
+        ).length
+      : 0;
+  const checkedAtText: string | null =
+    state.kind === "answer" &&
+    state.answer.checkedAt &&
+    !Number.isNaN(Date.parse(state.answer.checkedAt))
+      ? OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
+          OneUptimeDate.fromString(state.answer.checkedAt),
+        )
+      : null;
 
   return (
     <Card
@@ -285,9 +328,23 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
           />
         </p>
       }
+      buttons={[
+        {
+          title: INSTALLATION_HEALTH_COPY.recheck,
+          icon: IconProp.Refresh,
+          buttonStyle: ButtonStyleType.OUTLINE,
+          isLoading: isRechecking,
+          disabled: state.kind === "loading" || isRechecking,
+          onClick: handleRecheck,
+        },
+      ]}
     >
       <div data-testid="installation-health">
-        {state.kind === "failed" ? (
+        {state.kind === "loading" ? (
+          <div data-testid="installation-health-skeleton">
+            <DetailListSkeleton fields={3} columns={1} />
+          </div>
+        ) : state.kind === "failed" ? (
           /*
            * What failed, then the server's own answer: why and what to do,
            * and for a failure nobody explained, its reference and where to
@@ -298,32 +355,96 @@ const InstallationHealthSummary: FunctionComponent = (): ReactElement => {
             whatFailed={translator.translateTemplate(
               INSTALLATION_HEALTH_COPY.loadFailed,
             )}
-            onRefreshClick={(): void => {
-              setAttempt((count: number): number => {
-                return count + 1;
-              });
-            }}
+            onRefreshClick={handleRecheck}
           />
         ) : state.answer.findings.length === 0 ? (
-          <div
-            className="flex items-center gap-2 text-sm text-gray-700"
-            data-testid="installation-health-all-right"
-          >
-            <Icon
-              icon={IconProp.CheckCircle}
-              size={SizeProp.Regular}
-              className="h-5 w-5 flex-shrink-0 text-green-500"
-            />
-            {translator.translateTemplate(INSTALLATION_HEALTH_COPY.allRight)}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              className="flex items-center gap-2 text-sm text-gray-700"
+              data-testid="installation-health-all-right"
+            >
+              <Icon
+                icon={IconProp.CheckCircle}
+                size={SizeProp.Regular}
+                className="h-5 w-5 flex-shrink-0 text-green-500"
+              />
+              {translator.translateTemplate(INSTALLATION_HEALTH_COPY.allRight)}
+            </div>
+            {checkedAtText ? (
+              <span
+                className="text-xs text-gray-500"
+                data-testid="installation-health-checked-at"
+              >
+                {translator.translateTemplate(
+                  INSTALLATION_HEALTH_COPY.checkedAt,
+                  {
+                    time: checkedAtText,
+                  },
+                )}
+              </span>
+            ) : (
+              <></>
+            )}
           </div>
         ) : (
-          <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
-            {state.answer.findings.map(
-              (finding: InstallationHealthFinding): ReactElement => {
-                return <FindingRow key={finding.id} finding={finding} />;
-              },
-            )}
-          </ul>
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {fixCount > 0 ? (
+                  <Pill
+                    tone={PillTone.Danger}
+                    isDotHidden={true}
+                    isUserContent={true}
+                    size={PillSize.Small}
+                    dataTestId="installation-health-fix-count"
+                    text={translator.translatePlural(
+                      INSTALLATION_HEALTH_COPY.fixCount,
+                      fixCount,
+                    )}
+                  />
+                ) : (
+                  <></>
+                )}
+                {warnCount > 0 ? (
+                  <Pill
+                    tone={PillTone.Warning}
+                    isDotHidden={true}
+                    isUserContent={true}
+                    size={PillSize.Small}
+                    dataTestId="installation-health-warn-count"
+                    text={translator.translatePlural(
+                      INSTALLATION_HEALTH_COPY.warnCount,
+                      warnCount,
+                    )}
+                  />
+                ) : (
+                  <></>
+                )}
+              </div>
+              {checkedAtText ? (
+                <span
+                  className="text-xs text-gray-500"
+                  data-testid="installation-health-checked-at"
+                >
+                  {translator.translateTemplate(
+                    INSTALLATION_HEALTH_COPY.checkedAt,
+                    {
+                      time: checkedAtText,
+                    },
+                  )}
+                </span>
+              ) : (
+                <></>
+              )}
+            </div>
+            <ul className="divide-y divide-gray-100 rounded-md border border-gray-200">
+              {state.answer.findings.map(
+                (finding: InstallationHealthFinding): ReactElement => {
+                  return <FindingRow key={finding.id} finding={finding} />;
+                },
+              )}
+            </ul>
+          </div>
         )}
       </div>
     </Card>

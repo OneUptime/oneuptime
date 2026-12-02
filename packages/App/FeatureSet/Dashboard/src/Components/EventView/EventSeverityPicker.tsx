@@ -1,11 +1,14 @@
 import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import IconProp from "Common/Types/Icon/IconProp";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
 import API from "Common/UI/Utils/API/API";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import React, {
@@ -41,6 +44,7 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
   props: EventSeverityPickerProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const translateLabel: (label: string) => string = (label: string): string => {
     return translateString(label) || label;
   };
@@ -158,7 +162,15 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
         data-testid="event-severity-picker-trigger"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        aria-label={`${translateLabel("Change severity")}: ${severityDisplayName}`}
+        /*
+         * One sentence with the severity in it, so each language puts the
+         * name where it reads, with its own punctuation, not after
+         * English's colon (#12092).
+         */
+        aria-label={translator.translateTemplate(
+          "Change severity: {{severity}}",
+          { severity: severityDisplayName },
+        )}
         title={translateLabel("Change severity")}
         disabled={isDisabled}
         onClick={() => {
@@ -170,7 +182,13 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
             return !open;
           });
         }}
-        className="group inline-flex cursor-pointer items-center gap-1 rounded-full pe-1 transition hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60"
+        className={`group inline-flex items-center gap-1 rounded-full pe-1 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${getHandDrawnButtonStateClassName(
+          {
+            isBusy: isUpdating,
+            isLocked: Boolean(props.config.isDisabled),
+            hoverClassName: "cursor-pointer hover:bg-gray-100",
+          },
+        )}`}
       >
         <Pill
           color={props.severity.color || Black}
@@ -260,7 +278,12 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
                       onClick={() => {
                         void handleSelect(option);
                       }}
-                      className={`flex w-full cursor-pointer items-center justify-between gap-2 px-3 py-1.5 text-start text-sm transition hover:bg-gray-50 focus:bg-gray-50 focus:outline-none disabled:cursor-not-allowed disabled:opacity-60 ${
+                      className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-start text-sm transition focus:bg-gray-50 focus:outline-none ${getHandDrawnButtonStateClassName(
+                        {
+                          isBusy: isUpdating,
+                          hoverClassName: "cursor-pointer hover:bg-gray-50",
+                        },
+                      )} ${
                         isSelected
                           ? "bg-indigo-50 font-medium text-indigo-700"
                           : "text-gray-700"

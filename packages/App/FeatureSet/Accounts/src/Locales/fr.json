@@ -335,6 +335,7 @@
     "closed": "Fermée",
     "conversation": "Échanges",
     "noMessages": "Aucun message pour l'instant. Quand vous ou l'équipe écrivez, les messages s'affichent ici.",
+    "stateChanged": "Statut passé à {{state}}",
     "you": "Vous",
     "theTeam": "L'équipe",
     "messageLabel": "Votre message",
@@ -342,7 +343,7 @@
     "send": "Envoyer",
     "replyFailed": "Votre message n'a pas pu être envoyé. Veuillez réessayer dans quelques minutes.",
     "people": "Personnes qui suivent",
-    "peopleDescription": "Toutes ces personnes peuvent ouvrir cette demande et reçoivent un e-mail dès que quelqu'un écrit.",
+    "peopleDescription": "Toutes ces personnes peuvent ouvrir cette demande et reçoivent un e-mail dès que quelqu'un écrit ou que son statut change.",
     "submitter": "A envoyé le formulaire",
     "addPerson": "Ajouter une personne",
     "personEmail": "E-mail",
@@ -808,5 +809,10 @@
     "note": "Remarque",
     "tip": "Astuce",
     "warning": "Avertissement"
-  }
+  },
+  "Video": "Vidéo",
+  "Unable to play video.": "Impossible de lire la vidéo.",
+  "Open video": "Ouvrir la vidéo",
+  "[video: {{alt}}]": "[vidéo : {{alt}}]",
+  "[video]": "[vidéo]"
 }

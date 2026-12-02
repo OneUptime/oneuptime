@@ -796,7 +796,6 @@ export default function AlertEpisodeDetailScreen({
                   icon: (isResolved
                     ? "refresh-outline"
                     : "swap-horizontal-outline") as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -809,7 +808,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Severity",
             accessibilityLabel: "Change alert episode severity",
             icon: "flame-outline",
-            iconColor: theme.colors.statusWarning,
             onPress: () => {
               setSeveritySheetVisible(true);
             },
@@ -819,7 +817,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Owners",
             accessibilityLabel: "Manage alert episode owners",
             icon: "people-outline",
-            iconColor: theme.colors.actionPrimary,
             onPress: () => {
               setOwnersSheetVisible(true);
             },
@@ -829,7 +826,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Labels",
             accessibilityLabel: "Manage alert episode labels",
             icon: "pricetags-outline",
-            iconColor: theme.colors.accentCyan,
             onPress: () => {
               setLabelsSheetVisible(true);
             },
@@ -839,7 +835,6 @@ export default function AlertEpisodeDetailScreen({
             label: "Page On-Call",
             accessibilityLabel: "Page on-call policy",
             icon: "megaphone-outline",
-            iconColor: theme.colors.statusError,
             onPress: () => {
               setPageOnCallSheetVisible(true);
             },
@@ -847,7 +842,7 @@ export default function AlertEpisodeDetailScreen({
         ]}
       />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
@@ -862,7 +857,7 @@ export default function AlertEpisodeDetailScreen({
           });
         }}
       />
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         <ResponseInfoRow
           label="Created"
           value={formatDateTime(episode.createdAt)}
@@ -882,7 +877,6 @@ export default function AlertEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -902,7 +896,6 @@ export default function AlertEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -955,11 +948,7 @@ export default function AlertEpisodeDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

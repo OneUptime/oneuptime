@@ -930,7 +930,6 @@ export default function IncidentEpisodeDetailScreen({
                   icon: (isResolved
                     ? "refresh-outline"
                     : "swap-horizontal-outline") as CommanderActionItem["icon"],
-                  iconColor: theme.colors.actionPrimary,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -943,7 +942,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Severity",
             accessibilityLabel: "Change incident episode severity",
             icon: "flame-outline",
-            iconColor: theme.colors.statusWarning,
             onPress: () => {
               setSeveritySheetVisible(true);
             },
@@ -953,7 +951,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Owners",
             accessibilityLabel: "Manage incident episode owners",
             icon: "people-outline",
-            iconColor: theme.colors.actionPrimary,
             onPress: () => {
               setOwnersSheetVisible(true);
             },
@@ -963,7 +960,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Labels",
             accessibilityLabel: "Manage incident episode labels",
             icon: "pricetags-outline",
-            iconColor: theme.colors.accentCyan,
             onPress: () => {
               setLabelsSheetVisible(true);
             },
@@ -973,7 +969,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Page On-Call",
             accessibilityLabel: "Page on-call policy",
             icon: "megaphone-outline",
-            iconColor: theme.colors.statusError,
             onPress: () => {
               setPageOnCallSheetVisible(true);
             },
@@ -983,7 +978,6 @@ export default function IncidentEpisodeDetailScreen({
             label: "Status Update",
             accessibilityLabel: "Post public status page update",
             icon: "globe-outline",
-            iconColor: theme.colors.statusSuccess,
             onPress: () => {
               openNoteModal("public");
             },
@@ -991,7 +985,7 @@ export default function IncidentEpisodeDetailScreen({
         ]}
       />
       {descriptionText ? (
-        <ResponseSection title="Description" iconName="document-text-outline">
+        <ResponseSection title="Description">
           <MarkdownContent content={descriptionText} />
         </ResponseSection>
       ) : null}
@@ -1006,7 +1000,7 @@ export default function IncidentEpisodeDetailScreen({
           });
         }}
       />
-      <ResponseSection title="Details" iconName="information-circle-outline">
+      <ResponseSection title="Details">
         {episode.declaredAt ? (
           <ResponseInfoRow
             label="Declared"
@@ -1032,7 +1026,6 @@ export default function IncidentEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Root Cause"
-        iconName="bulb-outline"
         actionLabel={rootCauseText ? "Edit" : undefined}
         onAction={
           rootCauseText
@@ -1052,7 +1045,6 @@ export default function IncidentEpisodeDetailScreen({
       </ResponseSection>
       <ResponseSection
         title="Remediation Notes"
-        iconName="medkit-outline"
         actionLabel={remediationNotesText ? "Edit" : undefined}
         onAction={
           remediationNotesText
@@ -1144,11 +1136,7 @@ export default function IncidentEpisodeDetailScreen({
         />
       ) : null}
       {feed && feed.length > 0 ? (
-        <ResponseSection
-          title="Activity Feed"
-          iconName="pulse-outline"
-          count={feed.length}
-        >
+        <ResponseSection title="Activity Feed" count={feed.length}>
           <FeedTimeline feed={feed} maxInitialItems={5} />
         </ResponseSection>
       ) : null}

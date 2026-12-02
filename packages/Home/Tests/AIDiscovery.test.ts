@@ -24,6 +24,7 @@ import {
 import { McpServerPlanNote } from "../Utils/McpServerPage";
 import PageSEOConfig from "../Utils/PageSEO";
 import { getProductCompareSlugs } from "../Utils/ProductCompare";
+import { UNLIMITED_PLANS_NOTE } from "../Utils/ProductComparePage";
 import McpOAuthConfig from "Common/Server/Utils/Mcp/McpOAuthConfig";
 import { JSONObject } from "Common/Types/JSON";
 import McpOAuthScope from "Common/Types/Mcp/McpOAuthScope";
@@ -96,6 +97,20 @@ describe("AIDiscovery", () => {
     expect(md).not.toBeNull();
     expect(md).toContain("# OneUptime vs PagerDuty");
     expect(md).toContain("## Feature Comparison");
+    // What the page says beyond the profile: the stack, and the way over.
+    expect(md).toContain("## Your Stack, Consolidated");
+    expect(md).toContain("## Switching from PagerDuty");
+    expect(md).toContain("### Import from PagerDuty");
+    expect(md).toContain(
+      "Guide: https://oneuptime.com/docs/moving-to-oneuptime/pagerduty",
+    );
+    // Its "unlimited" status page claims say which plans they are on.
+    expect(md).toContain(UNLIMITED_PLANS_NOTE);
+
+    // A tool with no importer is shown the config change that starts the move.
+    const datadog: string = generateCompareMarkdown("datadog", homeUrl) || "";
+    expect(datadog).not.toContain("### Import from");
+    expect(datadog).toContain("```yaml\napi_key: YOUR_TELEMETRY_KEY");
 
     expect(generateCompareMarkdown("not-a-real-product", homeUrl)).toBeNull();
   });

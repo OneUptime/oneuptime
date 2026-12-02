@@ -2,7 +2,7 @@ export interface ColorTokens {
   // Background
   /** The canvas behind every screen. */
   backgroundPrimary: string;
-  /** Headers, sheets and inputs. */
+  /** Headers, sheets, the tab bar and inputs. */
   backgroundSecondary: string;
   /** Muted fills: pressed rows, tracks, skeletons. */
   backgroundTertiary: string;
@@ -12,24 +12,15 @@ export interface ColorTokens {
   // Accent
   /** A soft tint of the action colour, for selected and highlighted surfaces. */
   cardAccent: string;
-  backgroundGlass: string;
-  iconBackground: string;
-
-  // Gradient
-  accentGradientStart: string;
-  accentGradientMid: string;
-  accentGradientEnd: string;
+  /** A second, cooler accent for charts and calendar-like content. */
   accentCyan: string;
   accentCyanBg: string;
-  surfaceGlow: string;
-  headerGradient: string;
-  gradientStart: string;
-  gradientEnd: string;
 
   // Border
+  /** Inputs and outlined buttons. */
   borderDefault: string;
+  /** Hairlines: card edges and separators. */
   borderSubtle: string;
-  borderGlass: string;
 
   // Text
   textPrimary: string;
@@ -51,11 +42,8 @@ export interface ColorTokens {
   severityInfoBg: string;
 
   // State
-  stateCreated: string;
   stateAcknowledged: string;
   stateResolved: string;
-  stateInvestigating: string;
-  stateMuted: string;
 
   // On-Call
   oncallActive: string;
@@ -83,154 +71,124 @@ export interface ColorTokens {
   overlay: string;
 }
 
+/*
+ * Quiet and precise. Surfaces are neutral greys with no hue of their own, so
+ * the only colour on a screen is the colour that means something: OneUptime
+ * indigo for what can be pressed, and red, amber and green for how a service
+ * is doing. Cards are separated from the canvas by a hairline rather than a
+ * tint or a glow, the way the system's own grouped lists are.
+ */
 export const lightColors: ColorTokens = {
-  // Crisp alabaster-slate canvas keeps pure white cards luminous without heavy borders.
-  backgroundPrimary: "#F5F6FA",
+  backgroundPrimary: "#F5F5F7",
   backgroundSecondary: "#FFFFFF",
-  backgroundTertiary: "#ECEEF5",
+  backgroundTertiary: "#EDEDF1",
   backgroundElevated: "#FFFFFF",
 
-  // Accent
-  cardAccent: "#EEF0FF",
-  backgroundGlass: "#FFFFFF",
-  iconBackground: "#EEF0FF",
-
-  // OneUptime royal indigo identifies interactive controls and rich hero gradients.
-  accentGradientStart: "#5B52F0",
-  accentGradientMid: "#4F46E5",
-  accentGradientEnd: "#3730A3",
+  cardAccent: "#EFEFFD",
   accentCyan: "#0E7490",
-  accentCyanBg: "#E3F4F7",
-  surfaceGlow: "rgba(79, 70, 229, 0.08)",
-  headerGradient: "rgba(79, 70, 229, 0.06)",
-  gradientStart: "rgba(79, 70, 229, 0.07)",
-  gradientEnd: "transparent",
+  accentCyanBg: "#E6F4F7",
 
-  // Border
-  borderDefault: "#D0D5E2",
-  borderSubtle: "#E4E7F0",
-  borderGlass: "#E4E7F0",
+  borderDefault: "#D3D3DA",
+  borderSubtle: "#E6E6EB",
 
-  // Text
-  textPrimary: "#0B1220",
-  textSecondary: "#475467",
-  textTertiary: "#586477",
+  textPrimary: "#0E0E12",
+  textSecondary: "#54545F",
+  textTertiary: "#686873",
   textInverse: "#FFFFFF",
 
-  // Severity
-  severityCritical: "#B42318",
-  severityCriticalBg: "#FEF0EF",
-  severityMajor: "#B54708",
-  severityMajorBg: "#FEF4E6",
-  severityMinor: "#8A5A00",
-  severityMinorBg: "#FEF7DA",
-  severityWarning: "#935F00",
-  severityWarningBg: "#FEF6E3",
-  severityInfo: "#4F46E5",
-  severityInfoBg: "#EEF0FF",
+  severityCritical: "#C0261C",
+  severityCriticalBg: "#FEF1F0",
+  severityMajor: "#B0470A",
+  severityMajorBg: "#FEF3EA",
+  severityMinor: "#875800",
+  severityMinorBg: "#FCF5DC",
+  severityWarning: "#935900",
+  severityWarningBg: "#FDF5E2",
+  severityInfo: "#4338CA",
+  severityInfoBg: "#EFEFFD",
 
-  // State
-  stateCreated: "#B42318",
   stateAcknowledged: "#935F00",
-  stateResolved: "#067647",
-  stateInvestigating: "#B54708",
-  stateMuted: "#5B6576",
+  stateResolved: "#087A4A",
 
-  // On-Call
-  oncallActive: "#067647",
-  oncallActiveBg: "#E7F6EE",
-  oncallInactive: "#5B6576",
-  oncallInactiveBg: "#ECEEF2",
+  oncallActive: "#087A4A",
+  oncallActiveBg: "#EAF6EF",
+  oncallInactive: "#585863",
+  oncallInactiveBg: "#EEEEF2",
 
-  // Action
   actionPrimary: "#4F46E5",
   actionPrimaryPressed: "#4338CA",
-  actionDestructive: "#B42318",
-  actionDestructivePressed: "#912018",
+  actionDestructive: "#C0261C",
+  actionDestructivePressed: "#9E1F17",
 
-  // Status
-  statusSuccess: "#067647",
-  statusSuccessBg: "#E7F6EE",
-  statusError: "#B42318",
-  statusErrorBg: "#FEF0EF",
-  statusWarning: "#935F00",
-  statusWarningBg: "#FEF6E3",
-  statusInfo: "#4F46E5",
-  statusInfoBg: "#EEF0FF",
+  statusSuccess: "#087A4A",
+  statusSuccessBg: "#EAF6EF",
+  statusError: "#C0261C",
+  statusErrorBg: "#FEF1F0",
+  statusWarning: "#A14A06",
+  statusWarningBg: "#FEF5E8",
+  statusInfo: "#4338CA",
+  statusInfoBg: "#EFEFFD",
 
-  overlay: "rgba(16, 24, 40, 0.45)",
+  overlay: "rgba(14, 14, 18, 0.4)",
 };
 
 /*
  * Night pages are the ones an on-call app exists for, so dark mode follows the
- * system. Filled controls use light, saturated colours with dark labels, which
- * keeps every label above 4.5:1 without dimming the action colour into mud.
+ * system. The canvas is close to black and cards step up from it in neutral
+ * greys, never navy. Filled controls use light, saturated colours with dark
+ * labels, which keeps every label above 4.5:1 without dimming the action
+ * colour into mud.
  */
 export const darkColors: ColorTokens = {
-  backgroundPrimary: "#080A10",
-  backgroundSecondary: "#10131C",
-  backgroundTertiary: "#202636",
-  backgroundElevated: "#161A26",
+  backgroundPrimary: "#0A0A0C",
+  backgroundSecondary: "#121215",
+  backgroundTertiary: "#232328",
+  backgroundElevated: "#17171A",
 
-  cardAccent: "#1F244A",
-  backgroundGlass: "#161A26",
-  iconBackground: "#1F244A",
-
-  // Deep midnight-indigo hero gradients keep 3 AM night views calm and legible with light text.
-  accentGradientStart: "#2E2A78",
-  accentGradientMid: "#352F96",
-  accentGradientEnd: "#1E1B4B",
+  cardAccent: "#1D1E3B",
   accentCyan: "#5CD3E6",
-  accentCyanBg: "#12303A",
-  surfaceGlow: "rgba(129, 140, 248, 0.14)",
-  headerGradient: "rgba(99, 102, 241, 0.14)",
-  gradientStart: "rgba(99, 102, 241, 0.12)",
-  gradientEnd: "transparent",
+  accentCyanBg: "#10292F",
 
-  borderDefault: "#333B52",
-  borderSubtle: "#232838",
-  borderGlass: "#232838",
+  borderDefault: "#3A3A42",
+  borderSubtle: "#26262C",
 
-  textPrimary: "#F5F7FA",
-  textSecondary: "#B4BED0",
-  textTertiary: "#9CA7BC",
-  textInverse: "#080A10",
+  textPrimary: "#F2F2F4",
+  textSecondary: "#ABABB5",
+  textTertiary: "#8E8E99",
+  textInverse: "#0A0A0C",
 
-  severityCritical: "#FF8A80",
-  severityCriticalBg: "#3A1A1A",
+  severityCritical: "#FF8F86",
+  severityCriticalBg: "#331716",
   severityMajor: "#FDB022",
-  severityMajorBg: "#3A2A12",
+  severityMajorBg: "#33250E",
   severityMinor: "#F5D162",
-  severityMinorBg: "#352E12",
-  severityWarning: "#FDB872",
-  severityWarningBg: "#3A2A16",
-  severityInfo: "#A5ABFF",
-  severityInfoBg: "#23264A",
+  severityMinorBg: "#2E2810",
+  severityWarning: "#F5B36B",
+  severityWarningBg: "#33240F",
+  severityInfo: "#A8ACFC",
+  severityInfoBg: "#1F2041",
 
-  stateCreated: "#FF8A80",
-  stateAcknowledged: "#FDB872",
+  stateAcknowledged: "#F5B36B",
   stateResolved: "#4ADE9A",
-  stateInvestigating: "#FDB022",
-  stateMuted: "#98A1B0",
 
   oncallActive: "#4ADE9A",
-  oncallActiveBg: "#123325",
-  oncallInactive: "#98A1B0",
-  oncallInactiveBg: "#1F232E",
+  oncallActiveBg: "#0F2B1E",
+  oncallInactive: "#A0A0AA",
+  oncallInactiveBg: "#1E1E23",
 
-  actionPrimary: "#8E95FB",
-  actionPrimaryPressed: "#A5ABFF",
-  actionDestructive: "#FF8A80",
-  actionDestructivePressed: "#FFA39B",
+  actionPrimary: "#9196FB",
+  actionPrimaryPressed: "#A8ACFC",
+  actionDestructive: "#FF8F86",
+  actionDestructivePressed: "#FFA9A2",
 
   statusSuccess: "#4ADE9A",
-  statusSuccessBg: "#123325",
-  statusError: "#FF8A80",
-  statusErrorBg: "#3A1A1A",
-  statusWarning: "#FDB872",
-  statusWarningBg: "#3A2A16",
-  statusInfo: "#A5ABFF",
-  statusInfoBg: "#23264A",
+  statusSuccessBg: "#0F2B1E",
+  statusError: "#FF8F86",
+  statusErrorBg: "#331716",
+  statusWarning: "#F5B36B",
+  statusWarningBg: "#33240F",
+  statusInfo: "#A8ACFC",
+  statusInfoBg: "#1F2041",
 
   overlay: "rgba(0, 0, 0, 0.6)",
 };

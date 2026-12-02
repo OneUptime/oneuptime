@@ -354,7 +354,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
     return (
       <AuthLayout
         title="Protect your account"
-        eyebrow="TWO-FACTOR SETUP"
+        eyebrow="Two-factor setup"
         icon="shield-checkmark-outline"
         compact
         description="Your sign-in session is no longer active."
@@ -380,7 +380,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
     return (
       <AuthLayout
         title="Protect your account"
-        eyebrow="TWO-FACTOR SETUP"
+        eyebrow="Two-factor setup"
         icon="shield-checkmark-outline"
         compact
         description="Your administrator requires two-factor authentication. Choose how you'll confirm it's you."
@@ -418,7 +418,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
     return (
       <AuthLayout
         title="Create a passkey"
-        eyebrow="TWO-FACTOR SETUP"
+        eyebrow="Two-factor setup"
         icon="finger-print-outline"
         compact
         description="Your phone's browser opens to create it. Next time, sign in with your passkey: no password or code to type."
@@ -509,7 +509,7 @@ export default function TwoFactorEnrolmentScreen(): React.JSX.Element {
   return (
     <AuthLayout
       title="Protect your account"
-      eyebrow="TWO-FACTOR SETUP"
+      eyebrow="Two-factor setup"
       icon="shield-checkmark-outline"
       compact
       description="Set up an authenticator in two steps to finish signing in securely."

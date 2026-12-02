@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Editables",
       "schemaFilterReadOnly": "Solo lectura",
       "schemaFilterEmpty": "Ninguna propiedad coincide con tu filtro.",
+      "schemaShowAll": "Mostrar todas las propiedades ({{count}})",
+      "schemaShowFewer": "Mostrar menos propiedades",
       "aggregateFieldsHeading": "Campos de aggregateBy",
       "responseStatusLabel": "Estado de respuesta",
       "codeLanguageSelectAria": "Seleccionar lenguaje de código"

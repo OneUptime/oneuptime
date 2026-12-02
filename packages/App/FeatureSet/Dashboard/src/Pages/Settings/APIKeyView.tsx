@@ -14,6 +14,9 @@ import ApiKeyPermissionTable, {
 import ApiKeyProductAccess from "../../Components/ApiKey/ApiKeyProductAccess";
 import ApiKeyStoppedNote from "../../Components/Billing/ApiKeyStoppedNote";
 import ApiKeyHint from "../../Components/ApiKey/ApiKeyHint";
+import ApiKeyLifecyclePill, {
+  ApiKeyExpiryCell,
+} from "../../Components/ApiKey/ApiKeyLifecyclePill";
 import { ApiKeyShownOnceCopy } from "../../Components/ApiKey/ApiKeyShownOnceCopy";
 import ResetApiKeyCard from "../../Components/ApiKey/ResetApiKeyCard";
 import Route from "Common/Types/API/Route";
@@ -28,7 +31,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import ModelDelete from "Common/UI/Components/ModelDelete/ModelDelete";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import ModelSwitchCard from "Common/UI/Components/ModelSwitch/ModelSwitchCard";
-import EnabledPill from "Common/UI/Components/Pill/EnabledPill";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
 import ApiKey from "Common/Models/DatabaseModels/ApiKey";
@@ -148,7 +150,10 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
                 expiresAt: true,
               },
               title: "Expires",
-              fieldType: FieldType.Date,
+              fieldType: FieldType.Element,
+              getElement: (item: ApiKey): ReactElement => {
+                return <ApiKeyExpiryCell expiresAt={item.expiresAt} />;
+              },
             },
             {
               field: {
@@ -157,7 +162,7 @@ const APIKeyView: FunctionComponent<PageComponentProps> = (
               title: "Status",
               fieldType: FieldType.Element,
               getElement: (item: ApiKey): ReactElement => {
-                return <EnabledPill isEnabled={item.isEnabled !== false} />;
+                return <ApiKeyLifecyclePill apiKey={item} />;
               },
             },
             {

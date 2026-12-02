@@ -424,13 +424,15 @@ export default function MonitorUptimeCard({
                 ? `Down ${formatCompactDowntime(win.metrics.downtimeSeconds)}`
                 : "No downtime";
 
+            /*
+             * The figure carries the health colour; the tile itself stays
+             * neutral, so three windows read as three numbers, not as three
+             * warning boxes.
+             */
             const windowToneColor: string = getUptimeTextColor(
               win.metrics,
               theme,
             );
-            const hasHealthTint: boolean =
-              win.metrics.hasData &&
-              windowToneColor !== theme.colors.textTertiary;
 
             return (
               <View
@@ -442,39 +444,16 @@ export default function MonitorUptimeCard({
                   flex: 1,
                   padding: spacing.sm + 2,
                   borderRadius: radius.md,
-                  backgroundColor: hasHealthTint
-                    ? withAlpha(windowToneColor, theme.dark ? 0.12 : 0.06)
-                    : theme.colors.backgroundPrimary,
-                  borderWidth: 1,
-                  borderColor: hasHealthTint
-                    ? withAlpha(windowToneColor, theme.dark ? 0.28 : 0.18)
-                    : theme.colors.borderSubtle,
+                  backgroundColor: theme.colors.backgroundPrimary,
                   gap: 2,
                 }}
               >
-                <View
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    gap: spacing.xs,
-                  }}
-                >
-                  <AppText variant="caption" tone="secondary" weight="600">
-                    {win.label}
-                  </AppText>
-                  <View
-                    style={{
-                      width: 6,
-                      height: 6,
-                      borderRadius: 3,
-                      backgroundColor: windowToneColor,
-                    }}
-                  />
-                </View>
+                <AppText variant="caption" tone="secondary" weight="500">
+                  {win.label}
+                </AppText>
                 <AppText
                   variant="headline"
-                  weight="800"
+                  weight="700"
                   color={windowToneColor}
                   style={{
                     fontVariant: ["tabular-nums"],

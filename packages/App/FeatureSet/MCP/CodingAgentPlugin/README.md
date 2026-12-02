@@ -69,15 +69,47 @@ On 2026-11-02, `claude plugin validate` passed on the built folder, and `claude 
    - Claude Code: run `claude plugin validate ../oneuptime-agent-plugin`. Claude Code 2.1.281 and later accept the manifest's `icon`, `documentationUrl`, `supportUrl`, `privacyPolicyUrl` and `termsOfServiceUrl`. Earlier versions warn about each of them, and `--strict` fails on those warnings. Then start `claude --plugin-dir ../oneuptime-agent-plugin`, run `/mcp` to sign in, and ask "Which incidents are open in OneUptime right now?".
    - Cursor: copy the folder to `~/.cursor/plugins/local/oneuptime`, run **Developer: Reload Window**, and check under **Customize** that the four skills and the `oneuptime` server load. Then sign in.
 
-4. **Submit the MCP server to the Claude directory as a connector.** At [claude.ai/directory/manage](https://claude.ai/directory/manage), choose **Submit new**, then **MCP connector**, with `https://oneuptime.com/mcp`. Anthropic asks for this even when a plugin already uses the server. When one organization submits both, it can pair the two listings. Reviewers need a test account with sample data, and the demo project described in [`../ChatGPTPlugin/README.md`](../ChatGPTPlugin/README.md#the-demo-project-the-test-cases-expect) will do.
+4. **Submit the MCP server to the Claude directory as a connector.** At [claude.ai/directory/manage](https://claude.ai/directory/manage), choose **Submit new**, then **MCP connector**, with `https://oneuptime.com/mcp`. Anthropic asks for this even when a plugin already uses the server. When one organization submits both, it can pair the two listings. [Submitting to the Claude directory](#submitting-to-the-claude-directory) goes through the form.
 
-5. **Submit the plugin to the Claude directory.** Choose **Submit new**, then **Plugin bundle**, enter the repository, and choose **Validate**. The portal's checks go further than `claude plugin validate`: it checks the README, the licence and whether the name is free. Then answer the data handling and compliance steps. Submitting needs a paid Claude plan, and on Team or Enterprise, an Owner. The first organization to submit a repository folder holds its listing, so submit from the organization that should own it.
+5. **Submit the plugin to the Claude directory.** Choose **Submit new**, then **Plugin bundle**, enter the repository, and choose **Validate**. The portal's checks go further than `claude plugin validate`: it checks the README, the licence and whether the name is free. Then answer the data handling and compliance steps, as [Submitting to the Claude directory](#submitting-to-the-claude-directory) describes. Submitting needs a paid Claude plan, and on Team or Enterprise, an Owner. The first organization to submit a repository folder holds its listing, so submit from the organization that should own it.
 
 6. **Submit the plugin to Cursor.** At [cursor.com/marketplace/publish](https://cursor.com/marketplace/publish), submit the repository's link. The Cursor team reviews every plugin and every update by hand. Its docs call the Marketplace the place for official plugins and point community plugins and MCP servers to [cursor.directory](https://cursor.directory). If the form does not take a vendor's plugin, ask Cursor rather than listing it there.
 
 7. **After the listings go live.** In the Claude portal, set up the GitHub push webhook, or leave the scheduled check, and pair the plugin with the connector. Leave the tracked branch as `main`, which each release pushes to.
 
 Some things can hold a version for an Anthropic reviewer: not a refusal, but a wait. `use-oneuptime-cli` shows a CI job that gives the CLI `ONEUPTIME_API_KEY` from the pipeline's secrets, and the directory's checklist holds a plugin that sends a credential from the user's environment to a server. A person reviews every new listing anyway. If asked, the reason is that the CLI exists for pipelines, where a secret store is where the key belongs.
+
+## Submitting to the Claude directory
+
+Both forms are at [claude.ai/directory/manage](https://claude.ai/directory/manage), under **Submit new**, and both need a paid Claude plan: a Free account sees "Directory submissions need a paid plan". On 2026-12-02 `claude-marketplace@oneuptime.com` was on the Free plan, so both listings were submitted from a team member's Ultra account, and they belong to that account's organization.
+
+### The connector form
+
+The form keeps its answers only in its browser tab until it is submitted. Closing the tab loses them.
+
+1. **Source**: choose the OneUptime connector already added to the account, or **Add custom connector** with the name `OneUptime`, the URL `https://oneuptime.com/mcp`, **Sign in now** and **Use Claude's published identity**. Adding it signs in to OneUptime. Use the reviewer account in the demo project ([`../ChatGPTPlugin/README.md`](../ChatGPTPlugin/README.md#the-reviewer-account)), never a master admin, whose token the connector would keep. The portal then detects "no sign-in required", because the server answers `initialize` and `tools/list` without credentials. Set **Authentication requirement** to **Always required**, add **OAuth sign-in**, and choose **Client ID Metadata Document**: every tool that reads or changes a project acts as the person who signed in.
+2. **Content**: the tools, read live from the server: 41 read-only and 16 that write, in the default listing. Every tool needs `annotations.title` as well as its `title`. Until [#12013](https://github.com/OneUptime/oneuptime/pull/12013) reaches oneuptime.com, all 57 show "Missing title annotation".
+3. **Listing**: the name `OneUptime` (a blank slug becomes `oneuptime`, and is permanent), a one-liner and a description taken from the ChatGPT listing, the categories Data & Analytics and Development tools, the author OneUptime at `https://oneuptime.com`, the site's favicon as the icon, and the ChatGPT listing's documentation, support and privacy links. The description says Claude where the ChatGPT one says ChatGPT, and leaves out "it asks you before every change": whether Claude asks depends on each person's and organization's settings.
+4. **Test & launch**: three use cases, with the first three ChatGPT test prompts as examples, the prerequisites (a OneUptime Cloud project that includes MCP access), and **Read and write**. Reviewers see this step, and the listing does not. "I have run every tool" is optional.
+5. **Data handling**: **We own the API**, no personal health data, no sponsored content.
+6. **Compliance**: the company, OneUptime, and seven acknowledgements. One says tool descriptions hold no instructions about other tools. 37 of the 57 point at a tool of the same server, such as "Fields and operators: oneuptime_describe_resource." Anthropic's [review criteria](https://claude.com/docs/connectors/building/review-criteria) reject descriptions that send Claude to software the user did not ask for, interfere with other tools, or hide instructions, and these do none of that. Say so in **Additional notes** if a reviewer asks.
+7. **Review and submit**.
+
+The portal takes no credentials and no video. A connector is listed as a Community connector after an automatic scan. If Anthropic escalates it to Verified review, a reviewer asks by email for test access: give them a reviewer account in the demo project.
+
+### The plugin form
+
+1. **Source**: the repository, then **Validate**. GitHub has to be connected for the Claude organization first, with an account that can push to the repository. On 2026-12-02 validation passed at `main` @ `cfe2ead` (version 17.3.0) with five warnings, none blocking: the listing fields in `.claude-plugin/plugin.json` that only the directory reads, and the icon, which the portal would rather find at `.claude-plugin/icon.png`. **Auto-publish passing versions** is on by default, so a later version that passes the scan goes live without **Publish**.
+2. **Content**: four skills and one MCP server, shown as unregistered until the connector is listed.
+3. **Listing**: read from the manifest and the README. Change those, not the form.
+4. **Data handling**: reads and stores personal data (the people on incidents and on-call, and the emails and phone numbers `invite_people` and `set_how_to_reach_me` save); skills send data elsewhere, as the README's "What the plugin runs, sends and fetches" lists; data kept longer than 30 days; not meant for people under 18.
+5. **Compliance**: a contact email and four confirmations.
+6. **Submit**. **Save and exit** keeps a draft in Submissions instead.
+
+### Where it stood on 2026-12-02
+
+- The plugin bundle's scan passed, and its publish request waits for an Anthropic reviewer.
+- The connector is in review. It was submitted before #12013 reached oneuptime.com, so its tools still showed the 57 title suggestions.
 
 ## What the docs said on 2026-11-02
 
@@ -116,6 +148,7 @@ On 2026-12-02, `agy` 1.5.19 found nothing wrong in Antigravity's own files. It w
 1. **Try it in Antigravity.** Install the built folder with `agy plugin install build/coding-agent-plugin/oneuptime`, or the published one with `agy plugin install https://github.com/OneUptime/oneuptime-agent-plugin`. Then check `agy plugin list`. In the Antigravity App, under **Customizations → Installed**, the plugin's page shows three starter prompts, four skills and one MCP server. Under **MCP Servers**, choose **Authenticate** next to it and sign in to OneUptime in the browser. Choose a project and access, then paste the code Antigravity's page shows into **Enter authorization code**. Ask "Which incidents are open in OneUptime right now?". Do the same from a Remote Agent, which signs in from `antigravity.google.com`. Remove it afterwards with `agy plugin uninstall oneuptime`.
 
 2. **Submit it.** Send the [Antigravity Marketplace partner intake form](https://forms.gle/2EX5RFYPoJe1UgxR9). On 2026-12-02, the form, "Antigravity Plugin Interest Form", asked for:
+
    - an email address;
    - the company's name, website and primary contact, with their email;
    - a public support email or helpdesk URL, such as `https://oneuptime.com/support`;

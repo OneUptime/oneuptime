@@ -2,6 +2,7 @@ import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import Route from "Common/Types/API/Route";
 import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
 import HeaderIconDropdownButton from "Common/UI/Components/Header/HeaderIconDropdownButton";
 import IconDropdownItem from "Common/UI/Components/Header/IconDropdown/IconDropdownItem";
 import IconDropdownMenu from "Common/UI/Components/Header/IconDropdown/IconDropdownMenu";
@@ -17,10 +18,23 @@ const DashboardUserProfile: FunctionComponent = (): ReactElement => {
   const { t } = useTranslation();
   const [isDropdownVisible, setIsDropdownVisible] = useState<boolean>(false);
 
+  let userId: ObjectID | null = null;
+  try {
+    userId = User.getUserId();
+  } catch {
+    userId = null;
+  }
+
+  let profileImageUrl: string = BlankProfilePic;
+  if (userId) {
+    const route: Route = User.getProfilePictureRoute(userId);
+    profileImageUrl = route.toString();
+  }
+
   return (
     <>
       <HeaderIconDropdownButton
-        iconImageUrl={BlankProfilePic}
+        iconImageUrl={profileImageUrl}
         name={t("header.userProfile")}
         showDropdown={isDropdownVisible}
         onClick={() => {

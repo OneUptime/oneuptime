@@ -588,5 +588,10 @@
   "The {{itemName}} could not be loaded.": "{{itemName}} kunde inte läsas in.",
   "Page Did Not Load": "Sidan lästes inte in",
   "Show password": "Visa lösenord",
-  "Hide password": "Dölj lösenord"
+  "Hide password": "Dölj lösenord",
+  "Video": "Video",
+  "Unable to play video.": "Det går inte att spela upp videon.",
+  "Open video": "Öppna video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

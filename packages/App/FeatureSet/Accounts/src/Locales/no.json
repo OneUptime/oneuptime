@@ -335,6 +335,7 @@
     "closed": "Lukket",
     "conversation": "Samtale",
     "noMessages": "Ingen meldinger ennå. Når du eller teamet skriver, vises meldingene her.",
+    "stateChanged": "Status endret til {{state}}",
     "you": "Deg",
     "theTeam": "Teamet",
     "messageLabel": "Melding",
@@ -342,7 +343,7 @@
     "send": "Send",
     "replyFailed": "Meldingen din kunne ikke sendes. Prøv igjen om noen minutter.",
     "people": "Personer som følger",
-    "peopleDescription": "Alle her kan åpne denne forespørselen og får en e-post når noen skriver.",
+    "peopleDescription": "Alle her kan åpne denne forespørselen og får en e-post når noen skriver eller statusen endres.",
     "submitter": "Sendte skjemaet",
     "addPerson": "Legg til en person",
     "personEmail": "E-post",
@@ -808,5 +809,10 @@
     "note": "Merk",
     "tip": "Tips",
     "warning": "Advarsel"
-  }
+  },
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke spille av videoen.",
+  "Open video": "Åpne video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

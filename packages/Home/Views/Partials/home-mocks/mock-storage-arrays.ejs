@@ -1,0 +1,259 @@
+<%#
+  A storage array's overview page in the Dashboard: flasharray-prod-01
+  (Pure Storage FlashArray) with Needs attention listing a failed drive,
+  single-controller host path, and replication lag, followed by 5 golden
+  metric tiles, latency/IOPS signals, and slowest volumes. No vendor logos.
+-%>
+<%
+  const specChips = [
+    { label: '142 volumes', tone: 'bg-gray-100 text-gray-700 ring-gray-200' },
+    { label: '28 hosts', tone: 'bg-gray-100 text-gray-700 ring-gray-200' },
+    { label: '2 pods', tone: 'bg-gray-100 text-gray-700 ring-gray-200' },
+    { label: '48 hardware components', tone: 'bg-gray-100 text-gray-700 ring-gray-200' },
+    { label: 'Purity//FA 6.7.4', tone: 'bg-gray-100 font-mono text-gray-600 ring-gray-200' },
+  ];
+
+  const attentionItems = [
+    {
+      kind: 'Drive',
+      kindTone: 'bg-red-50 text-red-700 ring-red-200',
+      name: 'CH0.BAY14',
+      context: 'flasharray-prod-01 / shelf 0',
+      detail: 'Drive failed · rebuild in progress',
+      bar: 'bg-red-500',
+      pill: 'Critical',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      dot: 'bg-red-500',
+    },
+    {
+      kind: 'Host',
+      kindTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      name: 'esx-12',
+      context: 'multipath',
+      detail: 'Host on one controller only · paths through CT0 only',
+      bar: 'bg-amber-500',
+      pill: 'Warning',
+      pillTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+    {
+      kind: 'Replication',
+      kindTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      name: 'pod-finance-dr',
+      context: 'async pod',
+      detail: 'Replication lag 2m 14s · target DR site',
+      bar: 'bg-amber-500',
+      pill: 'Warning',
+      pillTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      dot: 'bg-amber-500',
+    },
+  ];
+
+  const goldenTiles = [
+    {
+      label: 'Capacity Used',
+      value: '82.4%',
+      valueTone: 'text-amber-700',
+      sub: '74.2 of 90.0 TiB',
+      pill: '',
+      pillTone: '',
+      barWidth: 'w-[82%]',
+      barColor: 'bg-amber-500',
+    },
+    {
+      label: 'Data Reduction',
+      value: '5.4:1',
+      valueTone: 'text-gray-950',
+      sub: 'dedup & compression',
+      pill: '',
+      pillTone: '',
+      barWidth: '',
+      barColor: '',
+    },
+    {
+      label: 'Open Alerts',
+      value: '3',
+      valueTone: 'text-gray-950',
+      sub: '1 critical, 2 warning',
+      pill: '',
+      pillTone: '',
+      barWidth: '',
+      barColor: '',
+    },
+    {
+      label: 'Unhealthy Hardware',
+      value: '1',
+      valueTone: 'text-red-700',
+      sub: 'of 48 components',
+      pill: 'Show why ›',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      barWidth: '',
+      barColor: '',
+    },
+    {
+      label: 'Volumes',
+      value: '142',
+      valueTone: 'text-gray-950',
+      sub: '28 hosts',
+      pill: '',
+      pillTone: '',
+      barWidth: '',
+      barColor: '',
+    },
+  ];
+
+  const slowestVolumes = [
+    { name: 'orders-pg-data', latency: '1.84 ms', width: 'w-[88%]', bar: 'bg-amber-500', valueTone: 'text-amber-700' },
+    { name: 'analytics-wal', latency: '1.21 ms', width: 'w-[58%]', bar: 'bg-amber-400', valueTone: 'text-gray-900' },
+    { name: 'vmfs-prod-04', latency: '0.88 ms', width: 'w-[42%]', bar: 'bg-indigo-500', valueTone: 'text-gray-900' },
+    { name: 'billing-archive', latency: '0.54 ms', width: 'w-[26%]', bar: 'bg-emerald-500', valueTone: 'text-gray-700' },
+  ];
+-%>
+<div role="img" aria-label="OneUptime Storage Arrays overview for flasharray-prod-01: Pure Storage FlashArray running Purity FA 6.7.4, Connected and Degraded, with 142 volumes, 28 hosts, 2 pods and 48 hardware components. Needs attention lists 1 critical drive failure on CH0.BAY14 rebuilding, host esx-12 on one controller only through CT0, and replication pod-finance-dr lagging 2 minutes 14 seconds. Five golden metric tiles show 82.4% capacity used (74.2 of 90.0 TiB), 5.4 to 1 data reduction, 3 open alerts, 1 unhealthy hardware component, and 142 volumes. Below are golden signals showing 0.62 ms read and 1.18 ms write latency alongside the slowest volumes led by orders-pg-data at 1.84 ms.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> Storage Arrays <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">flasharray-prod-01</span></div>
+
+      <!-- ResourceHeroLayout card -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-gradient-to-r from-orange-50 via-white to-white p-4 shadow-sm">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 items-start gap-3">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-orange-50 text-orange-600 ring-1 ring-inset ring-orange-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><rect x="3" y="4" width="18" height="6" rx="1.5" /><rect x="3" y="14" width="18" height="6" rx="1.5" /><path stroke-linecap="round" d="M7 7h.01M7 17h.01M11 7h6M11 17h6" /></svg>
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-[16px] font-semibold tracking-tight text-gray-950">flasharray-prod-01</p>
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected</span>
+                <span class="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200"><span class="h-1.5 w-1.5 rounded-full bg-amber-500"></span>Degraded ›</span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-gray-600">Pure Storage FlashArray <span class="mx-1 text-gray-300">·</span> <span class="font-mono text-[10.5px] text-gray-500">fa-x70-east · 4f91c2a0</span> <span class="text-gray-400">· Last seen 11s ago</span></p>
+            </div>
+          </div>
+          <span class="inline-flex flex-none items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-600 shadow-sm">
+            <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+            Auto-refresh: 30s
+          </span>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2.5">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] ring-1 ring-inset <%= chip.tone %>"><%= chip.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Needs attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div class="flex items-center justify-between gap-2 border-b border-gray-100 px-4 py-2.5">
+          <div class="flex items-center gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Needs attention</p>
+            <span class="text-[11px] text-gray-500">Most urgent array findings first.</span>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">1 critical</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">2 to look at</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% attentionItems.forEach(function (item) { -%>
+          <div class="flex items-center gap-3 px-4 py-2">
+            <span class="h-7 w-1 flex-none rounded-full <%= item.bar %>"></span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="rounded px-1.5 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide ring-1 ring-inset <%= item.kindTone %>"><%= item.kind %></span>
+                <span class="font-mono text-[12px] font-semibold text-gray-950"><%= item.name %></span>
+                <span class="truncate text-[11px] text-gray-400">(<%= item.context %>)</span>
+              </div>
+              <p class="mt-0.5 truncate text-[11px] text-gray-600"><%= item.detail %></p>
+            </div>
+            <span class="inline-flex flex-none items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= item.pillTone %>"><span class="h-1.5 w-1.5 rounded-full <%= item.dot %>"></span><%= item.pill %></span>
+            <svg class="h-3.5 w-3.5 flex-none text-gray-300" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 5 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-5 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3 py-2.5 shadow-sm">
+          <p class="truncate text-[9.5px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+          <p class="mt-1 text-[19px] font-semibold leading-tight tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <div class="mt-1 flex flex-wrap items-center gap-1">
+            <span class="truncate text-[10px] text-gray-500"><%= tile.sub %></span>
+            <% if (tile.pill) { -%>
+            <span class="flex-none rounded-full px-1.5 py-0.5 text-[9px] font-semibold ring-1 ring-inset <%= tile.pillTone %>"><%= tile.pill %></span>
+            <% } -%>
+          </div>
+          <% if (tile.barWidth) { -%>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.barWidth %> <%= tile.barColor %>"></div>
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Golden Signals + Slowest Volumes -->
+      <div class="mt-3 grid grid-cols-12 gap-3">
+        <div class="col-span-7 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <div>
+              <p class="text-[12.5px] font-semibold text-gray-950">Golden Signals</p>
+              <p class="mt-0.5 text-[10.5px] text-gray-500">0.62 ms read · 1.18 ms write · 42.8k IOPS</p>
+            </div>
+            <div class="flex items-center gap-2.5 text-[10px] text-gray-500">
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-orange-500"></span>Write ms</span>
+              <span class="inline-flex items-center gap-1"><span class="h-1.5 w-1.5 rounded-full bg-blue-500"></span>Read ms</span>
+            </div>
+          </div>
+          <svg class="mt-2.5 h-[88px] w-full" viewBox="0 0 380 88" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="mock-storage-write" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#f97316" stop-opacity="0.16" />
+                <stop offset="100%" stop-color="#f97316" stop-opacity="0" />
+              </linearGradient>
+              <linearGradient id="mock-storage-read" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.12" />
+                <stop offset="100%" stop-color="#3b82f6" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <line x1="0" y1="20" x2="380" y2="20" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="44" x2="380" y2="44" stroke="#f3f4f6" stroke-width="1" />
+            <line x1="0" y1="68" x2="380" y2="68" stroke="#f3f4f6" stroke-width="1" />
+            <path d="M0,42 L34,38 L68,40 L102,32 L136,36 L170,26 L204,31 L238,24 L272,29 L306,25 L340,28 L380,26 L380,88 L0,88 Z" fill="url(#mock-storage-write)" />
+            <polyline fill="none" stroke="#f97316" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,42 34,38 68,40 102,32 136,36 170,26 204,31 238,24 272,29 306,25 340,28 380,26" />
+            <path d="M0,62 L34,60 L68,63 L102,58 L136,61 L170,56 L204,59 L238,55 L272,58 L306,56 L340,59 L380,57 L380,88 L0,88 Z" fill="url(#mock-storage-read)" />
+            <polyline fill="none" stroke="#3b82f6" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="0,62 34,60 68,63 102,58 136,61 170,56 204,59 238,55 272,58 306,56 340,59 380,57" />
+          </svg>
+          <div class="mt-1 flex items-center justify-between text-[9.5px] text-gray-400">
+            <span>1.94 GB/s bandwidth · array-reported rates</span>
+            <span>Past 1 hour</span>
+          </div>
+        </div>
+
+        <div class="col-span-5 rounded-xl border border-gray-200 bg-white p-3.5 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <p class="text-[12.5px] font-semibold text-gray-950">Slowest Volumes</p>
+            <span class="text-[10px] text-gray-400">Avg latency</span>
+          </div>
+          <div class="mt-2.5 space-y-2.5">
+            <% slowestVolumes.forEach(function (vol) { -%>
+            <div>
+              <div class="flex items-center justify-between gap-2 text-[11px]">
+                <span class="truncate font-mono text-gray-800"><%= vol.name %></span>
+                <span class="flex-none font-mono font-semibold tabular-nums <%= vol.valueTone %>"><%= vol.latency %></span>
+              </div>
+              <div class="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+                <div class="h-full rounded-full <%= vol.width %> <%= vol.bar %>"></div>
+              </div>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

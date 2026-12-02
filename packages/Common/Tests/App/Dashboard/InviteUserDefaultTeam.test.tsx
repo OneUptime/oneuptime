@@ -323,13 +323,24 @@ async function openInviteModal(): Promise<HTMLElement> {
 }
 
 /*
- * The Team field with a team picked: a button named by the field's label,
- * showing the team - the same role and name the E2E spec clicks
- * (E2E/Tests/Dashboard/InviteUser.spec.ts). With none picked it is the
- * search box instead.
+ * The Team field with multi-select enabled: selected teams render as chips
+ * inside the field while the search input remains available to add more teams.
  */
 function teamValue(modal: HTMLElement): HTMLElement | null {
-  return within(modal).queryByRole("button", { name: "Team" });
+  return (
+    within(modal).queryByRole("button", { name: "Team" }) ||
+    within(modal).queryByRole("combobox", { name: "Team" })
+  );
+}
+
+function selectedTeamChip(
+  modal: HTMLElement,
+  name: string,
+): HTMLElement | null {
+  const removeButton: HTMLElement | null = within(modal).queryByRole("button", {
+    name: `Remove ${name}`,
+  });
+  return removeButton?.parentElement || null;
 }
 
 async function typeEmail(modal: HTMLElement, email: string): Promise<void> {
@@ -358,18 +369,15 @@ describe("Invite User", () => {
     const modal: HTMLElement = await openInviteModal();
 
     await waitFor(() => {
-      expect(teamValue(modal)).not.toBeNull();
+      expect(selectedTeamChip(modal, "Members")).not.toBeNull();
     });
 
-    expect(teamValue(modal)).toHaveTextContent("Members");
+    expect(selectedTeamChip(modal, "Members")).toHaveTextContent("Members");
     expect(
       within(modal).getByText(
         "Their team decides what they can do in this project. Members is picked to start with; choose another team to give them different access.",
       ),
     ).toBeInTheDocument();
-
-    // Nothing left to pick: the search box shows only when no team is.
-    expect(within(modal).queryByPlaceholderText("Select a team")).toBeNull();
   });
 
   test("invites to it without touching the team", async () => {
@@ -377,7 +385,7 @@ describe("Invite User", () => {
 
     // Shown as picked: what is on screen is what is sent.
     await waitFor(() => {
-      expect(teamValue(modal)).toHaveTextContent("Members");
+      expect(selectedTeamChip(modal, "Members")).not.toBeNull();
     });
 
     await typeEmail(modal, "new.person@example.com");
@@ -397,9 +405,13 @@ describe("Invite User", () => {
     const modal: HTMLElement = await openInviteModal();
 
     await waitFor(() => {
-      expect(teamValue(modal)).not.toBeNull();
+      expect(selectedTeamChip(modal, "Members")).not.toBeNull();
     });
 
+    fireEvent.click(
+      within(modal).getByRole("button", { name: "Remove Members" }),
+    );
+    fireEvent.focus(teamValue(modal)!);
     fireEvent.click(teamValue(modal)!);
 
     const owners: HTMLElement = await waitFor((): HTMLElement => {
@@ -419,7 +431,7 @@ describe("Invite User", () => {
     fireEvent.click(owners);
 
     await waitFor(() => {
-      expect(teamValue(modal)).toHaveTextContent("Owners");
+      expect(selectedTeamChip(modal, "Owners")).not.toBeNull();
     });
 
     await typeEmail(modal, "new.person@example.com");
@@ -480,7 +492,9 @@ describe("Invite User picks nothing", () => {
     expect(
       await within(modal).findByPlaceholderText("Select a team"),
     ).toBeInTheDocument();
-    expect(teamValue(modal)).toBeNull();
+    expect(selectedTeamChip(modal, "Members")).toBeNull();
+    expect(selectedTeamChip(modal, "Owners")).toBeNull();
+    expect(selectedTeamChip(modal, "Admin")).toBeNull();
     expect(
       within(modal).getByText(
         "Their team decides what they can do in this project.",

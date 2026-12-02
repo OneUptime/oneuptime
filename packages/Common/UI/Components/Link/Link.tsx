@@ -132,6 +132,7 @@ const Link: FunctionComponent<ComponentProps> = (
 
   if (props.openInNewTab) {
     linkProps["target"] = "_blank";
+    linkProps["rel"] = "noopener noreferrer";
   }
 
   const cursorClassName: string = props.to

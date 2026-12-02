@@ -1,0 +1,241 @@
+<%#
+  An IoT fleet's overview page in the Dashboard: cold-chain-warehouses with
+  418 of 421 devices online, golden metric tiles (online, total, avg battery,
+  avg signal), devices needing attention, and fleet telemetry sparklines.
+-%>
+<%
+  const specChips = [
+    { label: '418/421 devices online', tone: 'bg-emerald-50 text-emerald-700 ring-emerald-200' },
+    { label: '3 offline ›', tone: 'bg-red-50 font-semibold text-red-700 ring-red-200' },
+    { label: 'IoT Exporter v1.12', tone: 'bg-gray-100 font-mono text-gray-600 ring-gray-200' },
+  ];
+
+  const goldenTiles = [
+    {
+      label: 'Online Devices',
+      value: '418/421',
+      valueTone: 'text-gray-950',
+      sub: 'devices reporting up',
+      pill: '3 offline ›',
+      pillTone: 'bg-red-50 text-red-700 ring-red-200',
+      barWidth: 'w-[99%]',
+      barColor: 'bg-amber-500',
+    },
+    {
+      label: 'Total Devices',
+      value: '421',
+      valueTone: 'text-gray-950',
+      sub: 'in this fleet',
+      pill: '',
+      pillTone: '',
+      barWidth: '',
+      barColor: '',
+    },
+    {
+      label: 'Avg Battery',
+      value: '74.2%',
+      valueTone: 'text-gray-950',
+      sub: 'across reporting devices',
+      pill: '',
+      pillTone: '',
+      barWidth: 'w-[74%]',
+      barColor: 'bg-emerald-500',
+    },
+    {
+      label: 'Avg Signal',
+      value: '-68 dBm',
+      valueTone: 'text-gray-950',
+      sub: 'across reporting devices',
+      pill: '',
+      pillTone: '',
+      barWidth: 'w-[78%]',
+      barColor: 'bg-emerald-500',
+    },
+  ];
+
+  const attentionDevices = [
+    {
+      name: 'bay-04-freezer-sensor',
+      id: 'dev-cc-0412',
+      bar: 'bg-red-500',
+      badges: [{ text: 'Offline', tone: 'bg-red-50 text-red-700 ring-red-200', dot: 'bg-red-500' }],
+      meta: 'Last seen 28m ago',
+    },
+    {
+      name: 'dock-12-temp-probe',
+      id: 'dev-cc-0189',
+      bar: 'bg-red-500',
+      badges: [{ text: 'Offline', tone: 'bg-red-50 text-red-700 ring-red-200', dot: 'bg-red-500' }],
+      meta: 'Last seen 19m ago',
+    },
+    {
+      name: 'aisle-09-humidity-node',
+      id: 'dev-cc-0304',
+      bar: 'bg-amber-500',
+      badges: [
+        { text: 'Battery 14%', tone: 'bg-amber-50 text-amber-800 ring-amber-200', dot: 'bg-amber-500' },
+        { text: 'Signal -106 dBm', tone: 'bg-amber-50 text-amber-800 ring-amber-200', dot: 'bg-amber-500' },
+      ],
+      meta: 'Reporting · 42s ago',
+    },
+    {
+      name: 'truck-17-gateway',
+      id: 'dev-gw-0017',
+      bar: 'bg-amber-500',
+      badges: [{ text: 'Battery 18%', tone: 'bg-amber-50 text-amber-800 ring-amber-200', dot: 'bg-amber-500' }],
+      meta: 'Reporting · 12s ago',
+    },
+  ];
+
+  const telemetryCards = [
+    {
+      label: 'Avg Battery',
+      value: '74.2%',
+      note: 'Stable · -0.4% / 24h',
+      stroke: '#10b981',
+      fillId: 'mock-iot-bat',
+      fillColor: '#10b981',
+      points: '0,16 30,17 60,17 90,18 120,19 150,20 180,21 210,22',
+      area: 'M0,16 L30,17 L60,17 L90,18 L120,19 L150,20 L180,21 L210,22 L210,44 L0,44 Z',
+    },
+    {
+      label: 'Signal Strength',
+      value: '-68 dBm',
+      note: 'Good RSSI · 98% > -90 dBm',
+      stroke: '#3b82f6',
+      fillId: 'mock-iot-sig',
+      fillColor: '#3b82f6',
+      points: '0,22 30,18 60,24 90,17 120,21 150,16 180,20 210,18',
+      area: 'M0,22 L30,18 L60,24 L90,17 L120,21 L150,16 L180,20 L210,18 L210,44 L0,44 Z',
+    },
+    {
+      label: 'Telemetry ingest',
+      value: '1,240 msg/s',
+      note: 'OTLP · 0 dropped',
+      stroke: '#6366f1',
+      fillId: 'mock-iot-msg',
+      fillColor: '#6366f1',
+      points: '0,28 30,24 60,26 90,19 120,22 150,16 180,18 210,15',
+      area: 'M0,28 L30,24 L60,26 L90,19 L120,22 L150,16 L180,18 L210,15 L210,44 L0,44 Z',
+    },
+  ];
+-%>
+<div role="img" aria-label="OneUptime IoT fleet overview for cold-chain-warehouses: Connected and last seen 5 seconds ago, with 418 of 421 devices online, 3 offline, average battery 74.2%, and average signal minus 68 dBm. Devices needing attention lists bay-04-freezer-sensor and dock-12-temp-probe offline, aisle-09-humidity-node with 14% battery and minus 106 dBm signal, and truck-17-gateway at 18% battery. Below are fleet telemetry sparklines for average battery, signal strength, and 1,240 messages per second ingest.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 0 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> IoT <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="font-medium text-gray-700">cold-chain-warehouses</span></div>
+
+      <!-- ResourceHeroLayout card -->
+      <div class="mt-2.5 overflow-hidden rounded-xl border border-gray-200 bg-gradient-to-r from-blue-50 via-white to-white p-4 shadow-sm">
+        <div class="flex items-start justify-between gap-3">
+          <div class="flex min-w-0 items-start gap-3">
+            <span class="flex h-10 w-10 flex-none items-center justify-center rounded-xl bg-blue-50 text-blue-600 ring-1 ring-inset ring-blue-200">
+              <svg class="h-5 w-5" fill="none" viewBox="0 0 24 24" stroke-width="1.75" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 3v1.5M4.5 8.25H3m18 0h-1.5M4.5 12H3m18 0h-1.5m-15 3.75H3m18 0h-1.5M8.25 19.5V21M12 3v1.5m0 15V21m3.75-18v1.5m0 15V21m-9-1.5h10.5a2.25 2.25 0 002.25-2.25V6.75a2.25 2.25 0 00-2.25-2.25H6.75A2.25 2.25 0 004.5 6.75v10.5a2.25 2.25 0 002.25 2.25zm.75-12h9v9h-9v-9z" /></svg>
+            </span>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <p class="text-[16px] font-semibold tracking-tight text-gray-950">cold-chain-warehouses</p>
+                <span class="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Connected</span>
+              </div>
+              <p class="mt-0.5 text-[11px] text-gray-500">Last seen 5s ago · <span class="font-mono text-[10.5px] text-gray-500">prod-us-east-1</span></p>
+            </div>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="inline-flex items-center gap-1.5 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-600 shadow-sm">
+              <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0l3.181 3.183a8.25 8.25 0 0013.803-3.7M4.031 9.865a8.25 8.25 0 0113.803-3.7l3.181 3.182m0-4.991v4.99" /></svg>
+              Auto-refresh: 30s
+            </span>
+            <span class="inline-flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2.5 py-1 text-[11px] font-medium text-gray-600 shadow-sm">
+              <svg class="h-3 w-3 text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" /></svg>
+              Past 30 minutes
+            </span>
+          </div>
+        </div>
+        <div class="mt-3 flex flex-wrap items-center gap-1.5 border-t border-gray-100 pt-2.5">
+          <% specChips.forEach(function (chip) { -%>
+          <span class="inline-flex items-center rounded-md px-2 py-0.5 text-[10.5px] ring-1 ring-inset <%= chip.tone %>"><%= chip.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- 4 Golden Metric Tiles -->
+      <div class="mt-3 grid grid-cols-4 gap-2.5">
+        <% goldenTiles.forEach(function (tile) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3.5 py-2.5 shadow-sm">
+          <div class="flex items-center justify-between gap-1">
+            <p class="truncate text-[10px] font-medium uppercase tracking-wider text-gray-500"><%= tile.label %></p>
+            <% if (tile.pill) { -%>
+            <span class="flex-none rounded-full px-1.5 py-0.5 text-[9.5px] font-semibold ring-1 ring-inset <%= tile.pillTone %>"><%= tile.pill %></span>
+            <% } -%>
+          </div>
+          <p class="mt-1 text-[20px] font-semibold leading-tight tabular-nums <%= tile.valueTone %>"><%= tile.value %></p>
+          <p class="mt-0.5 truncate text-[10px] text-gray-500"><%= tile.sub %></p>
+          <% if (tile.barWidth) { -%>
+          <div class="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
+            <div class="h-full rounded-full <%= tile.barWidth %> <%= tile.barColor %>"></div>
+          </div>
+          <% } -%>
+        </div>
+        <% }); -%>
+      </div>
+
+      <!-- Devices needing attention -->
+      <div class="mt-3 overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm">
+        <div class="flex items-start justify-between gap-3 border-b border-gray-100 px-4 py-2.5">
+          <div>
+            <p class="text-[12.5px] font-semibold text-gray-950">Devices needing attention</p>
+            <p class="mt-0.5 text-[11px] text-gray-500">Devices that are offline, low on battery, or have a weak signal.</p>
+          </div>
+          <div class="flex flex-none items-center gap-1.5">
+            <span class="rounded-full bg-red-50 px-2 py-0.5 text-[10px] font-semibold text-red-700 ring-1 ring-inset ring-red-200">2 offline</span>
+            <span class="rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 ring-1 ring-inset ring-amber-200">2 warnings</span>
+          </div>
+        </div>
+        <div class="divide-y divide-gray-100">
+          <% attentionDevices.forEach(function (dev) { -%>
+          <div class="flex items-center gap-3 px-4 py-2.5">
+            <span class="h-6 w-1 flex-none rounded-full <%= dev.bar %>"></span>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-2">
+                <span class="truncate font-mono text-[12px] font-semibold text-gray-950"><%= dev.name %></span>
+                <span class="font-mono text-[10.5px] text-gray-400">(<%= dev.id %>)</span>
+              </div>
+            </div>
+            <div class="flex flex-none items-center gap-1.5">
+              <% dev.badges.forEach(function (b) { -%>
+              <span class="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium ring-1 ring-inset <%= b.tone %>"><span class="h-1.5 w-1.5 rounded-full <%= b.dot %>"></span><%= b.text %></span>
+              <% }); -%>
+              <span class="ml-1 text-[10.5px] text-gray-500"><%= dev.meta %></span>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Fleet Telemetry sparkline row -->
+      <div class="mt-3 grid grid-cols-3 gap-2.5">
+        <% telemetryCards.forEach(function (card) { -%>
+        <div class="rounded-xl border border-gray-200 bg-white px-3.5 py-3 shadow-sm">
+          <div class="flex items-baseline justify-between gap-2">
+            <p class="text-[11px] font-medium text-gray-500"><%= card.label %></p>
+            <p class="text-[14px] font-semibold tabular-nums text-gray-950"><%= card.value %></p>
+          </div>
+          <svg class="mt-2 h-[42px] w-full" viewBox="0 0 210 44" preserveAspectRatio="none">
+            <defs>
+              <linearGradient id="<%= card.fillId %>" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="<%= card.fillColor %>" stop-opacity="0.18" />
+                <stop offset="100%" stop-color="<%= card.fillColor %>" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <path d="<%= card.area %>" fill="url(#<%= card.fillId %>)" />
+            <polyline fill="none" stroke="<%= card.stroke %>" stroke-width="1.75" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" points="<%= card.points %>" />
+          </svg>
+          <p class="mt-1 truncate text-[10px] text-gray-400"><%= card.note %></p>
+        </div>
+        <% }); -%>
+      </div>
+    </div>
+  </div>
+</div>

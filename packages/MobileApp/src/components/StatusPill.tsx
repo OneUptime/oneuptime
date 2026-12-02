@@ -2,7 +2,6 @@ import React from "react";
 import { View, type StyleProp, type ViewStyle } from "react-native";
 import { useTheme, type Theme } from "../theme";
 import { radius, spacing } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
 import AppText from "./AppText";
 
 export type StatusTone =
@@ -87,11 +86,6 @@ export default function StatusPill({
           paddingVertical: size === "sm" ? 2 : spacing.xs,
           borderRadius: radius.pill,
           backgroundColor: colors.background,
-          borderWidth: 1,
-          borderColor:
-            tone === "neutral"
-              ? theme.colors.borderSubtle
-              : withAlpha(colors.text, theme.dark ? 0.24 : 0.16),
         },
         style,
       ]}

@@ -434,6 +434,15 @@
       return tag;
    }
 
+   /* The same tag for a section that is not an endpoint, so the list stays aligned. */
+   function createSectionMiniBadge() {
+      var tag = document.createElement('span');
+      tag.className = 'ref-method-mini ref-method-mini--section';
+      tag.setAttribute('aria-hidden', 'true');
+      tag.textContent = '#';
+      return tag;
+   }
+
    function setUpTableOfContents() {
       var container = document.getElementById('reference-toc');
       var list = document.getElementById('reference-toc-list');
@@ -451,9 +460,17 @@
          return;
       }
 
-      container.hidden = false;
+      /*
+       * A resource's page lists its endpoints in the sidebar instead (see
+       * partials/toc.ejs): the rail stays hidden, and the list below is
+       * still built, for the sidebar's links and for the scroll spy.
+       */
+      if (container.getAttribute('data-toc-rail') !== 'off') {
+         container.hidden = false;
+      }
 
       var endpointEntries = [];
+      var sectionEntries = [];
 
       var links = headings.map(function (heading) {
          var item = document.createElement('li');
@@ -480,11 +497,19 @@
          if (method) {
             endpointEntries.push({ heading: heading, id: heading.id, method: method, label: labelText });
          }
+         if (!isSubHeading) {
+            sectionEntries.push({ heading: heading, id: heading.id, method: method, label: labelText });
+         }
 
          return { heading: heading, link: link };
       });
 
-      /* Populate compact endpoint jump links beneath the active sidebar item on model pages. */
+      /*
+       * Compact jump links beneath the active sidebar item on model pages:
+       * each endpoint with its method, and the sections around them (the
+       * model, its permissions), as a resource's page has no "On this page"
+       * rail.
+       */
       var sidebarEndpointLinks = [];
       if (endpointEntries.length > 0) {
          var activeNavLinks = document.querySelectorAll('[data-ref-nav-root] [aria-current="page"]');
@@ -496,12 +521,12 @@
             var subList = document.createElement('ul');
             subList.className = 'ref-sidebar-endpoints';
             subList.setAttribute('role', 'list');
-            endpointEntries.forEach(function (entry) {
+            sectionEntries.forEach(function (entry) {
                var subLi = document.createElement('li');
                var subLink = document.createElement('a');
                subLink.href = '#' + entry.id;
                subLink.className = 'ref-sidebar-endpoints__link';
-               subLink.appendChild(createMethodMiniBadge(entry.method));
+               subLink.appendChild(entry.method ? createMethodMiniBadge(entry.method) : createSectionMiniBadge());
                var subText = document.createElement('span');
                subText.className = 'min-w-0 truncate';
                subText.textContent = entry.label;
@@ -1028,10 +1053,37 @@
       var emptyMsg = explorer.querySelector('[data-schema-filter-empty]');
       var activeMode = 'all';
 
+      /*
+       * A long list folds its later properties under "Show all" (main/
+       * model.ejs). A filter looks through every property, so while one is
+       * set the fold is open and its toggle is out of the way; clearing it
+       * puts the fold back the way the reader left it.
+       */
+      var more = explorer.querySelector('[data-schema-more]');
+      var moreSummary = more ? more.querySelector('summary') : null;
+      var isMoreOpenedByReader = more ? more.open : false;
+      var isFiltering = false;
+
+      if (more) {
+         more.addEventListener('toggle', function () {
+            if (!isFiltering) {
+               isMoreOpenedByReader = more.open;
+            }
+         });
+      }
+
       function applySchemaFilter() {
          var query = input ? input.value.trim().toLowerCase() : '';
          if (clearBtn) {
             clearBtn.hidden = query.length === 0;
+         }
+
+         isFiltering = query.length > 0 || activeMode !== 'all';
+         if (more) {
+            more.open = isFiltering ? true : isMoreOpenedByReader;
+            if (moreSummary) {
+               moreSummary.hidden = isFiltering;
+            }
          }
 
          var visibleCount = 0;

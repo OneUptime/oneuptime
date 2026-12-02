@@ -15,6 +15,7 @@ import {
 import ModelType from "../Types/ModelType";
 import OneUptimeApiService from "../Services/OneUptimeApiService";
 import { requireString, requireUuid } from "./ToolArguments";
+import { CALL_READ_TOOL_NAME, getCallReadToolDefinition } from "./CallReadTool";
 import {
   MOVE_IN_LIST_TOOL_NAME,
   getMoveInListToolDefinition,
@@ -289,6 +290,7 @@ function getWorkflowToolDefinitions(): Array<WorkflowToolDefinition> {
   if (!workflowToolDefinitions) {
     workflowToolDefinitions = [
       ...WORKFLOW_TOOL_DEFINITIONS,
+      getCallReadToolDefinition(),
       getMoveInListToolDefinition(),
       ...SETUP_TOOL_DEFINITIONS,
       /*
@@ -421,6 +423,10 @@ export async function handleWorkflowTool(
       return whoami(credential);
     case "get_setup_health":
       return getSetupHealth(args, credential);
+    case CALL_READ_TOOL_NAME:
+      throw new Error(
+        `${CALL_READ_TOOL_NAME} must be dispatched through ToolHandler.`,
+      );
     case MOVE_IN_LIST_TOOL_NAME:
       return moveInList(args, credential);
     default:

@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Изменяемые",
       "schemaFilterReadOnly": "Только чтение",
       "schemaFilterEmpty": "Нет свойств, соответствующих фильтру.",
+      "schemaShowAll": "Показать все свойства ({{count}})",
+      "schemaShowFewer": "Показать меньше свойств",
       "aggregateFieldsHeading": "Поля aggregateBy",
       "responseStatusLabel": "Статус ответа",
       "codeLanguageSelectAria": "Выберите язык кода"

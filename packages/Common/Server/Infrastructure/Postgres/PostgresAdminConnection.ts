@@ -2,7 +2,6 @@ import { Client, ClientConfig } from "pg";
 import {
   DatabaseHost,
   DatabaseName,
-  DatabasePassword,
   DatabasePort,
   DatabaseRejectUnauthorized,
   DatabaseSslCa,
@@ -11,6 +10,7 @@ import {
   DatabaseUsername,
   ShouldDatabaseSslEnable,
 } from "../../EnvironmentConfig";
+import PostgresPassword from "./PostgresPassword";
 
 /*
  * One connection of its own to OneUptime's PostgreSQL server, outside the
@@ -78,7 +78,8 @@ export default class PostgresAdminConnection {
       host: DatabaseHost.toString(),
       port: DatabasePort.toNumber(),
       user: DatabaseUsername,
-      password: DatabasePassword,
+      // As it is now: with DATABASE_PASSWORD_FILE, a rotated one.
+      password: PostgresPassword.read(),
       database: database || DatabaseName,
       ...(ShouldDatabaseSslEnable
         ? {

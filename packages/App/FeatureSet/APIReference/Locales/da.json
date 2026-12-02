@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Skrivbar",
       "schemaFilterReadOnly": "Skrivebeskyttet",
       "schemaFilterEmpty": "Ingen egenskaber matcher dit filter.",
+      "schemaShowAll": "Vis alle egenskaber ({{count}})",
+      "schemaShowFewer": "Vis færre egenskaber",
       "aggregateFieldsHeading": "aggregateBy-felter",
       "responseStatusLabel": "Svarstatus",
       "codeLanguageSelectAria": "Vælg kodesprog"

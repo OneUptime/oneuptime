@@ -37,6 +37,14 @@ import {
   MARKDOWN_IMAGE_WIDTH_ATTR,
   parseMarkdownImageWidth,
 } from "../../../Utils/Markdown/MarkdownImageSize";
+import {
+  MARKDOWN_VIDEO_ALT_ATTR,
+  MARKDOWN_VIDEO_ATTR,
+  MARKDOWN_VIDEO_SRC_ATTR,
+  MARKDOWN_VIDEO_TITLE_ATTR,
+  isMarkdownVideoUrl,
+  withMarkdownVideoFragment,
+} from "../../../Utils/Markdown/MarkdownVideo";
 import { withoutTrailingRun } from "../../../Utils/TrailingRuns";
 
 // What the paste handlers read from a ClipboardEvent's DataTransfer.
@@ -321,6 +329,7 @@ const RICH_CONTENT_SELECTOR: string = [
   "table",
   "hr",
   "img",
+  `[${MARKDOWN_VIDEO_ATTR}]`,
   "a[href]",
   "strong",
   "b",
@@ -976,6 +985,39 @@ const sanitizeLinksAndImages: (body: HTMLElement) => void = (
       image.removeAttribute(MARKDOWN_IMAGE_WIDTH_ATTR);
     }
   }
+  for (const video of elementsOf(body, `[${MARKDOWN_VIDEO_ATTR}]`)) {
+    const rawSrc: string = withoutSessionRetry(
+      video.getAttribute(MARKDOWN_VIDEO_SRC_ATTR) || "",
+    );
+    const safeSrc: string | null = safeUrl(rawSrc, IMAGE_SCHEMES);
+    if (safeSrc === null) {
+      video.remove();
+      continue;
+    }
+    const canonicalSrc: string = isMarkdownVideoUrl(safeSrc)
+      ? safeSrc
+      : withMarkdownVideoFragment(safeSrc);
+    video.setAttribute(MARKDOWN_VIDEO_ATTR, "true");
+    video.setAttribute(MARKDOWN_VIDEO_SRC_ATTR, canonicalSrc);
+    video.setAttribute(
+      MARKDOWN_VIDEO_ALT_ATTR,
+      (video.getAttribute(MARKDOWN_VIDEO_ALT_ATTR) || "")
+        .replace(/[[\]\s]+/g, " ")
+        .trim(),
+    );
+    video.removeAttribute("title");
+    video.removeAttribute(MARKDOWN_VIDEO_TITLE_ATTR);
+    const pastedWidth: number | null = parseMarkdownImageWidth(
+      video.getAttribute(MARKDOWN_IMAGE_WIDTH_ATTR),
+    );
+    if (pastedWidth !== null) {
+      video.setAttribute(MARKDOWN_IMAGE_WIDTH_ATTR, String(pastedWidth));
+    } else {
+      video.removeAttribute(MARKDOWN_IMAGE_WIDTH_ATTR);
+    }
+    // Strip viewer chrome / error text so only the Markdown video node remains.
+    video.textContent = "";
+  }
   /*
    * A link left with nothing to read -- the permalink icon GitHub puts
    * beside every heading, a row of social icons, once their <svg>s are gone,
@@ -992,7 +1034,10 @@ const sanitizeLinksAndImages: (body: HTMLElement) => void = (
     const text: string = (link.textContent || "")
       .replace(RE_NBSP, "")
       .replace(RE_ZERO_WIDTH, "");
-    if (RE_NOT_WHITESPACE.test(text) || link.querySelector("img")) {
+    if (
+      RE_NOT_WHITESPACE.test(text) ||
+      link.querySelector(`img, [${MARKDOWN_VIDEO_ATTR}]`)
+    ) {
       continue;
     }
     for (const node of textNodesOf(link)) {
@@ -1141,7 +1186,11 @@ const collapseWhitespace: (body: HTMLElement) => void = (
         atSpace = true;
         walk(child);
         atSpace = true;
-      } else if (tag === "img" || tag === "input") {
+      } else if (
+        tag === "img" ||
+        tag === "input" ||
+        (child as Element).getAttribute(MARKDOWN_VIDEO_ATTR) === "true"
+      ) {
         atSpace = false;
       } else {
         walk(child);
@@ -1171,7 +1220,10 @@ const tidyInlineFormatting: (body: HTMLElement) => void = (
       continue;
     }
     const content: string = element.textContent || "";
-    if (!RE_NOT_WHITESPACE.test(content) && !element.querySelector("img, br")) {
+    if (
+      !RE_NOT_WHITESPACE.test(content) &&
+      !element.querySelector(`img, br, [${MARKDOWN_VIDEO_ATTR}]`)
+    ) {
       if (content) {
         parent.insertBefore(doc.createTextNode(" "), element);
       }

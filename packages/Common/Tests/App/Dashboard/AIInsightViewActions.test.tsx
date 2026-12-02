@@ -83,7 +83,9 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 const getListMock: jest.Mock<any, any> = jest.fn() as jest.Mock<any, any>;
 
 import AIInsightViewPage from "../../../../App/FeatureSet/Dashboard/src/Pages/AIInsights/View/Index";
+import EventName from "../../../../App/FeatureSet/Dashboard/src/Utils/EventName";
 import AIInsight from "../../../Models/DatabaseModels/AIInsight";
+import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import AIInsightHumanVerdict from "../../../Types/AI/AIInsightHumanVerdict";
 import AIInsightSeverity from "../../../Types/AI/AIInsightSeverity";
 import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
@@ -568,5 +570,25 @@ describe("AI insight detail — human actions", () => {
     expect(screen.getByText("Needs Attention")).toBeInTheDocument();
     expect(screen.queryAllByText("Dismissed")).toHaveLength(0);
     expect(row.status).toBe(AIInsightStatus.ActionRequired);
+  });
+
+  test("Ask AI button opens the Ask AI panel in context", async () => {
+    const dispatchSpy: jest.SpyInstance = jest.spyOn(
+      GlobalEvents,
+      "dispatchEvent",
+    );
+    await renderPage();
+
+    const askAiButton: HTMLElement = screen.getByTestId("ai-insight-ask-ai");
+    expect(askAiButton).toHaveTextContent("Ask AI");
+
+    await act(async () => {
+      fireEvent.click(askAiButton);
+    });
+
+    expect(dispatchSpy).toHaveBeenCalledWith(EventName.AI_CHAT_TOGGLE, {
+      open: true,
+    });
+    dispatchSpy.mockRestore();
   });
 });

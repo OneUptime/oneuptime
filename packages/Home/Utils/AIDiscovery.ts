@@ -40,6 +40,16 @@ import ProductCompare, {
   WorkflowScenario,
   getProductCompareSlugs,
 } from "./ProductCompare";
+import {
+  CompareExperience,
+  CompareImportMapping,
+  CompareStackExample,
+  CompareStackLayer,
+  CompareSwitchRoute,
+  CompareSwitchStep,
+  getCompareExperience,
+} from "./ProductCompareExperience";
+import { getUnlimitedPlansNote } from "./ProductComparePage";
 import BlogTag from "./BlogTag";
 import {
   McpServerClientSetup,
@@ -1187,6 +1197,167 @@ export function generateAirGappedTopicMarkdown(
   return lines.join("\n");
 }
 
+const STACK_STATUS_LABEL: Record<CompareStackLayer["status"], string> = {
+  core: "Built in",
+  partial: "Partial",
+  addon: "Add-on",
+  missing: "Not included",
+};
+
+// The fence language of a snippet, from its file name.
+const snippetLanguage: (fileName: string) => string = (
+  fileName: string,
+): string => {
+  if (fileName.endsWith(".yaml") || fileName.endsWith(".yml")) {
+    return "yaml";
+  }
+  if (fileName.endsWith(".js")) {
+    return "javascript";
+  }
+  if (fileName.endsWith(".sh")) {
+    return "bash";
+  }
+  return "";
+};
+
+/*
+ * The four jobs of a reliability stack: what the tool does of each, what
+ * teams add next to it, and what OneUptime runs (the page's #consolidation).
+ */
+const compareStackSection: (
+  product: Product,
+  experience: CompareExperience,
+) => Array<string> = (
+  product: Product,
+  experience: CompareExperience,
+): Array<string> => {
+  const companions: number = experience.stack.companionCount;
+  const jobs: number = experience.stack.layers.length;
+  const inFull: number = experience.stack.layers.filter(
+    (layer: CompareStackLayer) => {
+      return layer.status === "core";
+    },
+  ).length;
+  /*
+   * A tool that covers none of the jobs (Freshping, now discontinued) is not
+   * counted as one of the tools a team runs today.
+   */
+  const coversNone: boolean = jobs > 0 && companions === jobs;
+  let summary: string = `${product.productName} covers part of each job. OneUptime does every one of them in full, in one platform.`;
+
+  if (coversNone) {
+    summary = `${product.productName} covers none of the ${jobs} jobs today. OneUptime does all ${jobs}, in one platform.`;
+  } else if (companions > 0) {
+    summary = `${product.productName} plus ${companions} more ${companions === 1 ? "tool" : "tools"} for the jobs it leaves out, against one OneUptime platform for all of them.`;
+  } else if (inFull === jobs) {
+    summary = `${product.productName} covers all ${jobs} jobs. So does OneUptime, open source and on one data model.`;
+  } else if (inFull > 0) {
+    summary = `${product.productName} does ${inFull} of the ${jobs} jobs in full. OneUptime does all ${jobs}.`;
+  }
+
+  const lines: Array<string> = [
+    "",
+    "## Your Stack, Consolidated",
+    "",
+    summary,
+    "",
+    `| Job | ${tableCell(product.productName)} | ${coversNone ? "Teams use instead" : "Teams add"} | OneUptime |`,
+    "|---|---|---|---|",
+  ];
+
+  for (const layer of experience.stack.layers) {
+    const teamsAdd: string =
+      layer.status === "missing"
+        ? layer.examples
+            .map((example: CompareStackExample) => {
+              return example.name;
+            })
+            .join(", ")
+        : "";
+
+    const status: string = STACK_STATUS_LABEL[layer.status];
+    // A label that only repeats the status ("Not included") is said once.
+    const coverage: string =
+      layer.competitorLabel.trim().toLowerCase() === status.toLowerCase()
+        ? status
+        : `${status}: ${layer.competitorLabel}`;
+
+    lines.push(
+      `| ${tableCell(layer.job)} | ${tableCell(coverage)} | ${tableCell(teamsAdd || "-")} | ${tableCell(layer.oneuptimeLabel)} |`,
+    );
+  }
+
+  return lines;
+};
+
+// How a team moves over from the tool (the page's #migration).
+const compareSwitchSection: (
+  product: Product,
+  experience: CompareExperience,
+  baseUrl: string,
+) => Array<string> = (
+  product: Product,
+  experience: CompareExperience,
+  baseUrl: string,
+): Array<string> => {
+  const plan: CompareExperience["switchPlan"] = experience.switchPlan;
+  const lines: Array<string> = [
+    "",
+    `## Switching from ${product.productName}`,
+    "",
+    `**${plan.headline}** ${plan.intro}`,
+  ];
+
+  if (plan.importer) {
+    lines.push("");
+    lines.push(`### Import from ${plan.importer.toolName}`);
+    lines.push("");
+    lines.push(
+      `Under Project Settings > Advanced > Import from another tool. Guide: ${baseUrl}${plan.importer.docsHref}`,
+    );
+    lines.push("");
+    lines.push(`| ${tableCell(plan.importer.toolName)} | OneUptime | How |`);
+    lines.push("|---|---|---|");
+    for (const mapping of plan.importer
+      .mappings as Array<CompareImportMapping>) {
+      lines.push(
+        `| ${tableCell(mapping.from)} | ${tableCell(mapping.to)} | ${tableCell(mapping.how)} |`,
+      );
+    }
+  }
+
+  if (plan.snippet) {
+    lines.push("");
+    lines.push(`### ${plan.snippet.fileName}`);
+    lines.push("");
+    lines.push(plan.snippet.caption);
+    lines.push("");
+    lines.push("```" + snippetLanguage(plan.snippet.fileName));
+    lines.push(plan.snippet.code);
+    lines.push("```");
+    lines.push("");
+    lines.push(`Guide: ${baseUrl}${plan.snippet.href}`);
+  }
+
+  lines.push("");
+  lines.push("### Step by step");
+  lines.push("");
+  plan.steps.forEach((step: CompareSwitchStep, index: number) => {
+    lines.push(`${index + 1}. **${step.title}**: ${step.description}`);
+  });
+
+  lines.push("");
+  lines.push("### Guides");
+  lines.push("");
+  for (const route of plan.routes as Array<CompareSwitchRoute>) {
+    lines.push(
+      `- [${route.title}](${baseUrl}${route.href}): ${route.description}`,
+    );
+  }
+
+  return lines;
+};
+
 export function generateCompareMarkdown(
   slug: string,
   homeUrl: string,
@@ -1225,6 +1396,10 @@ export function generateCompareMarkdown(
       );
     }
   }
+
+  const experience: CompareExperience = getCompareExperience(slug, product);
+
+  lines.push(...compareStackSection(product, experience));
 
   if (product.keyDifferences && product.keyDifferences.length > 0) {
     lines.push("");
@@ -1267,6 +1442,14 @@ export function generateCompareMarkdown(
     }
   }
 
+  // "Unlimited" status pages and subscribers are a paid-plan claim.
+  const unlimitedPlansNote: string | null = getUnlimitedPlansNote(product);
+
+  if (unlimitedPlansNote) {
+    lines.push("");
+    lines.push(unlimitedPlansNote);
+  }
+
   if (product.competitorPricingTiers && product.competitorPricingTiers.length) {
     lines.push("");
     lines.push(`## ${product.productName} Pricing`);
@@ -1303,9 +1486,11 @@ export function generateCompareMarkdown(
     }
   }
 
+  lines.push(...compareSwitchSection(product, experience, baseUrl));
+
   if (product.migrationBenefits && product.migrationBenefits.length) {
     lines.push("");
-    lines.push(`## Migrating from ${product.productName}`);
+    lines.push(`### Migration checklist for ${product.productName} teams`);
     lines.push("");
     for (const benefit of product.migrationBenefits) {
       lines.push(`- ${benefit}`);

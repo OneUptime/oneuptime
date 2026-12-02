@@ -4,18 +4,16 @@ import {
   ActivityIndicator,
   Animated,
   Pressable,
-  StyleSheet,
   Text,
   View,
   type DimensionValue,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
-import { getReadableIndicatorColor, withAlpha } from "../utils/color";
+import { getReadableIndicatorColor } from "../utils/color";
 import { formatDateTime, formatRelativeTime } from "../utils/date";
 import { OBSERVER_PAGE_TEXT } from "../oncall/observerPage";
 import IconBadge from "./IconBadge";
@@ -159,6 +157,9 @@ export function getResponseStageAppearance(stage: ResponseStage): {
  */
 export const RESPONSE_ACTION_MIN_WIDTH: number = 148;
 
+/** How tall a response action is: the standard height of a large button. */
+export const RESPONSE_ACTION_HEIGHT: number = 50;
+
 /*
  * Paged again, the first action is "Acknowledge again": two words, which a
  * row too narrow for them breaks across two lines - in a browser too. Its
@@ -209,20 +210,16 @@ export function DetailHeaderIconButton({
         return {
           width: 44,
           height: 44,
-          borderRadius: radius.md,
+          borderRadius: radius.pill,
           alignItems: "center",
           justifyContent: "center",
-          borderWidth: 1,
-          borderColor: theme.colors.borderSubtle,
           backgroundColor: pressed
-            ? theme.colors.backgroundTertiary
-            : theme.colors.backgroundElevated,
-          transform: pressed ? [{ scale: 0.95 }] : undefined,
-          ...elevation("card", theme.dark),
+            ? theme.colors.borderSubtle
+            : theme.colors.backgroundTertiary,
         };
       }}
     >
-      <Ionicons name={icon} size={19} color={theme.colors.textSecondary} />
+      <Ionicons name={icon} size={19} color={theme.colors.actionPrimary} />
     </Pressable>
   );
 }
@@ -355,8 +352,9 @@ export function ResponseDetailHeader({
         >
           <Text
             style={{
-              ...typography.overline,
-              color: theme.colors.actionPrimary,
+              ...typography.subhead,
+              fontWeight: "600",
+              color: theme.colors.textSecondary,
             }}
           >
             {kind}
@@ -364,18 +362,16 @@ export function ResponseDetailHeader({
           {number ? (
             <View
               style={{
-                paddingHorizontal: spacing.sm,
-                paddingVertical: 2,
-                borderRadius: radius.sm,
+                paddingHorizontal: spacing.sm - 2,
+                paddingVertical: 1,
+                borderRadius: radius.sm - 2,
                 backgroundColor: theme.colors.backgroundTertiary,
-                borderWidth: 1,
-                borderColor: theme.colors.borderSubtle,
               }}
             >
               <Text
                 style={{
-                  ...typography.caption,
-                  fontWeight: "700",
+                  ...typography.footnote,
+                  fontWeight: "500",
                   color: theme.colors.textSecondary,
                   fontVariant: ["tabular-nums"],
                 }}
@@ -425,9 +421,9 @@ export function ResponseDetailHeader({
                 flexDirection: "row",
                 alignItems: "center",
                 gap: spacing.sm,
-                minHeight: 32,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.xs + 2,
+                minHeight: 30,
+                paddingHorizontal: spacing.md - 2,
+                paddingVertical: spacing.xs,
                 borderRadius: radius.pill,
                 backgroundColor: theme.colors.backgroundElevated,
                 borderWidth: 1,
@@ -437,25 +433,20 @@ export function ResponseDetailHeader({
               <View
                 testID="detail-state-dot"
                 style={{
-                  height: 10,
-                  width: 10,
-                  borderRadius: 5,
+                  height: 8,
+                  width: 8,
+                  borderRadius: 4,
                   backgroundColor: getReadableIndicatorColor(
                     stateColor,
                     theme.colors.backgroundElevated,
                     theme.dark,
-                  ),
-                  borderWidth: 1,
-                  borderColor: withAlpha(
-                    theme.colors.textPrimary,
-                    theme.dark ? 0.16 : 0.1,
                   ),
                 }}
               />
               <Text
                 style={{
                   ...typography.subhead,
-                  fontWeight: "700",
+                  fontWeight: "600",
                   color: theme.colors.textPrimary,
                 }}
               >
@@ -469,21 +460,17 @@ export function ResponseDetailHeader({
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: spacing.xs + 2,
-                minHeight: 32,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.xs + 2,
+                gap: spacing.xs + 1,
+                minHeight: 30,
+                paddingHorizontal: spacing.md - 2,
+                paddingVertical: spacing.xs,
                 borderRadius: radius.pill,
                 backgroundColor: severityPalette.background,
-                borderWidth: 1,
-                borderColor: useSemanticSeverity
-                  ? withAlpha(severityPalette.text, theme.dark ? 0.3 : 0.2)
-                  : theme.colors.borderSubtle,
               }}
             >
               <Ionicons
                 name="flag"
-                size={13}
+                size={12}
                 color={
                   useSemanticSeverity
                     ? severityPalette.text
@@ -493,7 +480,7 @@ export function ResponseDetailHeader({
               <Text
                 style={{
                   ...typography.subhead,
-                  fontWeight: "700",
+                  fontWeight: "600",
                   color: severityPalette.text,
                 }}
               >
@@ -569,34 +556,12 @@ export function ResponseGuidance({
         padding: spacing.lg,
         gap: spacing.lg,
         borderRadius: radius.lg,
-        overflow: "hidden",
         backgroundColor: theme.colors.backgroundElevated,
         borderWidth: 1,
         borderColor: theme.colors.borderSubtle,
         ...elevation("card", theme.dark),
       }}
     >
-      <LinearGradient
-        pointerEvents="none"
-        colors={[
-          withAlpha(toneColors.text, theme.dark ? 0.12 : 0.06),
-          "transparent",
-        ]}
-        start={{ x: 0.5, y: 0 }}
-        end={{ x: 0.5, y: 0.7 }}
-        style={StyleSheet.absoluteFill}
-      />
-      <View
-        pointerEvents="none"
-        style={{
-          position: "absolute",
-          top: 0,
-          left: 0,
-          right: 0,
-          height: 3,
-          backgroundColor: toneColors.text,
-        }}
-      />
       <View
         style={{
           flexDirection: "row",
@@ -714,11 +679,10 @@ export function ResponseActions({
                 flexDirection: "row",
                 gap: spacing.sm,
                 minWidth: Math.max(minWidth, action.minWidth ?? 0),
-                minHeight: 54,
-                paddingVertical: spacing.md,
+                minHeight: RESPONSE_ACTION_HEIGHT,
+                paddingVertical: spacing.md - 2,
                 paddingHorizontal: spacing.lg,
                 borderRadius: radius.md,
-                overflow: "hidden",
                 justifyContent: "center",
                 alignItems: "center",
                 borderWidth: action.primary ? 0 : 1,
@@ -731,37 +695,20 @@ export function ResponseActions({
                     ? theme.colors.backgroundTertiary
                     : theme.colors.backgroundElevated,
                 opacity: busy ? 0.65 : 1,
-                transform: [{ scale: pressed && !busy ? 0.98 : 1 }],
-                ...(action.primary && !busy
-                  ? {
-                      boxShadow: theme.dark
-                        ? "0px 4px 14px rgba(142, 149, 251, 0.22)"
-                        : "0px 4px 14px rgba(79, 70, 229, 0.28), 0px 1px 2px rgba(79, 70, 229, 0.16)",
-                    }
-                  : {}),
               };
             }}
           >
-            {action.primary && !busy ? (
-              <LinearGradient
-                pointerEvents="none"
-                colors={["rgba(255, 255, 255, 0.16)", "rgba(0, 0, 0, 0.08)"]}
-                start={{ x: 0.5, y: 0 }}
-                end={{ x: 0.5, y: 1 }}
-                style={StyleSheet.absoluteFill}
-              />
-            ) : null}
             {isActionSpinning ? (
               <ActivityIndicator size="small" color={contentColor} />
             ) : (
               <>
                 {action.icon ? (
-                  <Ionicons name={action.icon} size={20} color={contentColor} />
+                  <Ionicons name={action.icon} size={18} color={contentColor} />
                 ) : null}
                 <Text
                   style={{
                     ...typography.headline,
-                    fontWeight: "700",
+                    fontWeight: "600",
                     color: contentColor,
                   }}
                 >
@@ -781,7 +728,7 @@ export interface CommanderActionItem {
   label: string;
   accessibilityLabel: string;
   icon: IconName;
-  iconColor?: string;
+  /** The one tile that is the next step here, drawn on a soft accent fill. */
   emphasized?: boolean;
   disabled?: boolean;
   onPress: () => void;
@@ -791,6 +738,10 @@ export interface CommanderActionItem {
  * Symmetrical quick-action tile grid for incident, alert, and episode
  * commander controls — eliminates ragged multi-row pill clouds while keeping
  * every target comfortable (>= 48pt tall) across phones and tablets.
+ *
+ * Every tile draws its icon in the one accent colour. A tile per colour of
+ * the palette made a row of tools look like a row of warnings; the label
+ * says what each one does.
  */
 export function CommanderActionGrid({
   items,
@@ -815,7 +766,6 @@ export function CommanderActionGrid({
       }}
     >
       {items.map((item: CommanderActionItem) => {
-        const tint: string = item.iconColor ?? theme.colors.actionPrimary;
         return (
           <Pressable
             key={item.testID ?? item.label}
@@ -830,38 +780,38 @@ export function CommanderActionGrid({
                 flexBasis: "30%",
                 flexGrow: 1,
                 minWidth: 96,
-                minHeight: 72,
+                minHeight: 68,
                 paddingHorizontal: spacing.sm,
                 paddingVertical: spacing.sm + 2,
-                borderRadius: radius.md + 2,
+                borderRadius: radius.md,
                 alignItems: "center",
                 justifyContent: "center",
                 gap: spacing.xs + 2,
                 borderWidth: 1,
-                borderColor: item.emphasized
-                  ? withAlpha(tint, theme.dark ? 0.4 : 0.28)
-                  : theme.colors.borderSubtle,
-                backgroundColor: item.emphasized
-                  ? pressed
-                    ? withAlpha(tint, theme.dark ? 0.24 : 0.16)
-                    : withAlpha(tint, theme.dark ? 0.14 : 0.08)
-                  : pressed
-                    ? theme.colors.backgroundTertiary
+                borderColor: theme.colors.borderSubtle,
+                backgroundColor: pressed
+                  ? theme.colors.backgroundTertiary
+                  : item.emphasized
+                    ? theme.colors.cardAccent
                     : theme.colors.backgroundElevated,
                 opacity: item.disabled ? 0.55 : 1,
-                transform:
-                  pressed && !item.disabled ? [{ scale: 0.97 }] : undefined,
                 ...elevation("card", theme.dark),
               };
             }}
           >
-            <IconBadge name={item.icon} color={tint} size="sm" />
+            <Ionicons
+              name={item.icon}
+              size={22}
+              color={theme.colors.actionPrimary}
+            />
             <Text
               numberOfLines={1}
               style={{
-                ...typography.caption,
-                fontWeight: "600",
-                color: item.emphasized ? tint : theme.colors.textPrimary,
+                ...typography.footnote,
+                fontWeight: item.emphasized ? "600" : "500",
+                color: item.emphasized
+                  ? theme.colors.actionPrimary
+                  : theme.colors.textPrimary,
                 textAlign: "center",
               }}
             >
@@ -881,7 +831,6 @@ export function CommanderActionGrid({
 export function ResponseSection({
   title,
   children,
-  iconName,
   count,
   actionLabel,
   onAction,
@@ -889,7 +838,6 @@ export function ResponseSection({
 }: {
   title: string;
   children: React.ReactNode;
-  iconName?: IconName;
   count?: number;
   actionLabel?: string;
   onAction?: () => void;
@@ -901,7 +849,6 @@ export function ResponseSection({
     <View testID={testID} style={{ marginBottom: spacing.xxl }}>
       <SectionHeader
         title={title}
-        iconName={iconName}
         count={count}
         actionLabel={actionLabel}
         onAction={onAction}

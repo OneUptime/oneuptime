@@ -8,6 +8,7 @@ import OneUptimeOperation from "../Types/OneUptimeOperation";
 import ModelType from "../Types/ModelType";
 import { sanitizeToolName } from "./SchemaConverter";
 import { readOnlyToolAnnotations } from "./ToolAnnotations";
+import { CALL_READ_TOOL_NAME } from "./CallReadTool";
 import { describeResource } from "./DescribeResource";
 import {
   MOVE_IN_LIST_TOOL_NAME,
@@ -164,7 +165,8 @@ COMMON WORKFLOWS:
 4. Investigate: Use list_logs, list_metrics, list_spans, list_monitor_logs (always with a time-range filter)
 5. Create incident: Use list_incident_severities to get a severity ID, then create_incident
 6. Filter or sort on a field: Use ${DESCRIBE_RESOURCE_TOOL_NAME} to see a resource's fields
-7. Set up monitoring: Use set_up_website_monitoring, set_up_paging and publish_status_page, one call each`,
+7. Read any other resource: Use ${CALL_READ_TOOL_NAME} for read-only tools not listed in core
+8. Set up monitoring: Use set_up_website_monitoring, set_up_paging and publish_status_page, one call each`,
     inputSchema: {
       type: "object",
       properties: {
@@ -265,13 +267,19 @@ export function handleHelperTool(
   toolName: string,
   args: Record<string, unknown>,
   resourceTools: McpToolInfo[],
+  readOnlyWorkflowTools?: McpToolInfo[] | undefined,
 ): string {
   const resourceList: ResourceInfo[] = getResources(resourceTools);
 
   if (toolName === "oneuptime_help") {
     return handleHelpTool(args, resourceList);
   } else if (toolName === "oneuptime_list_resources") {
-    return handleListResourcesTool(resourceList, args, resourceTools);
+    return handleListResourcesTool(
+      resourceList,
+      args,
+      resourceTools,
+      readOnlyWorkflowTools,
+    );
   } else if (toolName === DESCRIBE_RESOURCE_TOOL_NAME) {
     return handleDescribeResourceTool(args, resourceList);
   }
@@ -304,7 +312,7 @@ function handleHelpTool(
           };
         });
       (response["data"] as Record<string, unknown>)["hint"] =
-        "Use the specific tool for each operation. For example: list_incidents, create_incident, get_incident, update_incident, delete_incident, count_incidents";
+        `Use the specific tool for each operation (e.g. list_incidents, create_incident, get_incident). Any read-only tool (get_*, list_*, count_*) not listed directly in the default core toolset can be invoked via ${CALL_READ_TOOL_NAME}.`;
       break;
 
     case "incidents":
@@ -428,8 +436,8 @@ function handleHelpTool(
         {
           name: "Respond to an incident",
           steps: [
-            "1. Use acknowledge_incident to signal you are on it",
-            "2. Investigate: list_monitor_logs for the failing monitor, list_logs / list_exceptions for the affected service (always filter by time range)",
+            "1. Use acknowledge_incident to signal you are on it and list_incident_internal_notes to read existing responder notes",
+            "2. Investigate: list_monitor_logs and list_monitor_status_events for failing monitors, list_change_events for recent deploys, and list_logs / list_exception_instances / list_spans for the affected service (always filter by time range)",
             "3. Use add_incident_note (visibility: public) to post a status update",
             "4. Use resolve_incident once fixed",
           ],
@@ -516,8 +524,9 @@ function handleHelpTool(
         "3. Use 'list_*' tools to browse existing data",
         `4. Use '${DESCRIBE_RESOURCE_TOOL_NAME}' to see a resource's fields before filtering or sorting`,
         "5. Use 'acknowledge_incident', 'resolve_incident', 'add_incident_note' for incident response",
-        "6. Use 'list_logs', 'list_metrics', 'list_spans' to investigate telemetry (always filter by time range)",
-        "7. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list",
+        "6. Use 'list_logs', 'list_metrics', 'list_spans', 'list_change_events' to investigate telemetry (always filter by time range)",
+        `7. Use '${CALL_READ_TOOL_NAME}' to invoke any read-only tool discovered via 'oneuptime_list_resources' that is not listed directly in the default core profile`,
+        "8. Connect with ?toolsets=core,incidents,monitors,telemetry (or ?toolsets=all) to choose which tool groups appear in tools/list",
       ];
       (response["data"] as Record<string, unknown>)["resourceCount"] =
         resourceList.length;
@@ -609,6 +618,7 @@ function handleListResourcesTool(
   resources: ResourceInfo[],
   args: Record<string, unknown> = {},
   resourceTools: McpToolInfo[] = [],
+  readOnlyWorkflowTools?: McpToolInfo[] | undefined,
 ): string {
   const rawSearch: unknown = args["search"];
   const rawToolset: unknown = args["toolset"];
@@ -714,10 +724,44 @@ function handleListResourcesTool(
     }),
   };
 
+  const readOnlyCallHint: string = `Any read-only tool (get_*, list_*, count_*) listed can be invoked via '${CALL_READ_TOOL_NAME}' even when not listed directly in the default core toolset. To call write tools outside core, connect with ?toolsets=all or the relevant domain toolset.`;
+
   if (truncated) {
     response["toolsetSummary"] = buildToolsetSummary(resources);
     response["hint"] =
-      `Showing ${limited.length} of ${filtered.length} resources. Pass { search: "keyword" } or { toolset: "<name>" } (or a higher { limit }) to inspect specific domains.`;
+      `Showing ${limited.length} of ${filtered.length} resources. Pass { search: "keyword" } or { toolset: "<name>" } (or a higher { limit }) to inspect specific domains. ${readOnlyCallHint}`;
+  } else {
+    response["hint"] = readOnlyCallHint;
+  }
+
+  if (readOnlyWorkflowTools && readOnlyWorkflowTools.length > 0) {
+    let matchingWorkflowReads: McpToolInfo[] = readOnlyWorkflowTools;
+    if (toolset && toolset !== "all") {
+      matchingWorkflowReads = filterToolsByToolsets(matchingWorkflowReads, [
+        toolset,
+      ]);
+    }
+    if (search) {
+      matchingWorkflowReads = matchingWorkflowReads.filter(
+        (tool: McpToolInfo): boolean => {
+          return (
+            tool.name.toLowerCase().includes(search) ||
+            (tool.title?.toLowerCase().includes(search) ?? false) ||
+            tool.description.toLowerCase().includes(search)
+          );
+        },
+      );
+    }
+    if (matchingWorkflowReads.length > 0) {
+      response["readOnlyWorkflowTools"] = matchingWorkflowReads.map(
+        (tool: McpToolInfo) => {
+          return {
+            name: tool.name,
+            title: tool.title || tool.name,
+          };
+        },
+      );
+    }
   }
 
   return JSON.stringify(response);

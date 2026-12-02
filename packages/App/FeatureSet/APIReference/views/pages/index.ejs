@@ -12,6 +12,15 @@
 
    <%- include('../partials/nav') -%>
 
+   <%
+      /*
+       * A resource's page is an API console: each endpoint's parameters
+       * beside its request and its response, so it takes the whole width.
+       * Its endpoints are listed under its entry in the sidebar, which is
+       * what an "On this page" rail would list again (partials/toc.ejs).
+       */
+      var isConsolePage = typeof page !== 'undefined' && page === 'model';
+   -%>
    <div class="lg:ps-72">
       <div class="mx-auto w-full max-w-8xl px-4 pt-14 sm:px-6 lg:px-10">
          <%#
@@ -19,7 +28,7 @@
             to min-width:auto, so one wide <pre> would stretch the column and
             scroll the whole document sideways under the fixed sidebar.
          -%>
-         <div class="xl:grid xl:grid-cols-[minmax(0,1fr)_14rem] xl:gap-x-10">
+         <div class="<%= isConsolePage ? 'ref-console-layout' : 'xl:grid xl:grid-cols-[minmax(0,1fr)_14rem] xl:gap-x-10' %>">
             <div class="min-w-0">
                <main id="reference-content" tabindex="-1" class="min-w-0 focus:outline-none">
                   <%- include('../partials/breadcrumbs') -%>

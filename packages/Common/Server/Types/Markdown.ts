@@ -33,6 +33,10 @@ import {
   parseMarkdownImageSize,
 } from "../../Utils/Markdown/MarkdownImageSize";
 import {
+  ParsedMarkdownVideoUrl,
+  parseMarkdownVideoUrl,
+} from "../../Utils/Markdown/MarkdownVideo";
+import {
   Base64Run,
   getBase64Runs,
   holdBackBase64Data,
@@ -3274,6 +3278,24 @@ export default class Markdown {
       title: string | null,
       text: string,
     ): string {
+      const parsedVideo: ParsedMarkdownVideoUrl = parseMarkdownVideoUrl(href);
+
+      if (parsedVideo.isVideo) {
+        const videoUrl: string | null = Markdown.getEmailUrl(
+          parsedVideo.src,
+          EMAIL_IMAGE_SCHEMES,
+        );
+
+        if (videoUrl === null) {
+          return text;
+        }
+
+        const titleAttribute: string = title ? ` title="${title}"` : "";
+        const label: string = text || "Watch video";
+
+        return `<a href="${videoUrl}"${titleAttribute} style="display:inline-block;padding:8px 14px;border:1px solid #d1d5db;border-radius:8px;background-color:#f9fafb;color:#4f46e5;text-decoration:none;font-weight:500;font-size:14px;">&#9654; ${label}</a>`;
+      }
+
       const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(href);
       const url: string | null = Markdown.getEmailImageSource(parsedSize.url);
 
@@ -3535,6 +3557,28 @@ export default class Markdown {
      * text, not as a link.
      */
     renderer.image = function (href, title, text) {
+      const parsedVideo: ParsedMarkdownVideoUrl = parseMarkdownVideoUrl(href);
+
+      if (parsedVideo.isVideo) {
+        const videoSrc: string | null = parsedVideo.src
+          ? docsSafeUrl(parsedVideo.src, { isImage: false })
+          : null;
+
+        if (videoSrc === null) {
+          return text || "";
+        }
+
+        const titleAttr: string = title
+          ? ` title="${Markdown.escapeHtml(title)}"`
+          : "";
+        const styleAttr: string =
+          parsedVideo.width !== null
+            ? ` style="width:${parsedVideo.width}px;max-width:100%;height:auto;"`
+            : "";
+
+        return `<video src="${videoSrc}" controls playsinline preload="metadata"${titleAttr}${styleAttr} class="docs-video" aria-label="${text || "Video"}"></video>`;
+      }
+
       const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(href);
       const src: string | null = parsedSize.url
         ? docsSafeUrl(parsedSize.url, { isImage: true })
@@ -3772,8 +3816,27 @@ export default class Markdown {
       return `<del class="line-through text-gray-400">${text}</del>`;
     };
 
-    // Images
+    // Images and videos
     renderer.image = function (href, _title, text) {
+      const parsedVideo: ParsedMarkdownVideoUrl = parseMarkdownVideoUrl(href);
+
+      if (parsedVideo.isVideo) {
+        const videoSrc: string | null = parsedVideo.src
+          ? docsSafeUrl(parsedVideo.src, { isImage: false })
+          : null;
+
+        if (videoSrc === null) {
+          return text || "";
+        }
+
+        const styleAttr: string =
+          parsedVideo.width !== null
+            ? ` style="width:${parsedVideo.width}px;max-width:100%;height:auto;"`
+            : "";
+
+        return `<figure class="my-8"><video src="${videoSrc}" controls playsinline preload="metadata"${styleAttr} class="w-full max-h-[32rem] rounded-xl shadow-sm border border-gray-200 bg-black" aria-label="${text || "Video"}"></video><figcaption class="mt-2 text-center text-sm text-gray-500">${text || ""}</figcaption></figure>`;
+      }
+
       const parsedSize: ParsedMarkdownImageSize = parseMarkdownImageSize(href);
       const styleAttr: string =
         parsedSize.width !== null

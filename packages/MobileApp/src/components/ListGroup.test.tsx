@@ -1,16 +1,27 @@
 import React, { useEffect, useState } from "react";
 import { StyleSheet, Switch, Text, type ViewStyle } from "react-native";
-import { act, fireEvent, render, screen } from "@testing-library/react-native";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react-native";
 import { afterEach, describe, expect, test } from "@jest/globals";
 import { Ionicons } from "@expo/vector-icons";
-import { ListGroup, ListItem } from "./ListGroup";
+import {
+  LIST_SEPARATOR_INSET,
+  LIST_SEPARATOR_INSET_WITH_ICON,
+  ListGroup,
+  ListItem,
+} from "./ListGroup";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
-import { elevation, radius, touchTarget } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
+import { elevation, radius, touchTarget, typography } from "../theme/tokens";
 
 /*
- * The settings-list pattern: a rounded group of rows separated by hairlines,
- * each row an icon, a title, optional detail and either a chevron or a control.
+ * The settings-list pattern: a rounded group of rows separated by inset
+ * hairlines, each row an icon, a title, optional detail and either a chevron
+ * or a control.
  * Most of what can go wrong is quiet - a separator above the first row, a
  * chevron beside a switch, a destructive row painted like any other - so the
  * tests below look at structure and colour rather than only at text.
@@ -78,6 +89,11 @@ function noop(): void {
  */
 function rowWrapper(testID: string): RenderedElement {
   return screen.getByTestId(testID).parent as RenderedElement;
+}
+
+/** The hairline drawn above a row, or null for a row that has none. */
+function separatorOf(testID: string): RenderedElement | null {
+  return within(rowWrapper(testID)).queryByTestId("list-group-separator");
 }
 
 describe("ListGroup", () => {
@@ -149,13 +165,56 @@ describe("ListGroup", () => {
       </ListGroup>,
     );
 
-    expect(flat(rowWrapper("row-1")).borderTopWidth).toBeUndefined();
+    expect(separatorOf("row-1")).toBeNull();
     for (const testID of ["row-2", "row-3"]) {
-      expect(rowWrapper(testID)).toHaveStyle({
-        borderTopWidth: 1,
-        borderTopColor: lightColors.borderSubtle,
+      expect(separatorOf(testID)).toHaveStyle({
+        position: "absolute",
+        top: 0,
+        right: 0,
+        left: LIST_SEPARATOR_INSET,
+        height: StyleSheet.hairlineWidth,
+        backgroundColor: lightColors.borderSubtle,
       });
     }
+  });
+
+  test("a separator is decoration: it takes no touches and no space", async () => {
+    await render(
+      <ListGroup>
+        <ListItem title="Email" testID="row-1" />
+        <ListItem title="Phone" testID="row-2" onPress={noop} />
+      </ListGroup>,
+    );
+
+    expect(separatorOf("row-2")).toHaveProp("pointerEvents", "none");
+    expect(rowWrapper("row-2").children).toHaveLength(2);
+    expect(rowWrapper("row-2").children[0]).toBe(screen.getByTestId("row-2"));
+  });
+
+  test("under a row with an icon, the separator starts where its text does", async () => {
+    await render(
+      <ListGroup>
+        <ListItem title="Email" icon="mail-outline" testID="row-1" />
+        <ListItem title="Phone" icon="call-outline" testID="row-2" />
+        <ListItem title="Version" testID="row-3" />
+      </ListGroup>,
+    );
+
+    expect(separatorOf("row-2")).toHaveStyle({
+      left: LIST_SEPARATOR_INSET_WITH_ICON,
+    });
+    expect(separatorOf("row-3")).toHaveStyle({ left: LIST_SEPARATOR_INSET });
+  });
+
+  test("a caller can set the inset for every separator", async () => {
+    await render(
+      <ListGroup separatorInset={0}>
+        <ListItem title="Email" icon="mail-outline" testID="row-1" />
+        <ListItem title="Phone" icon="call-outline" testID="row-2" />
+      </ListGroup>,
+    );
+
+    expect(separatorOf("row-2")).toHaveStyle({ left: 0 });
   });
 
   test("a single row has no separator at all", async () => {
@@ -165,7 +224,7 @@ describe("ListGroup", () => {
       </ListGroup>,
     );
 
-    expect(flat(rowWrapper("only")).borderTopWidth).toBeUndefined();
+    expect(separatorOf("only")).toBeNull();
   });
 
   test("conditionally omitted rows do not leave a stray separator or gap", async () => {
@@ -181,8 +240,8 @@ describe("ListGroup", () => {
     );
 
     expect(screen.queryByTestId("phone")).toBeNull();
-    expect(flat(rowWrapper("email")).borderTopWidth).toBeUndefined();
-    expect(flat(rowWrapper("timezone")).borderTopWidth).toBe(1);
+    expect(separatorOf("email")).toBeNull();
+    expect(separatorOf("timezone")).not.toBeNull();
     expect(
       (rowWrapper("email").parent as RenderedElement).children,
     ).toHaveLength(2);
@@ -246,7 +305,7 @@ describe("ListGroup", () => {
     );
 
     expect(screen.getByText("Custom row")).toBeTruthy();
-    expect(flat(rowWrapper("email")).borderTopWidth).toBe(1);
+    expect(separatorOf("email")).toHaveStyle({ left: LIST_SEPARATOR_INSET });
   });
 
   test("a caller's style is applied to the outer group", async () => {
@@ -272,7 +331,8 @@ describe("ListItem content", () => {
 
     expect(screen.getByText("Server")).toHaveStyle({
       color: lightColors.textPrimary,
-      fontWeight: "600",
+      fontSize: typography.body.fontSize,
+      fontWeight: "500",
     });
     expect(screen.getByText("Where this app signs in")).toHaveStyle({
       color: lightColors.textSecondary,
@@ -293,19 +353,24 @@ describe("ListItem content", () => {
     );
   });
 
-  test("an icon sits on a small tile tinted with the accent by default", async () => {
-    await render(<ListItem title="Notifications" icon="notifications" />);
+  test("an icon is drawn bare in the secondary ink, in a fixed-width column", async () => {
+    /*
+     * A tinted tile behind every row's icon turned a settings page into a
+     * wall of coloured squares. The icon marks what a row is; colour is kept
+     * for what it means.
+     */
+    await render(
+      <ListItem title="Notifications" icon="notifications" testID="row" />,
+    );
 
     const glyph: RenderedElement = screen.getByText(glyphFor("notifications"));
-    expect(flat(glyph).color).toBe(lightColors.actionPrimary);
-    expect(glyph.parent as RenderedElement).toHaveStyle({
-      width: 30,
-      height: 30,
-      backgroundColor: withAlpha(lightColors.actionPrimary, 0.12),
-    });
+    expect(flat(glyph).color).toBe(lightColors.textSecondary);
+    const column: RenderedElement = screen.getByTestId("row-icon");
+    expect(column).toHaveStyle({ width: 24 });
+    expect(flat(column).backgroundColor).toBeUndefined();
   });
 
-  test("iconColor tints the icon and its tile", async () => {
+  test("iconColor colours the icon, still without a tile", async () => {
     await render(
       <ListItem
         title="On call"
@@ -316,9 +381,9 @@ describe("ListItem content", () => {
 
     const glyph: RenderedElement = screen.getByText(glyphFor("call"));
     expect(flat(glyph).color).toBe(lightColors.statusSuccess);
-    expect(glyph.parent as RenderedElement).toHaveStyle({
-      backgroundColor: withAlpha(lightColors.statusSuccess, 0.12),
-    });
+    expect(
+      flat(glyph.parent as RenderedElement).backgroundColor,
+    ).toBeUndefined();
   });
 
   test("no icon tile without an icon: the text column leads the row", async () => {
@@ -497,9 +562,6 @@ describe("A destructive ListItem", () => {
       glyphFor("log-out-outline"),
     );
     expect(flat(glyph).color).toBe(lightColors.actionDestructive);
-    expect(glyph.parent as RenderedElement).toHaveStyle({
-      backgroundColor: withAlpha(lightColors.actionDestructive, 0.12),
-    });
   });
 
   test("destructive wins over a caller's iconColor", async () => {
@@ -538,8 +600,8 @@ describe("In dark mode", () => {
       </ThemeProvider>,
     );
 
-    expect(rowWrapper("row-2")).toHaveStyle({
-      borderTopColor: darkColors.borderSubtle,
+    expect(separatorOf("row-2")).toHaveStyle({
+      backgroundColor: darkColors.borderSubtle,
     });
     expect(rowWrapper("row-1").parent as RenderedElement).toHaveStyle({
       backgroundColor: darkColors.backgroundElevated,
@@ -556,7 +618,7 @@ describe("In dark mode", () => {
     });
   });
 
-  test("a destructive row uses the dark destructive colour and a stronger tint", async () => {
+  test("a destructive row uses the dark destructive colour", async () => {
     mockSystemScheme = "dark";
     await render(
       <ThemeProvider>
@@ -570,9 +632,7 @@ describe("In dark mode", () => {
     const glyph: RenderedElement = screen.getByText(
       glyphFor("log-out-outline"),
     );
-    expect(glyph.parent as RenderedElement).toHaveStyle({
-      backgroundColor: withAlpha(darkColors.actionDestructive, 0.2),
-    });
+    expect(flat(glyph).color).toBe(darkColors.actionDestructive);
   });
 });
 

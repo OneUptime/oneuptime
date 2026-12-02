@@ -40,6 +40,7 @@ export const projectIndependentRoutes: Array<string> = [
   "/dashboard/user-profile/password-management",
   "/dashboard/user-profile/passkeys",
   "/dashboard/user-profile/two-factor-auth",
+  "/dashboard/user-profile/active-sessions",
   "/dashboard/user-profile/profile-picture",
   "/dashboard/user-profile/delete-account",
   "/dashboard/active-incidents",

@@ -71,6 +71,7 @@ import ServerProducts from "../Utils/ServerProducts/ServerProducts";
 import ProductKey from "../../Types/Product/ProductKey";
 import ServerProductRoutes from "../Utils/ServerProducts/ServerProductRoutes";
 import ProductFeedbackService from "../Services/ProductFeedbackService";
+import ColumnLength from "../../Types/Database/ColumnLength";
 import Permission from "../../Types/Permission";
 import {
   ASK_AI_RATINGS_ROUTE,
@@ -78,6 +79,7 @@ import {
 } from "../../Types/AI/AskAiRatings";
 
 const MAX_USER_MESSAGE_LENGTH: number = 8000;
+const MAX_CONVERSATION_TITLE_LENGTH: number = ColumnLength.ShortText;
 const MAX_CONCURRENT_RUNS_PER_PROJECT: number = 3;
 
 const router: ExpressRouter = Express.getRouter();
@@ -1135,6 +1137,87 @@ router.post(
       Response.sendJsonObjectResponse(req, res, {
         messageId: messageId.toString(),
         testPage: sent as unknown as JSONObject,
+      });
+      return;
+    } catch (err) {
+      next(err);
+      return;
+    }
+  },
+);
+
+/*
+ * Renames one of the caller's own conversations. AIConversation keeps CRUD
+ * update closed so a client can never rewrite llmProviderId, permissionMode
+ * or pageContext; this route updates ONLY `title` after verifying membership
+ * and conversation ownership through the privacy pin.
+ */
+router.post(
+  "/ai-chat/rename-conversation",
+  UserMiddleware.getUserMiddleware,
+  ServerProductRoutes.refuseWhileOff(ProductKey.AIChat),
+  async (
+    req: ExpressRequest,
+    res: ExpressResponse,
+    next: NextFunction,
+  ): Promise<void> => {
+    try {
+      const props: DatabaseCommonInteractionProps =
+        await CommonAPI.getDatabaseCommonInteractionProps(req);
+
+      // Membership, not just a session - see the note on send-message.
+      CommonAPI.assertAuthenticatedProjectMember(props);
+
+      const body: JSONObject = (req.body || {}) as JSONObject;
+      const conversationId: ObjectID | null = readBodyObjectId(
+        body,
+        "conversationId",
+      );
+
+      if (!conversationId) {
+        throw new BadDataException("A conversation id is required.");
+      }
+
+      const rawTitle: unknown = body["title"];
+      const title: string =
+        typeof rawTitle === "string"
+          ? rawTitle.replace(/\s+/g, " ").trim()
+          : "";
+
+      if (!title) {
+        throw new BadDataException("A conversation title is required.");
+      }
+
+      if (title.length > MAX_CONVERSATION_TITLE_LENGTH) {
+        throw new BadDataException(
+          `Conversation title cannot exceed ${MAX_CONVERSATION_TITLE_LENGTH} characters.`,
+        );
+      }
+
+      // The privacy pin makes this return null for other users' rows.
+      const conversation: AIConversation | null =
+        await AIConversationService.findOneById({
+          id: conversationId,
+          select: { _id: true },
+          props: props,
+        });
+
+      if (!conversation) {
+        throw new BadDataException("Conversation not found.");
+      }
+
+      // Root write: AIConversation update is deliberately closed to clients.
+      await AIConversationService.updateOneById({
+        id: conversationId,
+        data: {
+          title: title,
+        } as never,
+        props: { isRoot: true },
+      });
+
+      Response.sendJsonObjectResponse(req, res, {
+        conversationId: conversationId.toString(),
+        title: title,
       });
       return;
     } catch (err) {

@@ -150,5 +150,10 @@
   "Incomplete:": "未满足：",
   "Special character included (optional)": "已包含特殊字符（可选）",
   "Special characters are optional. Try !, @, # or $.": "特殊字符为可选项。可以尝试 !、@、# 或 $。",
-  "{{field}} should match {{matchField}}": "{{field}} 必须与 {{matchField}} 一致"
+  "{{field}} should match {{matchField}}": "{{field}} 必须与 {{matchField}} 一致",
+  "Video": "视频",
+  "Unable to play video.": "无法播放视频。",
+  "Open video": "打开视频",
+  "[video: {{alt}}]": "[视频：{{alt}}]",
+  "[video]": "[视频]"
 }

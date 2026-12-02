@@ -448,6 +448,8 @@
       "schemaFilterWritable": "Skrivbara",
       "schemaFilterReadOnly": "Skrivskyddade",
       "schemaFilterEmpty": "Inga egenskaper matchar ditt filter.",
+      "schemaShowAll": "Visa alla egenskaper ({{count}})",
+      "schemaShowFewer": "Visa färre egenskaper",
       "aggregateFieldsHeading": "aggregateBy-fält",
       "responseStatusLabel": "Svarsstatus",
       "codeLanguageSelectAria": "Välj kodspråk"

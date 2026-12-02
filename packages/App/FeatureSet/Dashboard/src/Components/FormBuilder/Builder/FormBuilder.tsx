@@ -76,8 +76,12 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import Toast from "Common/UI/Utils/Toast";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   FunctionComponent,
+  MutableRefObject,
   ReactElement,
   useEffect,
   useRef,
@@ -131,6 +135,7 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
 
   const tx: (text: string) => string = (text: string): string => {
     return translateString(text) || text;
@@ -493,6 +498,37 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
     }
   };
 
+  // Cmd/Ctrl+S saves the form's questions without leaving the builder.
+  const saveShortcutRef: MutableRefObject<{
+    canSave: boolean;
+    save: () => Promise<void>;
+  }> = useRef({
+    canSave: !isReadOnly && isDirty && !isSaving,
+    save,
+  });
+  saveShortcutRef.current = {
+    canSave: !isReadOnly && isDirty && !isSaving,
+    save,
+  };
+
+  useEffect(() => {
+    const handleKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        if (saveShortcutRef.current.canSave) {
+          void saveShortcutRef.current.save();
+        }
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
+
   const onDragEnd: (result: DropResult) => void = (
     result: DropResult,
   ): void => {
@@ -799,13 +835,74 @@ const FormBuilder: FunctionComponent<ComponentProps> = (
                                           );
                                         }}
                                         onDelete={() => {
-                                          applyChange(
+                                          const previousFields: Array<FormField> =
+                                            fields;
+                                          const dependentCount: number =
+                                            fields.filter(
+                                              (
+                                                candidate: FormField,
+                                              ): boolean => {
+                                                return (
+                                                  candidate.id !== field.id &&
+                                                  candidate.visibleWhen
+                                                    ?.fieldId === field.id
+                                                );
+                                              },
+                                            ).length;
+
+                                          const next: FormFieldsChange =
                                             removeFormField({
                                               fields: fields,
                                               id: field.id,
                                               targetType: targetType,
-                                            }),
-                                          );
+                                            });
+
+                                          applyChange(next);
+
+                                          if (
+                                            next.fields.length <
+                                            previousFields.length
+                                          ) {
+                                            const dependentWarning:
+                                              | string
+                                              | undefined =
+                                              dependentCount > 0
+                                                ? translator.translatePlural(
+                                                    {
+                                                      one: "Conditional visibility was cleared on {{count}} dependent question.",
+                                                      other:
+                                                        "Conditional visibility was cleared on {{count}} dependent questions.",
+                                                    },
+                                                    dependentCount,
+                                                  )
+                                                : undefined;
+
+                                            let restored: boolean = false;
+                                            Toast.info(
+                                              tx(FormsCopy.questionRemoved),
+                                              {
+                                                description: dependentWarning,
+                                                action: {
+                                                  title:
+                                                    translator.translateText(
+                                                      "Undo",
+                                                    ) || "Undo",
+                                                  onClick: () => {
+                                                    if (restored) {
+                                                      return;
+                                                    }
+                                                    restored = true;
+                                                    applyChange({
+                                                      fields: previousFields,
+                                                      selectedId: field.id,
+                                                    });
+                                                  },
+                                                },
+                                                dataTestId:
+                                                  "form-builder-delete-undo-toast",
+                                              },
+                                            );
+                                          }
                                         }}
                                       />
                                     </div>

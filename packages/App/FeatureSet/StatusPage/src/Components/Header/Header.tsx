@@ -45,13 +45,15 @@ export const STATUS_PAGE_NAME_TEST_ID: string = "status-page-name";
 export const STATUS_PAGE_HEADER_SUBSCRIBE_TEST_ID: string =
   "status-page-header-subscribe";
 
+export const STATUS_PAGE_BRAND_MARK_TEST_ID: string = "status-page-brand-mark";
+
 /*
  * The name, as large as a logo is tall beside the header's links, and a
  * link to the page's Overview, as the logo is. A long name wraps under
  * itself rather than pushing the links off the line.
  */
 export const STATUS_PAGE_NAME_CLASS_NAME: string =
-  "rounded break-words text-xl font-semibold tracking-tight text-gray-900 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500 sm:text-2xl";
+  "status-page-brand-title rounded break-words text-xl font-semibold leading-tight tracking-[-0.025em] text-gray-900 transition-colors duration-150 hover:text-gray-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500 sm:text-2xl";
 
 const StatusPageHeader: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -131,19 +133,47 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
    * correct.
    */
   return (
-    <div className="status-page-header flex items-center justify-between gap-4 pb-2 pt-4 sm:pb-2.5 sm:pt-5">
+    <div className="status-page-header flex items-center justify-between gap-3 pb-2.5 pt-4 sm:gap-4 sm:pb-3 sm:pt-5">
       <div className="flex min-h-[2.5rem] min-w-0 items-center">
         {hasName ? (
-          <UILink
-            className={STATUS_PAGE_NAME_CLASS_NAME}
-            dataTestId={STATUS_PAGE_NAME_TEST_ID}
-            {...(props.overviewRoute
-              ? { to: props.overviewRoute }
-              : { onClick: props.onLogoClicked })}
-          >
-            {/* The page owner's words, read the way they are written. */}
-            <IsolatedText text={name} />
-          </UILink>
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            {/*
+             * Brand-agnostic geometric signal emblem for pages without an
+             * uploaded logo: anchors the title lockup with crisp architectural
+             * presence while keeping status-page-name pure text for visitors
+             * and screen readers.
+             */}
+            <span
+              aria-hidden="true"
+              data-testid={STATUS_PAGE_BRAND_MARK_TEST_ID}
+              className="status-page-brand-mark flex h-7 w-7 flex-none items-center justify-center rounded-[8px] sm:h-9 sm:w-9 sm:rounded-[10px]"
+            >
+              <svg
+                viewBox="0 0 20 20"
+                fill="none"
+                className="h-3.5 w-3.5 sm:h-[18px] sm:w-[18px]"
+                aria-hidden="true"
+              >
+                <path
+                  d="M2.5 10.5H5.5L7.6 5.25L10.75 14.75L13.1 8.5L14.6 10.5H17.5"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              </svg>
+            </span>
+            <UILink
+              className={STATUS_PAGE_NAME_CLASS_NAME}
+              dataTestId={STATUS_PAGE_NAME_TEST_ID}
+              {...(props.overviewRoute
+                ? { to: props.overviewRoute }
+                : { onClick: props.onLogoClicked })}
+            >
+              {/* The page owner's words, read the way they are written. */}
+              <IsolatedText text={name} />
+            </UILink>
+          </div>
         ) : (
           <></>
         )}
@@ -177,15 +207,15 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
       </div>
 
       {(hasLinks || hasSubscribe) && (
-        <div className="relative flex min-h-[2.75rem] flex-none items-center gap-2.5 sm:gap-4">
+        <div className="relative flex min-h-[2.75rem] flex-none items-center gap-1.5 sm:gap-3">
           {/* Desktop: every link inline. */}
           {hasLinks && (
-            <div className="max-md:hidden md:flex md:items-center md:gap-5">
+            <div className="max-md:hidden md:flex md:items-center md:gap-1">
               {props.links.map((link: Link, i: number) => {
                 return (
                   <UILink
                     key={i}
-                    className="rounded text-sm font-medium text-gray-600 transition-colors duration-200 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-gray-500"
+                    className="status-page-header-link rounded-lg px-2.5 py-1.5 text-sm font-medium text-gray-600 transition-colors duration-150 hover:bg-gray-100/80 hover:text-gray-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-gray-500"
                     to={link.to}
                     openInNewTab={link.openInNewTab}
                   >
@@ -203,8 +233,8 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
               ariaCurrent={props.isOnSubscribePage ? "page" : undefined}
               className={
                 props.isOnSubscribePage
-                  ? "inline-flex items-center gap-1.5 rounded-full border border-gray-300 bg-gray-100 px-3.5 py-1.5 text-xs font-semibold text-gray-900 transition-colors duration-150 hover:bg-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:text-sm"
-                  : "status-page-header-subscribe inline-flex items-center gap-1.5 rounded-full bg-gray-900 px-3.5 py-1.5 text-xs font-semibold text-white shadow-sm transition-colors duration-150 hover:bg-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:text-sm"
+                  ? "status-page-header-subscribe-active inline-flex items-center gap-1.5 rounded-full border border-gray-300 bg-gray-100 px-3 py-1.5 text-xs font-semibold text-gray-900 transition-all duration-150 hover:bg-gray-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:px-4 sm:text-sm"
+                  : "status-page-header-subscribe inline-flex items-center gap-1.5 rounded-full bg-gray-900 px-3 py-1.5 text-xs font-semibold text-white transition-all duration-150 hover:bg-gray-800 active:scale-[0.98] focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:px-4 sm:text-sm"
               }
             >
               <Icon icon={IconProp.Bell} className="h-3.5 w-3.5 flex-none" />
@@ -237,7 +267,7 @@ const StatusPageHeader: FunctionComponent<ComponentProps> = (
               />
 
               {isMobileMenuOpen && (
-                <div className="animate-slide-down absolute right-0 top-full z-50 mt-2 min-w-48 rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg">
+                <div className="status-page-header-mobile-menu animate-slide-down absolute end-0 top-full z-50 mt-2 min-w-48 rounded-xl border border-gray-200 bg-white py-1.5 shadow-lg">
                   {props.links.map((link: Link, i: number) => {
                     return (
                       <div key={i} className="block">

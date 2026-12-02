@@ -8,6 +8,7 @@ import LocalFile from "Common/Server/Utils/LocalFile";
 import logger from "Common/Server/Utils/Logger";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import AtomicCertificateWriter from "../Utils/AtomicCertificateWriter";
+import CertificateSync, { CertificateJob } from "../Utils/CertificateSync";
 
 /*
  * nginx serves every custom domain - a status page's, a dashboard's or a
@@ -39,83 +40,94 @@ export default class Jobs {
         runOnStartup: true,
       },
       runFunction: async () => {
-        /*
-         * Each kind of custom domain is read and written on its own, so a
-         * failure reading one never keeps the other's certificates off disk.
-         */
-        await Jobs.writeUploadedCertificates({
-          kind: "status page",
-          fetchCertificates: async (): Promise<Array<UploadedCertificate>> => {
-            return await StatusPageDomainService.findAllBy({
-              query: {
-                isCustomCertificate: true,
-                customCertificate: QueryHelper.notNull(),
-                customCertificateKey: QueryHelper.notNull(),
-              },
-              select: {
-                fullDomain: true,
-                customCertificate: true,
-                customCertificateKey: true,
-              },
-              skip: 0,
-              props: {
-                isRoot: true,
-              },
-            });
-          },
-        });
-
-        await Jobs.writeUploadedCertificates({
-          kind: "dashboard",
-          fetchCertificates: async (): Promise<Array<UploadedCertificate>> => {
-            return await DashboardDomainService.findAllBy({
-              query: {
-                isCustomCertificate: true,
-                customCertificate: QueryHelper.notNull(),
-                customCertificateKey: QueryHelper.notNull(),
-              },
-              select: {
-                fullDomain: true,
-                customCertificate: true,
-                customCertificateKey: true,
-              },
-              skip: 0,
-              props: {
-                isRoot: true,
-              },
-            });
-          },
-        });
-
-        await Jobs.writeUploadedCertificates({
-          kind: "form",
-          fetchCertificates: async (): Promise<Array<UploadedCertificate>> => {
-            return await FormDomainService.findAllBy({
-              query: {
-                isCustomCertificate: true,
-                customCertificate: QueryHelper.notNull(),
-                customCertificateKey: QueryHelper.notNull(),
-              },
-              select: {
-                fullDomain: true,
-                customCertificate: true,
-                customCertificateKey: true,
-              },
-              skip: 0,
-              props: {
-                isRoot: true,
-              },
-            });
-          },
+        await CertificateSync.run({
+          job: CertificateJob.Uploaded,
+          copy: Jobs.writeAllUploadedCertificates,
         });
       },
     });
   }
 
+  /*
+   * Each kind of custom domain is read and written on its own, so a failure
+   * reading one never keeps the other's certificates off disk. True when all
+   * three kinds were read.
+   */
+  public static async writeAllUploadedCertificates(): Promise<boolean> {
+    const statusPagesRead: boolean = await Jobs.writeUploadedCertificates({
+      kind: "status page",
+      fetchCertificates: async (): Promise<Array<UploadedCertificate>> => {
+        return await StatusPageDomainService.findAllBy({
+          query: {
+            isCustomCertificate: true,
+            customCertificate: QueryHelper.notNull(),
+            customCertificateKey: QueryHelper.notNull(),
+          },
+          select: {
+            fullDomain: true,
+            customCertificate: true,
+            customCertificateKey: true,
+          },
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+
+    const dashboardsRead: boolean = await Jobs.writeUploadedCertificates({
+      kind: "dashboard",
+      fetchCertificates: async (): Promise<Array<UploadedCertificate>> => {
+        return await DashboardDomainService.findAllBy({
+          query: {
+            isCustomCertificate: true,
+            customCertificate: QueryHelper.notNull(),
+            customCertificateKey: QueryHelper.notNull(),
+          },
+          select: {
+            fullDomain: true,
+            customCertificate: true,
+            customCertificateKey: true,
+          },
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+
+    const formsRead: boolean = await Jobs.writeUploadedCertificates({
+      kind: "form",
+      fetchCertificates: async (): Promise<Array<UploadedCertificate>> => {
+        return await FormDomainService.findAllBy({
+          query: {
+            isCustomCertificate: true,
+            customCertificate: QueryHelper.notNull(),
+            customCertificateKey: QueryHelper.notNull(),
+          },
+          select: {
+            fullDomain: true,
+            customCertificate: true,
+            customCertificateKey: true,
+          },
+          skip: 0,
+          props: {
+            isRoot: true,
+          },
+        });
+      },
+    });
+
+    return statusPagesRead && dashboardsRead && formsRead;
+  }
+
+  // True when the certificates were read, whether or not each one was written.
   private static async writeUploadedCertificates(data: {
     kind: string;
     fetchCertificates: () => Promise<Array<UploadedCertificate>>;
-  }): Promise<void> {
+  }): Promise<boolean> {
     let certificates: Array<UploadedCertificate> = [];
 
     try {
@@ -126,11 +138,11 @@ export default class Jobs {
         LOG_ATTRIBUTES,
       );
       logger.error(err, LOG_ATTRIBUTES);
-      return;
+      return false;
     }
 
     if (certificates.length === 0) {
-      return;
+      return true;
     }
 
     try {
@@ -190,5 +202,7 @@ export default class Jobs {
         logger.error(err, { ...LOG_ATTRIBUTES, domain: domain });
       }
     }
+
+    return true;
   }
 }

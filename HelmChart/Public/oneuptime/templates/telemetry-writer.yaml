@@ -3,6 +3,8 @@
 {{- $twEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "telemetryWriter" "Configured" $.Values.telemetryWriter.resources) | fromYaml }}
 {{- $twExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.telemetryWriter.extraVolumes) }}
 {{- $twExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.telemetryWriter.extraVolumeMounts) }}
+{{- $postgresPasswordVolume := include "oneuptime.postgres.passwordFile.volume" $ }}
+{{- $postgresPasswordVolumeMount := include "oneuptime.postgres.passwordFile.volumeMount" $ }}
 {{- $twExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.telemetryWriter.extraEnv) }}
 # OneUptime telemetry-writer Deployment
 #
@@ -96,9 +98,14 @@ spec:
       {{- end }}
       nodeSelector:
         {{- include "oneuptime.nodeSelector" ($.Values.telemetryWriter.nodeSelector | default $.Values.nodeSelector) | nindent 8 }}
-      {{- if $twExtraVolumes }}
+      {{- if or $postgresPasswordVolume $twExtraVolumes }}
       volumes:
-        {{- $twExtraVolumes | nindent 8 }}
+        {{- with $postgresPasswordVolume }}
+        {{- . | nindent 8 }}
+        {{- end }}
+        {{- with $twExtraVolumes }}
+        {{- . | nindent 8 }}
+        {{- end }}
       {{- end }}
       initContainers:
         # The telemetry writer connects to PostgreSQL as it starts: wait for it
@@ -152,7 +159,7 @@ spec:
           env:
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "telemetry-writer")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.telemetryWriter.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.telemetryWriter.databaseMaxOpenConnections))) | nindent 12 }}
             {{- if (($.Values.enterpriseMarketplace).provider) }}
             {{- include "oneuptime.env.enterpriseMarketplace" (dict "Values" $.Values "Reporter" false) | nindent 12 }}
             {{- end }}
@@ -207,9 +214,14 @@ spec:
             {{- if $twExtraEnv }}
             {{- $twExtraEnv | nindent 12 }}
             {{- end }}
-          {{- if $twExtraVolumeMounts }}
+          {{- if or $postgresPasswordVolumeMount $twExtraVolumeMounts }}
           volumeMounts:
-            {{- $twExtraVolumeMounts | nindent 12 }}
+            {{- with $postgresPasswordVolumeMount }}
+            {{- . | nindent 12 }}
+            {{- end }}
+            {{- with $twExtraVolumeMounts }}
+            {{- . | nindent 12 }}
+            {{- end }}
           {{- end }}
           ports:
             - containerPort: {{ $.Values.telemetryWriter.ports.http }}

@@ -1,0 +1,238 @@
+<%#
+  The Logs Viewer in the Dashboard: LogsNavTabs, search query bar and toolbar,
+  36-bucket stacked severity histogram with an error spike at 17:52, facet
+  sidebar, and structured log rows with an expanded PoolExhaustedError linked
+  to Trace 4bf92f35.
+-%>
+<%
+  const navTabs = [
+    { label: 'Viewer', active: true },
+    { label: 'Insights', active: false },
+    { label: 'AI', active: false },
+    { label: 'Setup Guide', active: false },
+    { label: 'Settings', active: false },
+  ];
+
+  // 36 stacked buckets across the past hour; heights in % of 54px bar container.
+  const histogramBuckets = [
+    { info: 28, debug: 12, warn: 4, err: 0 },
+    { info: 32, debug: 10, warn: 3, err: 0 },
+    { info: 26, debug: 11, warn: 5, err: 0 },
+    { info: 30, debug: 14, warn: 4, err: 0 },
+    { info: 34, debug: 12, warn: 3, err: 0 },
+    { info: 29, debug: 10, warn: 4, err: 0 },
+    { info: 31, debug: 11, warn: 6, err: 0 },
+    { info: 28, debug: 9, warn: 4, err: 0 },
+    { info: 35, debug: 12, warn: 3, err: 0 },
+    { info: 33, debug: 10, warn: 5, err: 0 },
+    { info: 27, debug: 11, warn: 4, err: 0 },
+    { info: 30, debug: 13, warn: 3, err: 0 },
+    { info: 34, debug: 12, warn: 4, err: 0 },
+    { info: 31, debug: 10, warn: 5, err: 0 },
+    { info: 29, debug: 11, warn: 3, err: 0 },
+    { info: 36, debug: 12, warn: 4, err: 0 },
+    { info: 32, debug: 9, warn: 5, err: 2 },
+    { info: 30, debug: 10, warn: 6, err: 0 },
+    { info: 34, debug: 12, warn: 4, err: 0 },
+    { info: 33, debug: 11, warn: 6, err: 2 },
+    { info: 31, debug: 10, warn: 7, err: 3 },
+    { info: 28, debug: 10, warn: 14, err: 18 },
+    { info: 26, debug: 8, warn: 22, err: 36 },
+    { info: 24, debug: 8, warn: 24, err: 42 },
+    { info: 25, debug: 9, warn: 20, err: 38 },
+    { info: 27, debug: 8, warn: 18, err: 32 },
+    { info: 28, debug: 9, warn: 16, err: 26 },
+    { info: 30, debug: 10, warn: 14, err: 22 },
+    { info: 29, debug: 10, warn: 12, err: 18 },
+    { info: 31, debug: 11, warn: 10, err: 14 },
+    { info: 32, debug: 10, warn: 9, err: 12 },
+    { info: 30, debug: 11, warn: 10, err: 10 },
+    { info: 31, debug: 10, warn: 8, err: 9 },
+    { info: 33, debug: 11, warn: 7, err: 8 },
+    { info: 32, debug: 10, warn: 8, err: 7 },
+    { info: 30, debug: 10, warn: 7, err: 6 },
+  ];
+
+  const logRows = [
+    {
+      time: '17:52:18.402',
+      service: 'api-gateway',
+      severity: 'WARN',
+      sevTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      msg: 'Upstream checkout-api responded in 2314ms (SLA threshold 2000ms)',
+      selected: false,
+    },
+    {
+      time: '17:52:14.812',
+      service: 'checkout-api',
+      severity: 'ERROR',
+      sevTone: 'bg-red-50 text-red-700 ring-red-200',
+      msg: 'PoolExhaustedError: Timeout waiting for connection from pool (max=10, active=10, waiting=43)',
+      selected: true,
+    },
+    {
+      time: '17:52:14.205',
+      service: 'checkout-api',
+      severity: 'ERROR',
+      sevTone: 'bg-red-50 text-red-700 ring-red-200',
+      msg: 'POST /api/v1/checkout failed with 503 Service Unavailable after 1940ms wait',
+      selected: false,
+    },
+    {
+      time: '17:52:11.984',
+      service: 'orders-db',
+      severity: 'WARN',
+      sevTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      msg: 'Active connections reached 96 of max_connections=100 on primary node',
+      selected: false,
+    },
+    {
+      time: '17:52:08.619',
+      service: 'payment-worker',
+      severity: 'WARN',
+      sevTone: 'bg-amber-50 text-amber-700 ring-amber-200',
+      msg: 'Retry scheduled for order_id=ord_98412 after transient checkout timeout',
+      selected: false,
+    },
+    {
+      time: '17:51:42.108',
+      service: 'checkout-api',
+      severity: 'INFO',
+      sevTone: 'bg-sky-50 text-sky-700 ring-sky-200',
+      msg: 'Release v2026.09.14-2 booted on pod checkout-api-7d9f4 with DB_POOL_MAX=10',
+      selected: false,
+    },
+  ];
+-%>
+<div role="img" aria-label="The OneUptime Logs Viewer filtered to service:checkout-api severity:(ERROR OR WARN) showing 14,820 logs in the past 1 hour with Live streaming active. A 36-bar stacked severity histogram highlights a sharp error and warning spike at 17:52. The facet sidebar filters by Severity, Service and Kubernetes Cluster prod-us-east-1, while the logs table expands a PoolExhaustedError from checkout-api linked directly to Trace 4bf92f35.">
+  <div class="overflow-hidden rounded-xl bg-white text-left shadow-[0_24px_60px_-20px_rgba(16,24,40,0.30)] ring-1 ring-gray-900/10">
+    <%- include('./app-topbar', { incidentCount: 1 }) -%>
+
+    <div class="bg-gray-50 px-5 pb-5 pt-4">
+      <div class="flex items-center gap-1.5 text-[12px] text-gray-500">Project <svg class="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M8.25 4.5l7.5 7.5-7.5 7.5" /></svg> <span class="text-gray-700">Logs</span></div>
+
+      <!-- Header + LogsNavTabs -->
+      <div class="mt-1 flex items-center justify-between gap-3">
+        <p class="text-[17px] font-semibold text-gray-950">Logs</p>
+        <div class="flex items-center gap-1 rounded-lg border border-gray-200 bg-white p-0.5 text-[11px]">
+          <% navTabs.forEach(function (tab) { -%>
+          <span class="rounded-md px-2.5 py-1 <%= tab.active ? 'bg-indigo-50 font-semibold text-indigo-700' : 'text-gray-500' %>"><%= tab.label %></span>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- Search & Toolbar -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white p-2.5">
+        <div class="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-1.5">
+          <svg class="h-3.5 w-3.5 flex-none text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" /></svg>
+          <span class="min-w-0 flex-1 truncate font-mono text-[11px] text-gray-800">service:checkout-api severity:(ERROR OR WARN)</span>
+          <span class="flex-none rounded bg-indigo-600 px-2 py-0.5 text-[10px] font-medium text-white">Search</span>
+        </div>
+        <div class="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10.5px]">
+          <div class="flex items-center gap-1.5">
+            <span class="inline-flex items-center rounded-md border border-gray-200 bg-gray-50 p-0.5">
+              <span class="rounded bg-white px-2 py-0.5 font-medium text-gray-900 shadow-sm">List</span>
+              <span class="px-2 py-0.5 text-gray-500">Analytics</span>
+            </span>
+            <span class="rounded-md border border-gray-200 px-2 py-0.5 text-gray-600">Traces</span>
+            <span class="rounded-md border border-gray-200 px-2 py-0.5 text-gray-600">Metrics</span>
+            <span class="pl-1 font-mono text-[10px] text-gray-500">14,820 logs</span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span class="rounded-md border border-gray-200 px-2 py-0.5 font-medium text-gray-700">Create monitor</span>
+            <span class="rounded-md border border-gray-200 px-2 py-0.5 text-gray-600">Past 1 hour</span>
+            <span class="inline-flex items-center gap-1 rounded-md bg-emerald-50 px-2 py-0.5 font-medium text-emerald-700 ring-1 ring-inset ring-emerald-200"><span class="h-1.5 w-1.5 rounded-full bg-emerald-500"></span>Live</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Severity Histogram -->
+      <div class="mt-3 rounded-xl border border-gray-200 bg-white px-4 py-3">
+        <div class="flex items-center justify-between text-[10px]">
+          <div class="flex items-center gap-3 text-gray-600">
+            <span class="font-semibold text-gray-900">Severity distribution</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-emerald-400"></span>Info</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-sky-400"></span>Debug</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-amber-400"></span>Warn</span>
+            <span class="inline-flex items-center gap-1"><span class="h-2 w-2 rounded-[2px] bg-red-500"></span>Error</span>
+          </div>
+          <span class="font-mono text-red-600">Spike at 17:52</span>
+        </div>
+        <div class="mt-2 flex h-[54px] items-end gap-[3px]">
+          <% histogramBuckets.forEach(function (b) { -%>
+          <div class="flex h-full flex-1 flex-col justify-end overflow-hidden rounded-t-[2px]">
+            <% if (b.err > 0) { -%><span class="w-full bg-red-500" style="height: <%= b.err %>%;"></span><% } -%>
+            <% if (b.warn > 0) { -%><span class="w-full bg-amber-400" style="height: <%= b.warn %>%;"></span><% } -%>
+            <span class="w-full bg-sky-400" style="height: <%= b.debug %>%;"></span>
+            <span class="w-full bg-emerald-400" style="height: <%= b.info %>%;"></span>
+          </div>
+          <% }); -%>
+        </div>
+        <div class="mt-1 flex justify-between font-mono text-[9px] text-gray-400">
+          <span>17:00</span><span>17:15</span><span>17:30</span><span>17:45</span><span class="font-semibold text-red-600">17:52</span><span>18:00</span>
+        </div>
+      </div>
+
+      <!-- 2-Column Body: Facet Sidebar + Logs Table -->
+      <div class="mt-3 flex gap-3">
+        <!-- Facets -->
+        <div class="w-40 flex-none space-y-3 rounded-xl border border-gray-200 bg-white p-3 text-[10.5px]">
+          <div>
+            <p class="text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">Severity</p>
+            <div class="mt-1.5 space-y-1">
+              <div class="flex items-center justify-between"><span class="flex items-center gap-1.5 font-medium text-gray-900"><span class="h-2 w-2 rounded-[2px] bg-red-500"></span>Error</span><span class="font-mono text-[10px] text-gray-500">312</span></div>
+              <div class="flex items-center justify-between"><span class="flex items-center gap-1.5 font-medium text-gray-900"><span class="h-2 w-2 rounded-[2px] bg-amber-400"></span>Warning</span><span class="font-mono text-[10px] text-gray-500">846</span></div>
+              <div class="flex items-center justify-between"><span class="flex items-center gap-1.5 text-gray-500"><span class="h-2 w-2 rounded-[2px] bg-emerald-400"></span>Information</span><span class="font-mono text-[10px] text-gray-400">13.6k</span></div>
+            </div>
+          </div>
+          <div class="border-t border-gray-100 pt-2.5">
+            <p class="text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">Service</p>
+            <div class="mt-1.5 space-y-1">
+              <div class="flex items-center justify-between"><span class="truncate font-medium text-indigo-700">checkout-api</span><span class="font-mono text-[10px] text-gray-500">4.2k</span></div>
+              <div class="flex items-center justify-between"><span class="truncate text-gray-600">api-gateway</span><span class="font-mono text-[10px] text-gray-400">3.9k</span></div>
+              <div class="flex items-center justify-between"><span class="truncate text-gray-600">orders-db</span><span class="font-mono text-[10px] text-gray-400">2.1k</span></div>
+              <div class="flex items-center justify-between"><span class="truncate text-gray-600">payment-worker</span><span class="font-mono text-[10px] text-gray-400">1.4k</span></div>
+            </div>
+          </div>
+          <div class="border-t border-gray-100 pt-2.5">
+            <p class="text-[9.5px] font-semibold uppercase tracking-wider text-gray-400">Kubernetes Cluster</p>
+            <div class="mt-1.5 flex items-center justify-between">
+              <span class="truncate font-mono text-[10px] text-gray-700">prod-us-east-1</span>
+              <span class="font-mono text-[10px] text-gray-400">14.8k</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Logs Table -->
+        <div class="min-w-0 flex-1 overflow-hidden rounded-xl border border-gray-200 bg-white">
+          <div class="grid grid-cols-[5.25rem_6.25rem_3.75rem_1fr] gap-2 border-b border-gray-100 bg-gray-50/80 px-3 py-2 text-[9.5px] font-semibold uppercase tracking-wider text-gray-500">
+            <div>Time</div>
+            <div>Service</div>
+            <div>Severity</div>
+            <div>Message</div>
+          </div>
+          <div class="divide-y divide-gray-100">
+            <% logRows.forEach(function (row) { -%>
+            <div class="<%= row.selected ? 'bg-red-50/50 border-l-2 border-red-500' : '' %>">
+              <div class="grid grid-cols-[5.25rem_6.25rem_3.75rem_1fr] items-center gap-2 px-3 py-2 text-[10.5px]">
+                <span class="font-mono text-[10px] tabular-nums text-gray-400"><%= row.time %></span>
+                <span class="truncate font-medium text-gray-700"><%= row.service %></span>
+                <span><span class="inline-block rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ring-1 ring-inset <%= row.sevTone %>"><%= row.severity %></span></span>
+                <span class="truncate font-mono text-[10px] text-gray-800 <%= row.selected ? 'font-semibold text-gray-950' : '' %>"><%= row.msg %></span>
+              </div>
+              <% if (row.selected) { -%>
+              <div class="flex flex-wrap items-center gap-1.5 border-t border-red-100/80 bg-white/80 px-3 py-1.5 text-[10px]">
+                <span class="inline-flex items-center gap-1 rounded bg-indigo-50 px-1.5 py-0.5 font-mono font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200">Trace 4bf92f35</span>
+                <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-600">span: pg.pool.connect</span>
+                <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-600">pod: checkout-api-7d9f4</span>
+                <span class="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-gray-600">release: v2026.09.14-2</span>
+              </div>
+              <% } -%>
+            </div>
+            <% }); -%>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>

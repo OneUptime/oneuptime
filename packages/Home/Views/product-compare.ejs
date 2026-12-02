@@ -68,11 +68,60 @@
     const hasWorkflowScenarios = Array.isArray(productConfig.workflowScenarios) && productConfig.workflowScenarios.length > 0;
     const hasLimitations = Array.isArray(productConfig.competitorLimitations) && productConfig.competitorLimitations.length > 0;
     const hasAdvantages = Array.isArray(productConfig.oneuptimeAdvantages) && productConfig.oneuptimeAdvantages.length > 0;
+    const hasKeyDifferences = Array.isArray(productConfig.keyDifferences) && productConfig.keyDifferences.length > 0;
+    const hasMigrationBenefits = Array.isArray(productConfig.migrationBenefits) && productConfig.migrationBenefits.length > 0;
+    const hasFaq = Array.isArray(productConfig.faq) && productConfig.faq.length > 0;
     const hasRelated = typeof relatedComparisons !== 'undefined' && Array.isArray(relatedComparisons) && relatedComparisons.length > 0;
     const hasAllGroups = typeof allComparisonGroups !== 'undefined' && Array.isArray(allComparisonGroups) && allComparisonGroups.length > 0;
-    const reviewsList = typeof featuredReviews !== 'undefined' && Array.isArray(featuredReviews) ? featuredReviews : [];
 
-    // Compute exact capability coverage stats for the Hero Scorecard and Capability Matrix
+    /*
+     * What the page says beyond the tool's own profile (Utils/ProductCompareExperience.ts):
+     * the outage tour, the stack the tool needs around it, how a team moves over,
+     * the keep / gain summary of the matrix and OneUptime's monitor catalog.
+     */
+    const experience = typeof compareExperience !== 'undefined' && compareExperience ? compareExperience : null;
+    const tourSteps = experience && Array.isArray(experience.tour) ? experience.tour : [];
+    let initialTourIndex = 0;
+    tourSteps.forEach(function (step, idx) {
+      if (experience && step.id === experience.initialTourStep) initialTourIndex = idx;
+    });
+    const stack = experience ? experience.stack : null;
+    const switchPlan = experience ? experience.switchPlan : null;
+    const importer = switchPlan && switchPlan.importer ? switchPlan.importer : null;
+    const snippet = switchPlan && switchPlan.snippet ? switchPlan.snippet : null;
+    const otherRoutes = switchPlan
+      ? switchPlan.routes.filter(function (route) { return !(importer && route.kind === 'importer'); })
+      : [];
+    const importTotal = importer
+      ? importer.preview.reduce(function (sum, row) { return sum + row.count; }, 0)
+      : 0;
+    const matrixSummary = experience ? experience.matrixSummary : { parity: [], gains: [] };
+    const monitorTypeGroups = experience ? experience.monitorTypeGroups : [];
+    const monitorTypeCount = experience ? experience.monitorTypeCount : 0;
+    const hasSwitchSection = !!switchPlan || hasMigrationBenefits;
+    // Jobs the tool does in full ("core"), in words for the stack's headline.
+    const stackCoreCount = stack
+      ? stack.layers.filter(function (layer) { return layer.status === 'core'; }).length
+      : 0;
+    // A tool that covers none of the jobs (Freshping, now discontinued) is
+    // not counted as one of the tools a team runs today.
+    const stackCoversNone = !!stack && stack.layers.length > 0 && stack.companionCount === stack.layers.length;
+
+    const aiPillar = hasScorecard && productConfig.scorecard.length > 4 ? productConfig.scorecard[4] : null;
+    const openSourcePillar = hasScorecard && productConfig.scorecard.length > 5 ? productConfig.scorecard[5] : null;
+
+    const countWords = ['Zero', 'One', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven', 'Eight', 'Nine', 'Ten'];
+    const keyDifferenceCount = hasKeyDifferences ? productConfig.keyDifferences.length : 0;
+    const keyDifferenceWord = countWords[keyDifferenceCount] || String(keyDifferenceCount);
+    const stackJobWord = stack ? (countWords[stack.layers.length] || String(stack.layers.length)).toLowerCase() : '';
+    const stackCoreWord = (countWords[stackCoreCount] || String(stackCoreCount)).toLowerCase();
+    const pad2 = function (n) { return n < 10 ? '0' + n : String(n); };
+
+    const githubStars = locals.githubStars || null;
+    const githubContributors = locals.githubContributors || null;
+    const githubCommits = locals.githubCommits || null;
+
+    // Exact capability coverage for the hero scorecard and the matrix
     const scorecardCoreCount = hasScorecard
       ? productConfig.scorecard.filter(function (row) { return row.competitorStatus === 'core'; }).length
       : 0;
@@ -101,79 +150,14 @@
     }
     const compPct = matrixTotalRows > 0 ? Math.round((matrixCompetitorFull / matrixTotalRows) * 100) : 0;
 
-    // Interactive 5-stage live product tour showing the actual OneUptime UI during an incident
-    const tourSteps = [
-      {
-        id: 'detect',
-        num: '01',
-        label: 'Detect',
-        url: 'app.oneuptime.com/acme-commerce/monitors/checkout-api',
-        title: 'Catch failures across global and private probes before users do',
-        copy: 'Run HTTP, API, SSL, DNS, TCP, and multi-step Playwright synthetic checks from global locations and private VPC probes—automatically opening an incident with full failure details.',
-        contrast: 'Eliminates brittle external check integrations and verifies real multi-step journeys inside the same platform.',
-        mock: 'mock-detect',
-        href: '/product/monitoring',
-        cta: 'Explore Monitoring',
-      },
-      {
-        id: 'oncall',
-        num: '02',
-        label: 'On-Call',
-        url: 'app.oneuptime.com/acme-commerce/on-call/schedules',
-        title: 'Route alerts, rotations, and live inbound calls without separate tools',
-        copy: 'Manage multi-layer rotations, follow-the-sun schedules, escalation ladders, temporary overrides, and live incoming call routing—paging via voice, SMS, push, Slack, and Microsoft Teams.',
-        contrast: 'Native on-call, escalations, and live call routing live on the exact same telemetry graph as your monitors.',
-        mock: 'mock-oncall',
-        href: '/product/on-call',
-        cta: 'Explore On-Call',
-      },
-      {
-        id: 'respond',
-        num: '03',
-        label: 'Respond',
-        url: 'app.oneuptime.com/acme-commerce/incidents/1042',
-        title: 'Coordinate incident response in Slack, Teams, or one shared timeline',
-        copy: 'Responders declare severities, run automated runbooks, assign owners, and capture structured postmortems while every trace, log spike, and status update lands on one unified timeline.',
-        contrast: 'No copying notes between Slack, ticketing tools, and separate incident hubs while production is degraded.',
-        mock: 'mock-respond',
-        href: '/product/incident-management',
-        cta: 'Explore Incident Management',
-      },
-      {
-        id: 'diagnose',
-        num: '04',
-        label: 'Diagnose',
-        url: 'app.oneuptime.com/acme-commerce/traces/4bf92f350e4736',
-        title: 'Jump straight from the alert to the slow OpenTelemetry trace waterfall',
-        copy: 'Inspect distributed spans, correlated logs, database bottlenecks, CPU/memory profiling flamegraphs, error stack traces, and browser RUM without switching platforms.',
-        contrast: 'Zero tab-hopping between APM, log aggregators, and incident tools—see 1.94 s stuck in pg.pool.connect immediately.',
-        mock: 'mock-diagnose',
-        href: '/product/observability',
-        cta: 'Explore Observability',
-      },
-      {
-        id: 'communicate',
-        num: '05',
-        label: 'Inform',
-        url: 'status.acme-commerce.example',
-        title: 'Keep customers and executives updated automatically',
-        copy: 'Publish unlimited public and SSO-protected private status pages on your own domain. Component health updates automatically from live monitors and open incidents with unlimited subscribers.',
-        contrast: 'No subscriber caps, no separate status page vendor, and zero lag between technical recovery and customer trust.',
-        mock: 'mock-communicate',
-        href: '/product/status-page',
-        cta: 'Explore Status Pages',
-      },
-    ];
-
     const platformPillars = [
       {
         id: 'reliability',
         name: 'Reliability & Response',
-        count: 5,
-        summary: 'Detect outages first, alert the right responder with full context, and keep customers informed automatically.',
+        summary: 'Detect outages first, page the right responder with full context, and keep customers informed automatically.',
         items: [
-          { href: '/product/monitoring', icon: 'monitoring', name: 'Uptime & Synthetics', blurb: 'Global, private & multi-step Playwright checks every 10s' },
-          { href: '/product/status-page', icon: 'status-page', name: 'Status Pages', blurb: 'Unlimited public & SSO-protected private portals' },
+          { href: '/product/monitoring', icon: 'monitoring', name: 'Uptime & Synthetics', blurb: 'Global & private probes, Playwright journeys' },
+          { href: '/product/status-page', icon: 'status-page', name: 'Status Pages', blurb: 'Public, private & IP-restricted pages on your domain' },
           { href: '/product/on-call', icon: 'on-call', name: 'On-Call & Live Calls', blurb: 'Rotations, escalations, overrides & inbound call routing' },
           { href: '/product/incident-management', icon: 'incidents', name: 'Incident Management', blurb: 'Slack/Teams war rooms, timelines & postmortems' },
           { href: '/product/scheduled-maintenance', icon: 'scheduled-maintenance', name: 'Scheduled Maintenance', blurb: 'Planned windows announced automatically to subscribers' },
@@ -182,13 +166,12 @@
       {
         id: 'observability',
         name: 'Full-Stack Observability',
-        count: 10,
         summary: 'OpenTelemetry-native telemetry correlated directly to every alert, service, and incident.',
         items: [
-          { href: '/product/logs', icon: 'logs', name: 'Logs', blurb: 'High-volume search, live tail & structured queries' },
+          { href: '/product/logs', icon: 'logs', name: 'Logs', blurb: 'Search, saved views & log pipelines' },
           { href: '/product/metrics', icon: 'metrics', name: 'Metrics', blurb: 'OpenTelemetry & PromQL compatible time series' },
           { href: '/product/traces', icon: 'traces', name: 'Distributed Traces', blurb: 'End-to-end request waterfalls & bottleneck spans' },
-          { href: '/product/exceptions', icon: 'exceptions', name: 'Error Tracking', blurb: 'Grouped stack traces, releases & ownership' },
+          { href: '/product/exceptions', icon: 'exceptions', name: 'Error Tracking', blurb: 'Grouped stack traces & releases' },
           { href: '/product/profiles', icon: 'profiles', name: 'Continuous Profiling', blurb: 'CPU & memory flamegraphs linked to traces' },
           { href: '/product/rum', icon: 'rum', name: 'Real User Monitoring', blurb: 'Core Web Vitals, sessions & browser errors' },
           { href: '/product/topology', icon: 'topology', name: 'Service Topology', blurb: 'Live request flow & dependency maps' },
@@ -200,15 +183,14 @@
       {
         id: 'infrastructure',
         name: 'Infrastructure & Hybrid Cloud',
-        count: 8,
-        summary: 'Deep visibility from cloud-native Kubernetes and eBPF to VMware, Proxmox, and network hardware.',
+        summary: 'Deep visibility from Kubernetes clusters and cloud accounts to VMware, Proxmox, and network hardware.',
         items: [
-          { href: '/product/kubernetes', icon: 'kubernetes', name: 'Kubernetes & eBPF', blurb: 'Clusters, pods, workloads & kernel maps' },
+          { href: '/product/kubernetes', icon: 'kubernetes', name: 'Kubernetes', blurb: 'Clusters, nodes, pods & workloads' },
           { href: '/product/cloud', icon: 'cloud', name: 'Cloud Observability', blurb: 'AWS, GCP & Azure account visibility' },
           { href: '/product/databases', icon: 'databases', name: 'Databases', blurb: 'Slow queries, locks & engine health' },
           { href: '/product/queues', icon: 'queues', name: 'Queues', blurb: 'Backlog depth, lag & dead-letter alerts' },
-          { href: '/product/host', icon: 'host', name: 'Hosts & Servers', blurb: 'Linux, macOS, Windows & systemd telemetry' },
-          { href: '/product/docker', icon: 'docker', name: 'Docker & Podman', blurb: 'Containers, Swarm & rootless workloads' },
+          { href: '/product/host', icon: 'host', name: 'Hosts & Servers', blurb: 'Linux, macOS & Windows host telemetry' },
+          { href: '/product/docker', icon: 'docker', name: 'Docker & Podman', blurb: 'Containers, Podman & Swarm services' },
           { href: '/product/vmware', icon: 'vmware', name: 'VMware & Proxmox', blurb: 'Hypervisors, OpenStack VMs & Ceph storage' },
           { href: '/product/network-monitoring', icon: 'network-devices', name: 'Network & IoT Devices', blurb: 'SNMP switches, firewalls & edge fleets' },
         ],
@@ -216,11 +198,10 @@
       {
         id: 'automation',
         name: 'Automation, AI & Developer Tools',
-        count: 4,
         summary: 'Automate diagnosis, remediation, and coding-agent access without switching contexts.',
         items: [
-          { href: '/product/ai-agent', icon: 'ai-agent', name: 'OneUptime AI Agent', blurb: 'Telemetry-backed RCA reports & GitHub/GitLab fix PRs' },
-          { href: '/product/workflows', icon: 'workflows', name: 'Visual Workflows', blurb: '5,000+ integrations & event-driven automation' },
+          { href: '/product/ai-agent', icon: 'ai-agent', name: 'OneUptime AI Agent', blurb: 'Telemetry-backed root cause & reviewed fix PRs' },
+          { href: '/product/workflows', icon: 'workflows', name: 'Visual Workflows', blurb: 'Event-driven automation across your tools' },
           { href: '/product/runbooks', icon: 'runbooks', name: 'Automated Runbooks', blurb: 'Executable response playbooks attached to incidents' },
           { href: '/product/dashboards', icon: 'dashboards', name: 'Unified Dashboards', blurb: 'Metrics, logs, traces & SLOs in one canvas' },
         ],
@@ -231,7 +212,7 @@
   <main id="main-content">
 
   <!-- =========================================================================
-       1. CINEMATIC HERO + FULL-WIDTH INTERACTIVE EXECUTIVE COMPARISON STAGE
+       1. HERO + INTERACTIVE CAPABILITY SCORECARD
        ========================================================================= -->
   <section class="relative isolate overflow-hidden border-b border-gray-200/70 bg-white" id="compare-hero" aria-labelledby="compare-hero-title">
     <div class="absolute inset-x-0 top-0 -z-10 h-[34rem] bg-[radial-gradient(55%_60%_at_50%_0%,rgba(16,185,129,0.09),transparent_70%)]" aria-hidden="true"></div>
@@ -257,9 +238,16 @@
         </div>
       </div>
 
-      <!-- Monumental Editorial Split Row (Matching OneUptime Flagship Hero) -->
+      <!-- Editorial Split Row -->
       <div class="mt-7 grid grid-cols-1 gap-y-7 lg:grid-cols-12 lg:items-end lg:gap-x-10">
         <div class="lg:col-span-7">
+          <% if (switchPlan && switchPlan.heroChip) { %>
+          <a href="#migration" id="compare-switch-chip" class="group mb-5 inline-flex max-w-full items-start gap-2 rounded-2xl bg-emerald-50 py-1 pl-1 pr-3 text-left text-xs font-medium leading-5 text-emerald-900 ring-1 ring-inset ring-emerald-200 transition-colors hover:bg-emerald-100 sm:items-center sm:rounded-full">
+            <span class="flex-none rounded-full bg-emerald-600 px-2 py-0.5 text-[11px] font-semibold text-white">Switch</span>
+            <span><%= switchPlan.heroChip %></span>
+            <svg class="mt-0.5 h-3.5 w-3.5 flex-none text-emerald-700 transition-transform group-hover:translate-x-0.5 sm:mt-0" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+          </a>
+          <% } %>
           <h1 id="compare-hero-title" class="text-balance text-[2.5rem] font-semibold leading-[1.01] tracking-[-0.045em] text-gray-950 sm:text-[3.4rem] lg:text-[3.85rem]">
             <%= productConfig.heroHeadline || ('The Open-Source ' + productConfig.productName + ' Alternative') %>
           </h1>
@@ -296,7 +284,7 @@
         </div>
       </div>
 
-      <!-- FULL-WIDTH OBSIDIAN EXECUTIVE COMPARISON DASHBOARD -->
+      <!-- Full-width comparison stage -->
       <% if (hasScorecard) { %>
       <div class="relative mt-9 overflow-hidden rounded-2xl bg-gray-950 text-white shadow-[0_32px_80px_-24px_rgba(16,24,40,0.55)] ring-1 ring-inset ring-white/10">
         <div class="pointer-events-none absolute inset-x-0 top-0 h-56 bg-[radial-gradient(55%_70%_at_80%_0%,rgba(16,185,129,0.16),transparent_70%),radial-gradient(45%_60%_at_15%_0%,rgba(99,102,241,0.14),transparent_70%)]" aria-hidden="true"></div>
@@ -338,7 +326,7 @@
           </div>
         </div>
 
-        <!-- VIEW 1: 3x2 Capability Scorecard Bento Grid -->
+        <!-- VIEW 1: 3x2 Capability Scorecard -->
         <div data-hero-panel="scorecard" class="ou-panel-enter relative p-5 sm:p-6">
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <% productConfig.scorecard.forEach(function (row, idx) { -%>
@@ -386,10 +374,10 @@
           </div>
         </div>
 
-        <!-- VIEW 2: Stack Architecture Visual (Interactive Toggle) -->
+        <!-- VIEW 2: Stack Architecture -->
         <div data-hero-panel="architecture" class="ou-panel-enter relative hidden p-5 sm:p-6">
           <div class="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            <!-- Competitor Fragmented Architecture -->
+            <!-- Competitor stack -->
             <div class="rounded-xl bg-white/[0.03] p-5 ring-1 ring-inset ring-white/10 lg:col-span-6">
               <div class="flex items-center justify-between gap-2">
                 <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-amber-300">Typical <%= productConfig.productName %> Stack</p>
@@ -397,18 +385,21 @@
               </div>
               <p class="mt-2 text-sm leading-6 text-gray-300"><%= productConfig.competitorFocus %></p>
               <div class="mt-4 grid grid-cols-2 gap-2">
-                <% productConfig.scorecard.forEach(function (row) { -%>
+                <% productConfig.scorecard.forEach(function (row, rIdx) {
+                  const stackLayer = stack && stack.layers[rIdx] ? stack.layers[rIdx] : null;
+                  const pairedWith = stackLayer && stackLayer.examples.length > 0 ? stackLayer.examples[0].name : '';
+                -%>
                 <div class="rounded-lg border border-dashed <%= row.competitorStatus === 'core' ? 'border-sky-400/40 bg-sky-500/10' : 'border-white/15 bg-black/30' %> px-3 py-2">
                   <p class="text-[11px] font-semibold text-white"><%= row.pillar %></p>
                   <p class="mt-0.5 text-[11px] <%= row.competitorStatus === 'core' ? 'text-sky-300' : row.competitorStatus === 'missing' ? 'text-gray-500' : 'text-amber-300' %>">
-                    <%= row.competitorStatus === 'core' ? productConfig.productName : row.competitorStatus === 'missing' ? 'Requires separate vendor' : 'Add-on / partial' %>
+                    <%= row.competitorStatus === 'core' ? productConfig.productName : row.competitorStatus === 'missing' ? (pairedWith ? 'Separate tool, e.g. ' + pairedWith : 'Separate tool needed') : 'Add-on / partial' %>
                   </p>
                 </div>
                 <% }); -%>
               </div>
             </div>
 
-            <!-- OneUptime Unified Core -->
+            <!-- OneUptime unified core -->
             <div class="rounded-xl bg-emerald-500/[0.09] p-5 ring-1 ring-inset ring-emerald-400/30 lg:col-span-6">
               <div class="flex items-center justify-between gap-2">
                 <p class="font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">OneUptime Unified Architecture</p>
@@ -460,7 +451,7 @@
   </div>
 
   <!-- =========================================================================
-       2. TRUE STICKY GLASSMORPHIC COMMAND BAR + INSTANT 29-TOOL SWITCHER
+       2. STICKY COMMAND BAR + COMPETITOR SWITCHER + SCROLL-SPY
        ========================================================================= -->
   <div id="compare-sticky-bar" class="sticky top-0 z-30 border-b border-gray-200/80 bg-white/90 backdrop-blur-xl">
     <div class="mx-auto flex h-[52px] max-w-6xl items-center justify-between gap-3 px-6 lg:px-8">
@@ -482,7 +473,6 @@
         </button>
 
         <% if (hasAllGroups) { %>
-        <!-- Instant 29-Tool Switcher Popover -->
         <div
           id="competitor-switcher-menu"
           class="absolute left-0 top-full z-40 mt-2 hidden w-80 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_24px_60px_-16px_rgba(16,24,40,0.28)] sm:w-96"
@@ -535,16 +525,22 @@
 
       <!-- Center: Scroll-Spy Section Links -->
       <nav aria-label="Comparison sections" class="hidden items-center gap-1 lg:flex" id="compare-scrollspy-nav">
-        <a href="#architecture-gap" data-spy-link="architecture-gap" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Architecture</a>
-        <a href="#live-tour" data-spy-link="live-tour" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Tour</a>
-        <a href="#oneuptime-ai" data-spy-link="oneuptime-ai" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">AI Agent</a>
-        <% if (hasWorkflowScenarios) { %>
-        <a href="#in-production" data-spy-link="in-production" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Workflows</a>
+        <a href="#architecture-gap" data-spy-link="architecture-gap" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Why switch</a>
+        <% if (stack) { %>
+        <a href="#consolidation" data-spy-link="consolidation" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Stack</a>
         <% } %>
+        <% if (tourSteps.length > 0) { %>
+        <a href="#live-tour" data-spy-link="live-tour" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Tour</a>
+        <% } %>
+        <a href="#oneuptime-ai" data-spy-link="oneuptime-ai" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">AI</a>
         <a href="#feature-matrix" data-spy-link="feature-matrix" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Matrix</a>
-        <a href="#complete-platform" data-spy-link="complete-platform" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Platform</a>
-        <a href="#sovereignty" data-spy-link="sovereignty" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Open Source</a>
+        <% if (hasSwitchSection) { %>
+        <a href="#migration" data-spy-link="migration" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Migrate</a>
+        <% } %>
+        <a href="#sovereignty" data-spy-link="sovereignty" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">Open source</a>
+        <% if (hasFaq) { %>
         <a href="#compare-faq" data-spy-link="compare-faq" class="whitespace-nowrap rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-gray-100 hover:text-gray-950">FAQ</a>
+        <% } %>
       </nav>
 
       <!-- Right: Persistent Compact CTA -->
@@ -558,7 +554,7 @@
   </div>
 
   <!-- =========================================================================
-       3. THE ARCHITECTURE GAP + 6 ENGINEERING ADVANTAGES BENTO
+       3. THE ARCHITECTURE GAP + KEY ENGINEERING ADVANTAGES
        ========================================================================= -->
   <section id="architecture-gap" class="scroll-mt-16 border-b border-gray-200/70 bg-gray-50/70 py-20 sm:py-24" aria-labelledby="architecture-gap-title">
     <div class="mx-auto max-w-6xl px-6 lg:px-8">
@@ -571,7 +567,7 @@
 
       <!-- Side-by-Side Architecture Showdown -->
       <div class="mt-12 grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <!-- Competitor Card (preserves ProviderMarks.test.ts: div.rounded-2xl + inline mark + h3 + zero <img>) -->
+        <!-- Competitor Card (ProviderMarks.test.ts: div.rounded-2xl + inline mark + h3 + no <img>) -->
         <div class="flex flex-col justify-between rounded-2xl border border-gray-200 bg-white p-7 shadow-[0_1px_3px_rgba(16,24,40,0.06)] sm:p-8">
           <div>
             <div class="flex items-center gap-3.5">
@@ -608,7 +604,7 @@
           </div>
         </div>
 
-        <!-- OneUptime Unified Obsidian Card (top non-lazy 2.png logo preserved for ImageLoading.test.ts) -->
+        <!-- OneUptime Card (ImageLoading.test.ts: the page's one non-lazy 2.png) -->
         <div class="relative flex flex-col justify-between overflow-hidden rounded-2xl bg-gray-950 p-7 text-white shadow-[0_24px_60px_-20px_rgba(16,24,40,0.45)] ring-1 ring-inset ring-white/10 sm:p-8">
           <div class="pointer-events-none absolute -right-24 -top-24 h-64 w-64 rounded-full bg-emerald-500/20 blur-3xl" aria-hidden="true"></div>
 
@@ -651,12 +647,12 @@
         </div>
       </div>
 
-      <!-- Integrated 6 Key Engineering Advantages Bento -->
-      <% if (productConfig.keyDifferences && productConfig.keyDifferences.length > 0) { %>
+      <!-- Key Engineering Advantages -->
+      <% if (hasKeyDifferences) { %>
       <div id="key-advantages" class="mt-14 scroll-mt-20">
         <div class="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
           <div>
-            <p class="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-700">Six engineering advantages</p>
+            <p class="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-700"><%= keyDifferenceWord %> engineering advantages</p>
             <h3 id="key-advantages-title" class="mt-1 text-2xl font-semibold tracking-tight text-gray-950">What separates OneUptime from <%= productConfig.productName %></h3>
           </div>
           <a href="#feature-matrix" class="text-xs font-semibold text-gray-600 hover:text-gray-950">See all <%= matrixTotalRows %> compared capabilities &rarr;</a>
@@ -696,8 +692,137 @@
   </section>
 
   <!-- =========================================================================
-       4. CINEMA-GRADE INTERACTIVE 5-STAGE LIVE PRODUCT TOUR
+       4. THE STACK, CONSOLIDATED: EACH JOB, WHAT THE TOOL DOES, WHAT TEAMS ADD
        ========================================================================= -->
+  <% if (stack) { %>
+  <section id="consolidation" class="scroll-mt-16 border-b border-gray-200/70 bg-white py-20 sm:py-24" aria-labelledby="consolidation-title">
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
+        <div class="max-w-3xl">
+          <p class="text-sm font-semibold text-emerald-600">Your Stack, Consolidated</p>
+          <h2 id="consolidation-title" class="mt-3 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
+            <% if (stackCoversNone) { %>
+            <%= productConfig.productName %> covers none of the <%= stackJobWord %> jobs today. <span class="text-gray-500">OneUptime does all <%= stackJobWord %>, in one platform.</span>
+            <% } else if (stack.companionCount > 0) { %>
+            <%= productConfig.productName %> plus <%= stack.companionCount %> more <%= stack.companionCount === 1 ? 'tool' : 'tools' %> for the rest. <span class="text-gray-500">Or one platform for all of it.</span>
+            <% } else if (stackCoreCount === stack.layers.length) { %>
+            <%= productConfig.productName %> covers all <%= stackJobWord %> jobs. <span class="text-gray-500">So does OneUptime, open source and on one data model.</span>
+            <% } else if (stackCoreCount > 0) { %>
+            <%= productConfig.productName %> does <%= stackCoreWord %> of the <%= stackJobWord %> jobs in full. <span class="text-gray-500">OneUptime does all <%= stackJobWord %>.</span>
+            <% } else { %>
+            <%= productConfig.productName %> covers part of each job. <span class="text-gray-500">OneUptime does every one of them in full.</span>
+            <% } %>
+          </h2>
+          <p class="mt-3 text-base leading-7 text-gray-600">
+            A reliability stack does four jobs: monitoring, on-call and incident response, status pages, and telemetry. Here is what <%= productConfig.productName %> covers of each, <% if (stackCoversNone) { %>what teams usually use instead, <% } else if (stack.companionCount > 0) { %>what teams usually add next to it, <% } %>and what OneUptime runs in one platform.
+          </p>
+        </div>
+
+        <!-- Tools today against one platform, or jobs done in full against all of them -->
+        <% if (stack.companionCount > 0 || stackCoreCount < stack.layers.length) { %>
+        <% const stackCountsTools = stack.companionCount > 0 && !stackCoversNone; %>
+        <div class="flex items-center gap-3 rounded-2xl border border-gray-200 bg-gray-50/80 p-3.5" id="consolidation-count">
+          <div class="rounded-xl bg-white px-4 py-2.5 text-center ring-1 ring-inset ring-gray-200">
+            <% if (stackCountsTools) { %>
+            <p class="font-mono text-2xl font-semibold tracking-tight text-gray-700"><%= stack.toolCount %></p>
+            <p class="text-[11px] font-medium text-gray-500">tools today</p>
+            <% } else { %>
+            <p class="font-mono text-2xl font-semibold tracking-tight text-gray-700"><%= stackCoreCount %>/<%= stack.layers.length %></p>
+            <p class="text-[11px] font-medium text-gray-500">jobs in full</p>
+            <% } %>
+          </div>
+          <svg class="h-4 w-4 flex-none text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+          <div class="rounded-xl bg-gray-950 px-4 py-2.5 text-center">
+            <% if (stackCountsTools) { %>
+            <p class="font-mono text-2xl font-semibold tracking-tight text-emerald-400">1</p>
+            <p class="text-[11px] font-medium text-gray-300">platform</p>
+            <% } else { %>
+            <p class="font-mono text-2xl font-semibold tracking-tight text-emerald-400"><%= stack.layers.length %>/<%= stack.layers.length %></p>
+            <p class="text-[11px] font-medium text-gray-300">with OneUptime</p>
+            <% } %>
+          </div>
+        </div>
+        <% } %>
+      </div>
+
+      <div class="mt-10 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_12px_36px_-18px_rgba(16,24,40,0.14)]">
+        <!-- Column headings (desktop) -->
+        <div class="hidden grid-cols-12 border-b border-gray-200 bg-gray-50/80 lg:grid">
+          <p class="col-span-3 px-6 py-3 font-mono text-[11px] font-semibold uppercase tracking-wider text-gray-500">The job</p>
+          <p class="col-span-5 px-6 py-3 font-mono text-[11px] font-semibold uppercase tracking-wider text-gray-500">With <%= productConfig.productName %></p>
+          <p class="col-span-4 bg-gray-950 px-6 py-3 font-mono text-[11px] font-semibold uppercase tracking-wider text-emerald-300">With OneUptime</p>
+        </div>
+
+        <div class="divide-y divide-gray-100">
+          <% stack.layers.forEach(function (layer, lIdx) {
+            const isCore = layer.status === 'core';
+            const isMissing = layer.status === 'missing';
+            const statusText = isCore ? 'Built in' : isMissing ? 'Not included' : layer.status === 'addon' ? 'Add-on' : 'Partial';
+            // A label that only repeats the badge ("Not included") is left out.
+            const showLabel = layer.competitorLabel && layer.competitorLabel.trim().toLowerCase() !== statusText.toLowerCase();
+          -%>
+          <div class="grid grid-cols-1 lg:grid-cols-12" data-stack-layer="<%= lIdx %>">
+            <div class="flex items-center gap-3 px-6 pb-2 pt-5 lg:col-span-3 lg:py-5">
+              <span class="flex h-7 w-7 flex-none items-center justify-center rounded-lg bg-gray-100 font-mono text-[11px] font-semibold text-gray-500"><%= pad2(lIdx + 1) %></span>
+              <h3 class="text-sm font-semibold text-gray-950"><%= layer.job %></h3>
+            </div>
+
+            <div class="px-6 py-3 lg:col-span-5 lg:py-5">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold <%= isCore ? 'bg-sky-50 text-sky-800 ring-1 ring-inset ring-sky-200' : isMissing ? 'bg-gray-100 text-gray-600 ring-1 ring-inset ring-gray-200' : 'bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-200' %>">
+                  <span class="h-1.5 w-1.5 rounded-full <%= isCore ? 'bg-sky-500' : isMissing ? 'bg-gray-400' : 'bg-amber-500' %>" aria-hidden="true"></span>
+                  <%= statusText %>
+                </span>
+                <% if (showLabel) { %>
+                <span class="text-sm text-gray-700"><%= layer.competitorLabel %></span>
+                <% } %>
+              </div>
+              <% if (isMissing && layer.examples.length > 0) { %>
+              <p class="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs text-gray-500">
+                <span><%= stackCoversNone ? "Teams use instead" : "Teams add" %></span>
+                <% layer.examples.forEach(function (example, eIdx) { -%>
+                <a href="/compare/<%= example.slug %>" class="rounded-md bg-white px-2 py-0.5 font-medium text-gray-700 ring-1 ring-inset ring-gray-200 transition-colors hover:bg-gray-50 hover:text-gray-950"><%= example.name %></a><% if (eIdx < layer.examples.length - 1) { %><span aria-hidden="true">or</span><% } %>
+                <% }); -%>
+              </p>
+              <% } %>
+            </div>
+
+            <div class="bg-emerald-50/40 px-6 pb-5 pt-3 lg:col-span-4 lg:py-5">
+              <p class="flex items-start gap-2 text-sm font-medium text-gray-950">
+                <span class="mt-0.5 flex h-4 w-4 flex-none items-center justify-center rounded-full bg-emerald-500 text-white" aria-hidden="true">
+                  <svg class="h-2.5 w-2.5" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+                </span>
+                <span><span class="sr-only">OneUptime: </span><%= layer.oneuptimeLabel %></span>
+              </p>
+            </div>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+
+      <!-- What one platform changes -->
+      <div class="mt-8 grid grid-cols-1 gap-4 md:grid-cols-3">
+        <div class="rounded-2xl border border-gray-200 bg-gray-50/60 p-5">
+          <p class="text-sm font-semibold text-gray-950">One incident, end to end</p>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">The failed check, the page, the trace and the customer update belong to the same incident, on one timeline.</p>
+        </div>
+        <div class="rounded-2xl border border-gray-200 bg-gray-50/60 p-5">
+          <p class="text-sm font-semibold text-gray-950">No glue to maintain</p>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">No webhooks between vendors to keep alive, and no status page that waits for someone to copy an update across.</p>
+        </div>
+        <div class="rounded-2xl border border-gray-200 bg-gray-50/60 p-5">
+          <p class="text-sm font-semibold text-gray-950">One place to grant access</p>
+          <p class="mt-1.5 text-sm leading-6 text-gray-600">Set up SSO and teams once. Everyone who joins an incident sees the same monitors, telemetry and history.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+  <% } %>
+
+  <!-- =========================================================================
+       5. INTERACTIVE 5-STAGE LIVE PRODUCT TOUR
+       ========================================================================= -->
+  <% if (tourSteps.length > 0) { %>
   <section id="live-tour" class="scroll-mt-16 border-b border-gray-200/70 bg-white py-20 sm:py-24" aria-labelledby="live-tour-title">
     <div class="mx-auto max-w-6xl px-6 lg:px-8">
       <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
@@ -707,7 +832,7 @@
             One outage from first failed check to customer update. <span class="text-gray-500">All inside OneUptime.</span>
           </h2>
           <p class="mt-3 text-base leading-7 text-gray-600">
-            Click through the real screens engineers use during incident #1042—no switching between <%= productConfig.productName %> and four other consoles.
+            Click through the screens your team uses during incident #1042, from the probe that caught it to the status page your customers read.<% if (stack && stack.companionCount > 0) { %> No switching between <%= productConfig.productName %> and <%= stack.companionCount %> other <%= stack.companionCount === 1 ? 'tool' : 'tools' %>.<% } %>
           </p>
         </div>
 
@@ -716,7 +841,7 @@
           <button type="button" id="tour-prev-btn" aria-label="Previous step" class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-700 shadow-sm transition-colors hover:bg-gray-50 hover:text-gray-950">
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18" /></svg>
           </button>
-          <span id="tour-counter" class="min-w-[4.5rem] text-center font-mono text-xs font-semibold text-gray-500">01 / 05</span>
+          <span id="tour-counter" class="min-w-[4.5rem] text-center font-mono text-xs font-semibold text-gray-500"><%= pad2(initialTourIndex + 1) %> / <%= pad2(tourSteps.length) %></span>
           <button type="button" id="tour-next-btn" aria-label="Next step" class="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-gray-200 bg-white text-gray-700 shadow-sm transition-colors hover:bg-gray-50 hover:text-gray-950">
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
           </button>
@@ -725,24 +850,25 @@
 
       <!-- Connected 5-Stage Progress Rail -->
       <div class="mt-8 grid grid-cols-2 gap-2 sm:grid-cols-5" role="tablist" aria-label="Incident lifecycle stages" id="compare-tour-tabs">
-        <% tourSteps.forEach(function (step, idx) { -%>
+        <% tourSteps.forEach(function (step, idx) {
+          const isInitial = idx === initialTourIndex;
+        -%>
         <button
           type="button"
           role="tab"
-          aria-selected="<%= idx === 0 ? 'true' : 'false' %>"
+          aria-selected="<%= isInitial ? 'true' : 'false' %>"
           data-tour-tab="<%= step.id %>"
           data-tour-url="<%= step.url %>"
-          class="flex items-center gap-2.5 rounded-xl px-4 py-3 text-left text-xs font-semibold transition-all <%= idx === 0 ? 'bg-gray-950 text-white shadow-md ring-1 ring-inset ring-gray-950' : 'bg-gray-50 text-gray-600 ring-1 ring-inset ring-gray-200 hover:bg-gray-100 hover:text-gray-950' %>"
+          class="flex items-center gap-2.5 rounded-xl px-4 py-3 text-left text-xs font-semibold transition-all <%= isInitial ? 'bg-gray-950 text-white shadow-md ring-1 ring-inset ring-gray-950' : 'bg-gray-50 text-gray-600 ring-1 ring-inset ring-gray-200 hover:bg-gray-100 hover:text-gray-950' %>"
         >
-          <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md font-mono text-[11px] <%= idx === 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white text-gray-400 ring-1 ring-inset ring-gray-200' %>" data-tour-num><%= step.num %></span>
+          <span class="flex h-6 w-6 flex-none items-center justify-center rounded-md font-mono text-[11px] <%= isInitial ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white text-gray-400 ring-1 ring-inset ring-gray-200' %>" data-tour-num><%= step.num %></span>
           <span><%= step.label %></span>
         </button>
         <% }); -%>
       </div>
 
-      <!-- Cinema Browser Frame -->
+      <!-- Browser Frame -->
       <div class="mt-6 overflow-hidden rounded-2xl border border-gray-200 bg-gray-50 shadow-[0_24px_60px_-24px_rgba(16,24,40,0.16)]">
-        <!-- macOS Browser Bar -->
         <div class="flex items-center justify-between gap-3 border-b border-gray-200/80 bg-white px-4 py-2.5">
           <div class="flex items-center gap-1.5" aria-hidden="true">
             <span class="h-2.5 w-2.5 rounded-full bg-gray-200"></span>
@@ -751,7 +877,7 @@
           </div>
           <div class="flex max-w-md flex-1 items-center justify-center gap-1.5 rounded-md bg-gray-100 px-3 py-1 font-mono text-[11px] text-gray-600">
             <svg class="h-3 w-3 flex-none text-emerald-600" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M16.5 10.5V6.75a4.5 4.5 0 1 0-9 0v3.75m-.75 11.25h10.5a2.25 2.25 0 0 0 2.25-2.25v-6.75a2.25 2.25 0 0 0-2.25-2.25H6.75a2.25 2.25 0 0 0-2.25 2.25v6.75a2.25 2.25 0 0 0 2.25 2.25Z" /></svg>
-            <span id="tour-browser-url" class="truncate"><%= tourSteps[0].url %></span>
+            <span id="tour-browser-url" class="truncate"><%= tourSteps[initialTourIndex].url %></span>
           </div>
           <span class="hidden rounded-full bg-emerald-50 px-2.5 py-0.5 font-mono text-[10.5px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200 sm:inline-flex">Incident #1042</span>
         </div>
@@ -761,14 +887,25 @@
         <div
           role="tabpanel"
           data-tour-panel="<%= step.id %>"
-          class="ou-panel-enter grid grid-cols-1 items-center gap-8 p-6 sm:p-8 lg:grid-cols-12 <%= idx === 0 ? '' : 'hidden' %>"
+          class="ou-panel-enter grid grid-cols-1 items-start gap-8 p-6 sm:p-8 lg:grid-cols-12 <%= idx === initialTourIndex ? '' : 'hidden' %>"
         >
-          <div class="lg:col-span-4">
+          <div class="lg:col-span-5">
             <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 font-mono text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
               Step <%= step.num %> &middot; <%= step.label %>
             </span>
             <h3 class="mt-4 text-xl font-semibold tracking-tight text-gray-950"><%= step.title %></h3>
             <p class="mt-3 text-sm leading-6 text-gray-600"><%= step.copy %></p>
+
+            <% if (Array.isArray(step.included) && step.included.length > 0) { %>
+            <ul class="mt-5 space-y-2">
+              <% step.included.forEach(function (feature) { -%>
+              <li class="flex items-start gap-2 text-[13px] leading-5 text-gray-700">
+                <svg class="mt-0.5 h-4 w-4 flex-none text-emerald-600" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+                <span><%= feature %></span>
+              </li>
+              <% }); -%>
+            </ul>
+            <% } %>
 
             <div class="mt-5 rounded-xl bg-white p-4 shadow-sm ring-1 ring-inset ring-emerald-200">
               <p class="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-emerald-700">Advantage vs <%= productConfig.productName %></p>
@@ -788,7 +925,7 @@
             </div>
           </div>
 
-          <div class="lg:col-span-8">
+          <div class="lg:col-span-7 lg:sticky lg:top-24">
             <%- include('./Partials/home-mocks/' + step.mock) -%>
           </div>
         </div>
@@ -796,9 +933,10 @@
       </div>
     </div>
   </section>
+  <% } %>
 
   <!-- =========================================================================
-       5. ONEUPTIME AI AGENT & AUTO-FIX PR CINEMA (INTERACTIVE 3-TAB WORKBENCH)
+       6. ONEUPTIME AI: ROOT CAUSE, FIX PR, MCP AND SELF-HOSTED MODELS
        ========================================================================= -->
   <section id="oneuptime-ai" class="scroll-mt-16 relative isolate overflow-hidden bg-gray-950 py-20 sm:py-24" aria-labelledby="compare-ai-title">
     <div class="absolute inset-x-0 top-0 -z-10 h-[36rem] bg-[radial-gradient(50%_60%_at_75%_10%,rgba(99,102,241,0.2),transparent_70%),radial-gradient(45%_55%_at_15%_15%,rgba(16,185,129,0.14),transparent_70%)]" aria-hidden="true"></div>
@@ -812,40 +950,54 @@
       </div>
 
       <div class="mt-12 grid grid-cols-1 items-start gap-10 lg:grid-cols-12 lg:gap-12">
-        <!-- Left: 3-Step Pipeline & Trust Guarantees -->
+        <!-- Left: 3-Step Pipeline & Guarantees -->
         <div class="lg:col-span-5">
           <ol class="relative space-y-7 border-l border-white/10 pl-8">
             <li class="relative">
               <span class="absolute -left-[45px] top-0 flex h-7 w-7 items-center justify-center rounded-full bg-gray-950 font-mono text-xs text-indigo-300 ring-1 ring-indigo-400/40">1</span>
               <h3 class="text-base font-semibold text-white">Investigates live telemetry automatically</h3>
-              <p class="mt-1.5 text-sm leading-6 text-gray-400">The moment an incident opens, OneUptime AI reads the correlated OpenTelemetry traces, logs, metrics, exceptions, and recent deploys—no pasting snippets across tools.</p>
+              <p class="mt-1.5 text-sm leading-6 text-gray-400">The moment an incident opens, OneUptime AI reads the correlated traces, logs, metrics, exceptions and recent changes that OneUptime already stores. No connectors to other vendors, no pasting snippets across tools.</p>
             </li>
             <li class="relative">
               <span class="absolute -left-[45px] top-0 flex h-7 w-7 items-center justify-center rounded-full bg-gray-950 font-mono text-xs text-indigo-300 ring-1 ring-indigo-400/40">2</span>
-              <h3 class="text-base font-semibold text-white">Explains root cause with cited evidence</h3>
-              <p class="mt-1.5 text-sm leading-6 text-gray-400">Writes a clear engineering report naming the exact latency spike, resource bottleneck, or bad release—linked to every span and log line.</p>
+              <h3 class="text-base font-semibold text-white">Explains the root cause with cited evidence</h3>
+              <p class="mt-1.5 text-sm leading-6 text-gray-400">Writes a clear engineering report naming the latency spike, resource bottleneck or bad release, linked to the spans and log lines behind it.</p>
             </li>
             <li class="relative">
               <span class="absolute -left-[45px] top-0 flex h-7 w-7 items-center justify-center rounded-full bg-gray-950 font-mono text-xs text-emerald-300 ring-1 ring-emerald-400/40">3</span>
-              <h3 class="text-base font-semibold text-white">Opens the fix PR on GitHub or GitLab</h3>
-              <p class="mt-1.5 text-sm leading-6 text-gray-400">Drafts a targeted fix pull request with full diagnostic context attached. Nothing ever merges until your engineers review and approve it.</p>
+              <h3 class="text-base font-semibold text-white">Opens the fix as a pull request</h3>
+              <p class="mt-1.5 text-sm leading-6 text-gray-400">Drafts a targeted pull request on GitHub, GitLab, Forgejo or Gitea with the evidence attached, or pushes the fix to a new branch on any other Git server. Nothing merges until your engineers review and approve it.</p>
             </li>
           </ol>
 
           <ul class="mt-8 space-y-2.5 border-t border-white/10 pt-6 text-sm text-gray-300">
             <li class="flex items-center gap-2.5">
               <svg class="h-4 w-4 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
-              Read-only investigations with automatic secret redaction
+              Secrets and personal data redacted before the model sees them
             </li>
             <li class="flex items-center gap-2.5">
               <svg class="h-4 w-4 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
-              Bring your own LLM keys or run local Ollama/vLLM in-cluster
+              Bring your own LLM, or run Ollama or vLLM in your own cluster
             </li>
             <li class="flex items-center gap-2.5">
               <svg class="h-4 w-4 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="2.5" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
-              Built-in MCP server for Claude, Cursor, and coding agents
+              Built-in MCP server for Claude, Cursor, VS Code and other agents
             </li>
           </ul>
+
+          <% if (aiPillar) { %>
+          <!-- What the other tool's AI does, from its fact-checked scorecard -->
+          <div class="mt-8 overflow-hidden rounded-xl ring-1 ring-inset ring-white/10">
+            <div class="flex items-start justify-between gap-3 bg-white/[0.03] px-4 py-3">
+              <p class="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-gray-500"><%= productConfig.productName %></p>
+              <p class="text-right text-xs leading-5 text-gray-300"><%= aiPillar.competitorLabel %></p>
+            </div>
+            <div class="flex items-start justify-between gap-3 border-t border-white/10 bg-emerald-500/[0.1] px-4 py-3">
+              <p class="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-emerald-300">OneUptime</p>
+              <p class="text-right text-xs font-medium leading-5 text-white"><%= aiPillar.oneuptimeLabel %></p>
+            </div>
+          </div>
+          <% } %>
 
           <div class="mt-8 flex flex-wrap items-center gap-4">
             <a href="/product/ai-agent" class="inline-flex h-10 items-center justify-center rounded-lg bg-white px-5 text-sm font-semibold text-gray-950 transition-colors hover:bg-gray-100">Explore OneUptime AI</a>
@@ -855,14 +1007,13 @@
 
         <!-- Right: Interactive 3-Tab AI Workbench -->
         <div class="lg:col-span-7">
-          <!-- Workbench Tab Bar -->
           <div class="mb-3 flex flex-wrap items-center gap-1.5" role="tablist" aria-label="OneUptime AI capabilities" id="compare-ai-tabs">
             <button type="button" role="tab" aria-selected="true" data-ai-tab="rca" class="rounded-lg bg-white px-3.5 py-1.5 text-xs font-semibold text-gray-950 shadow-sm transition-colors">Root Cause + Fix PR</button>
             <button type="button" role="tab" aria-selected="false" data-ai-tab="mcp" class="rounded-lg bg-white/[0.06] px-3.5 py-1.5 text-xs font-semibold text-gray-300 ring-1 ring-inset ring-white/10 transition-colors hover:bg-white/10 hover:text-white">MCP Coding Agents</button>
             <button type="button" role="tab" aria-selected="false" data-ai-tab="local" class="rounded-lg bg-white/[0.06] px-3.5 py-1.5 text-xs font-semibold text-gray-300 ring-1 ring-inset ring-white/10 transition-colors hover:bg-white/10 hover:text-white">Local / Air-Gapped LLMs</button>
           </div>
 
-          <!-- Panel 1: Root Cause + GitHub PR #482 -->
+          <!-- Panel 1: Root Cause + Fix PR -->
           <div role="tabpanel" data-ai-panel="rca" class="ou-panel-enter overflow-hidden rounded-2xl bg-white shadow-[0_24px_60px_-20px_rgba(0,0,0,0.55)] ring-1 ring-gray-900/10">
             <%- include('./Partials/home-mocks/mock-autofix') -%>
             <%- include('./Partials/home-mocks/mock-fix-pr') -%>
@@ -876,28 +1027,29 @@
                 <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
                 <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
               </div>
-              <span class="font-mono text-xs text-gray-400">oneuptime-mcp &middot; Claude Code / Cursor</span>
+              <span class="font-mono text-xs text-gray-400">OneUptime MCP &middot; Claude Code / Cursor</span>
               <span class="rounded-full bg-emerald-500/20 px-2 py-0.5 font-mono text-[10px] text-emerald-300">Connected</span>
             </div>
             <div class="space-y-4 p-6 font-mono text-xs leading-6">
               <div>
-                <p class="text-gray-400"># Engineer asks Claude / Cursor directly in the IDE</p>
-                <p class="mt-1 text-white"><span class="text-emerald-400">&gt;</span> Why is checkout-api p95 latency above 2s in Incident #1042?</p>
+                <p class="text-gray-400"># Ask from your editor or terminal</p>
+                <p class="mt-1 text-white"><span class="text-emerald-400">&gt;</span> Why is checkout-api p95 latency above 2s in incident #1042?</p>
               </div>
               <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
-                <p class="text-indigo-300">tool_call: oneuptime.get_incident_context({ incidentNumber: 1042, includeTraces: true })</p>
-                <p class="mt-2 text-gray-300">&rarr; Correlated 24 spans across api-gateway, checkout-service, postgres</p>
-                <p class="text-amber-300">&rarr; Bottleneck: pg.pool.connect blocked 1.94 s (db.client.connections.usage pinned at 10/10)</p>
-                <p class="text-emerald-300">&rarr; Matching release: checkout-api@2026.09.14-2 changed DB_POOL_MAX 40 &rarr; 10 at 17:52 UTC</p>
+                <p class="text-indigo-300">tool: get_incident &middot; #1042</p>
+                <p class="text-indigo-300">tool: list_spans &middot; checkout-api &middot; last 30 min</p>
+                <p class="mt-2 text-gray-300">&rarr; 24 spans across api-gateway, checkout-service and postgres</p>
+                <p class="text-amber-300">&rarr; pg.pool.connect waits 1.94 s; the connection pool is full (10/10)</p>
+                <p class="text-emerald-300">&rarr; The 17:52 deploy changed DB_POOL_MAX from 40 to 10</p>
               </div>
               <div class="rounded-xl bg-emerald-500/10 p-4 ring-1 ring-inset ring-emerald-400/25">
                 <p class="font-semibold text-emerald-300">Ready in your editor</p>
-                <p class="mt-1 text-gray-200">Every monitor, trace span, error stack trace, and incident timeline is natively queryable via OneUptime's built-in MCP server—no custom glue scripts required.</p>
+                <p class="mt-1 font-sans text-xs leading-5 text-gray-200">Monitors, incidents, on-call, status pages and read-only logs, metrics and traces are tools your agent can call, with your permissions or a scoped API key. A read-only client can never change anything.</p>
               </div>
             </div>
           </div>
 
-          <!-- Panel 3: Local & Air-Gapped LLMs -->
+          <!-- Panel 3: Local & Air-Gapped LLMs (the documented GLOBAL_LLM_PROVIDER_* settings and bundled vLLM) -->
           <div role="tabpanel" data-ai-panel="local" class="ou-panel-enter hidden overflow-hidden rounded-2xl bg-[#0d1117] text-gray-100 shadow-[0_24px_60px_-20px_rgba(0,0,0,0.55)] ring-1 ring-inset ring-white/10">
             <div class="flex items-center justify-between border-b border-white/10 bg-white/[0.03] px-4 py-3">
               <div class="flex items-center gap-1.5" aria-hidden="true">
@@ -905,22 +1057,28 @@
                 <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
                 <span class="h-2.5 w-2.5 rounded-full bg-white/20"></span>
               </div>
-              <span class="font-mono text-xs text-gray-400">values.yaml &middot; Self-Hosted / Air-Gapped AI</span>
-              <span class="rounded-full bg-indigo-500/20 px-2 py-0.5 font-mono text-[10px] text-indigo-300">Zero Egress</span>
+              <span class="font-mono text-xs text-gray-400">config.env &middot; Self-hosted AI</span>
+              <span class="rounded-full bg-indigo-500/20 px-2 py-0.5 font-mono text-[10px] text-indigo-300">Stays in your network</span>
             </div>
             <div class="space-y-4 p-6 font-mono text-xs leading-6">
-<pre class="overflow-x-auto text-gray-200"><code><span class="text-gray-500"># Point OneUptime AI at an in-cluster vLLM or Ollama endpoint</span>
-<span class="text-indigo-300">aiAgent:</span>
+<pre class="overflow-x-auto text-gray-200"><code><span class="text-gray-500"># Turn AI on for every project with a model you run yourself</span>
+<span class="text-emerald-300">GLOBAL_LLM_PROVIDER_TYPE</span>=Ollama
+<span class="text-emerald-300">GLOBAL_LLM_PROVIDER_BASE_URL</span>=http://ollama:11434
+<span class="text-emerald-300">GLOBAL_LLM_PROVIDER_MODEL_NAME</span>=llama3.1
+<span class="text-gray-500"># No API key needed: Ollama is keyless.</span>
+
+<span class="text-gray-500"># Or serve models on your own GPUs: the Helm chart bundles vLLM</span>
+<span class="text-indigo-300">vllm:</span>
   <span class="text-emerald-300">enabled:</span> true
-  <span class="text-emerald-300">provider:</span> openai-compatible
-  <span class="text-emerald-300">baseUrl:</span> "http://vllm.ai-enclave.svc.cluster.local:8000/v1"
-  <span class="text-emerald-300">model:</span> "qwen2.5-coder-32b-instruct"
-  <span class="text-emerald-300">redactSecrets:</span> true
-  <span class="text-emerald-300">gitProvider:</span> "https://gitlab.internal.corp"</code></pre>
+  <span class="text-emerald-300">model:</span> Qwen/Qwen2.5-1.5B-Instruct</code></pre>
               <div class="rounded-xl bg-white/[0.04] p-4 ring-1 ring-inset ring-white/10">
-                <p class="font-semibold text-white">100% sovereign AI root-cause analysis</p>
-                <p class="mt-1 font-sans text-xs leading-5 text-gray-300">Keep production logs, traces, source code, and model inference completely inside your own VPC or air-gapped enclave—something closed SaaS vendors like <%= productConfig.productName %> cannot offer.</p>
+                <p class="font-sans font-semibold text-white">Root-cause analysis that never leaves your infrastructure</p>
+                <p class="mt-1 font-sans text-xs leading-5 text-gray-300">Keep production logs, traces, source code and model inference inside your own network, even fully air-gapped. Prefer a hosted model? Use OpenAI, Anthropic, Azure OpenAI, Groq, Mistral or any OpenAI-compatible server instead.</p>
+                <% if (openSourcePillar && openSourcePillar.competitorStatus === 'missing') { %>
+                <p class="mt-3 border-t border-white/10 pt-3 font-sans text-xs leading-5 text-gray-400"><span class="font-semibold text-gray-200"><%= productConfig.productName %>:</span> <%= openSourcePillar.competitorLabel %></p>
+                <% } %>
               </div>
+              <a href="/docs/ai/llm-provider" class="inline-flex items-center gap-1 font-sans text-xs font-semibold text-emerald-400 hover:text-emerald-300">LLM provider docs <span aria-hidden="true">&rarr;</span></a>
             </div>
           </div>
         </div>
@@ -929,7 +1087,7 @@
   </section>
 
   <!-- =========================================================================
-       6. INTERACTIVE "IN PRODUCTION" SIDE-BY-SIDE SCENARIO THEATRE
+       7. "IN PRODUCTION" SIDE-BY-SIDE SCENARIOS
        ========================================================================= -->
   <% if (hasWorkflowScenarios) { %>
   <section id="in-production" class="scroll-mt-16 border-b border-gray-200/70 bg-gray-50/70 py-20 sm:py-24" aria-labelledby="workflow-scenarios-title">
@@ -940,11 +1098,10 @@
           Same production moment. <span class="text-gray-500">Completely different engineering experience.</span>
         </h2>
         <p class="mt-3 text-base leading-7 text-gray-600">
-          Switch between three real reliability moments to contrast <%= productConfig.productName %> against OneUptime's unified timeline.
+          Switch between <%= (countWords[productConfig.workflowScenarios.length] || String(productConfig.workflowScenarios.length)).toLowerCase() %> real reliability moments to contrast <%= productConfig.productName %> against OneUptime's unified timeline.
         </p>
       </div>
 
-      <!-- Interactive Scenario Selector Tabs -->
       <div class="mt-8 grid grid-cols-1 gap-2.5 sm:grid-cols-3" role="tablist" aria-label="Production workflow scenarios" id="scenario-tabs">
         <% productConfig.workflowScenarios.forEach(function (wf, sIdx) { -%>
         <button
@@ -960,7 +1117,6 @@
         <% }); -%>
       </div>
 
-      <!-- Active Split-Screen Scenario Theatre -->
       <div class="mt-5">
         <% productConfig.workflowScenarios.forEach(function (wf, sIdx) { -%>
         <div
@@ -974,7 +1130,6 @@
           </div>
 
           <div class="grid grid-cols-1 divide-y divide-gray-100 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
-            <!-- With Competitor -->
             <div class="flex flex-col justify-between p-6 sm:p-8">
               <div>
                 <div class="flex items-center gap-2">
@@ -993,7 +1148,6 @@
               </div>
             </div>
 
-            <!-- With OneUptime -->
             <div class="flex flex-col justify-between bg-emerald-50/40 p-6 sm:p-8">
               <div>
                 <div class="flex items-center gap-2">
@@ -1020,7 +1174,7 @@
   <% } %>
 
   <!-- =========================================================================
-       7. INTERACTIVE CAPABILITY MATRIX (COVERAGE METER + SEARCH + DIFF TOGGLE)
+       8. CAPABILITY MATRIX: KEEP / GAIN SUMMARY, COVERAGE, SEARCH, DIFF TOGGLE
        ========================================================================= -->
   <section id="feature-matrix" class="scroll-mt-16 border-b border-gray-200/70 bg-white py-20 sm:py-24" aria-labelledby="feature-matrix-title">
     <div class="mx-auto max-w-6xl px-6 lg:px-8">
@@ -1032,7 +1186,7 @@
           </h2>
         </div>
 
-        <!-- Live Coverage Meter -->
+        <!-- Coverage Meter -->
         <div class="grid grid-cols-2 gap-3 rounded-2xl border border-gray-200 bg-gray-50/80 p-3.5 sm:min-w-[22rem]">
           <div>
             <div class="flex items-center justify-between text-xs">
@@ -1056,6 +1210,46 @@
           </div>
         </div>
       </div>
+
+      <!-- What you keep, what you gain -->
+      <% if (matrixSummary.parity.length > 0 || matrixSummary.gains.length > 0) { %>
+      <div class="mt-8 grid grid-cols-1 gap-4 lg:grid-cols-2" id="matrix-summary">
+        <% if (matrixSummary.parity.length > 0) { %>
+        <div class="rounded-2xl border border-gray-200 bg-gray-50/60 p-5 sm:p-6">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-sm font-semibold text-gray-950">What you keep</h3>
+            <span class="font-mono text-[11px] font-semibold text-gray-500"><%= matrixSummary.parity.length %> <%= matrixSummary.parity.length === 1 ? 'capability' : 'capabilities' %></span>
+          </div>
+          <p class="mt-1 text-xs leading-5 text-gray-500">Everything here works in both <%= productConfig.productName %> and OneUptime, so nothing your team relies on is lost.</p>
+          <ul class="mt-4 flex flex-wrap gap-1.5">
+            <% matrixSummary.parity.forEach(function (title) { -%>
+            <li class="inline-flex items-center gap-1.5 rounded-full bg-white px-2.5 py-1 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200">
+              <svg class="h-3 w-3 flex-none text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m4.5 12.75 6 6 9-13.5" /></svg>
+              <%= title %>
+            </li>
+            <% }); -%>
+          </ul>
+        </div>
+        <% } %>
+        <% if (matrixSummary.gains.length > 0) { %>
+        <div class="rounded-2xl bg-gray-950 p-5 text-white sm:p-6 <%= matrixSummary.parity.length === 0 ? 'lg:col-span-2' : '' %>">
+          <div class="flex items-center justify-between gap-3">
+            <h3 class="text-sm font-semibold text-white">What you gain</h3>
+            <span class="font-mono text-[11px] font-semibold text-emerald-300"><%= matrixSummary.gains.length %> <%= matrixSummary.gains.length === 1 ? 'capability' : 'capabilities' %></span>
+          </div>
+          <p class="mt-1 text-xs leading-5 text-gray-400"><%= productConfig.productName %> lacks these or covers them only in part. OneUptime includes every one.</p>
+          <ul class="mt-4 flex flex-wrap gap-1.5">
+            <% matrixSummary.gains.forEach(function (title) { -%>
+            <li class="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-2.5 py-1 text-xs font-medium text-emerald-100 ring-1 ring-inset ring-emerald-400/25">
+              <svg class="h-3 w-3 flex-none text-emerald-400" fill="none" viewBox="0 0 24 24" stroke-width="3" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" /></svg>
+              <%= title %>
+            </li>
+            <% }); -%>
+          </ul>
+        </div>
+        <% } %>
+      </div>
+      <% } %>
 
       <!-- Matrix Controls Toolbar: Search + Category Filter + Diff Toggle -->
       <div class="mt-8 flex flex-col gap-3 rounded-2xl border border-gray-200 bg-gray-50/80 p-3 lg:flex-row lg:items-center lg:justify-between">
@@ -1205,13 +1399,242 @@
         </div>
         <% } %>
       </div>
+
+      <% if (typeof unlimitedPlansNote !== 'undefined' && unlimitedPlansNote) { %>
+      <p class="mt-8 text-xs leading-5 text-gray-500" id="matrix-footnote"><%= unlimitedPlansNote %></p>
+      <% } %>
     </div>
   </section>
 
   <!-- =========================================================================
-       8. INTERACTIVE 4-PILLAR PLATFORM EXPLORER (ZERO WALL-OF-BOXES FATIGUE)
+       9. SWITCHING: THE FASTEST ROUTE OVER, STEP BY STEP
        ========================================================================= -->
-  <section id="complete-platform" class="scroll-mt-16 bg-gray-50/70 py-20 sm:py-24" aria-labelledby="compare-platform-title">
+  <% if (hasSwitchSection) { %>
+  <section id="migration" class="scroll-mt-16 border-b border-gray-200/70 bg-gray-50/70 py-20 sm:py-24" aria-labelledby="migration-title">
+    <div class="mx-auto max-w-6xl px-6 lg:px-8">
+      <div class="max-w-3xl">
+        <p class="text-sm font-semibold text-emerald-600"><%= importer ? 'Import in minutes' : 'Switching from ' + productConfig.productName %></p>
+        <h2 id="migration-title" class="mt-3 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
+          <%= switchPlan ? switchPlan.headline : 'Switch from ' + productConfig.productName + ' without downtime.' %>
+        </h2>
+        <% if (switchPlan) { %>
+        <p class="mt-4 text-base leading-7 text-gray-600"><%= switchPlan.intro %></p>
+        <% } %>
+      </div>
+
+      <div class="mt-12 grid grid-cols-1 items-start gap-8 lg:grid-cols-12">
+        <!-- Left: the import, the config change, or the checklist -->
+        <div class="space-y-6 lg:col-span-7">
+          <% if (importer) { %>
+          <!-- Import preview (illustrative counts) -->
+          <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-[0_24px_60px_-24px_rgba(16,24,40,0.2)]" id="compare-import-mock" data-import-mock>
+            <div class="flex items-center justify-between gap-3 border-b border-gray-200/80 bg-gray-50 px-4 py-2.5">
+              <div class="flex items-center gap-1.5" aria-hidden="true">
+                <span class="h-2.5 w-2.5 rounded-full bg-gray-200"></span>
+                <span class="h-2.5 w-2.5 rounded-full bg-gray-200"></span>
+                <span class="h-2.5 w-2.5 rounded-full bg-gray-200"></span>
+              </div>
+              <p class="min-w-0 truncate font-mono text-[11px] text-gray-500">Project Settings &rarr; Advanced &rarr; Import from another tool</p>
+              <span class="flex-none rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">Example preview</span>
+            </div>
+
+            <div class="p-5 sm:p-6">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div class="min-w-0">
+                  <p class="text-base font-semibold text-gray-950">Import from <%= importer.toolName %></p>
+                  <% if (importer.region) { %>
+                  <p class="mt-0.5 truncate text-xs text-gray-500">Reading from <span class="font-mono text-gray-700"><%= importer.region %></span></p>
+                  <% } %>
+                </div>
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-1 text-[11px] font-semibold text-emerald-700 ring-1 ring-inset ring-emerald-200">
+                  <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true"></span>
+                  Connected
+                </span>
+              </div>
+
+              <div class="mt-4 flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 font-mono text-xs text-gray-500">
+                <svg class="h-3.5 w-3.5 flex-none text-gray-400" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M15.75 5.25a3 3 0 0 1 3 3m3 0a6 6 0 0 1-7.029 5.912c-.563-.097-1.159.026-1.563.43L10.5 17.25H8.25v2.25H6v2.25H2.25v-2.818c0-.597.237-1.17.659-1.591l6.499-6.499c.404-.404.527-1 .43-1.563A6 6 0 1 1 21.75 8.25Z" /></svg>
+                <span><%= importer.toolName %> API key</span>
+                <span class="ml-auto tracking-widest text-gray-400" aria-hidden="true">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</span>
+              </div>
+
+              <p class="mt-5 font-mono text-[10.5px] font-semibold uppercase tracking-wider text-gray-400">Tick what to bring over</p>
+              <ul class="mt-2 divide-y divide-gray-100 overflow-hidden rounded-xl border border-gray-200">
+                <% importer.preview.forEach(function (row, rIdx) { -%>
+                <li>
+                  <label class="flex cursor-pointer items-start gap-3 px-4 py-3 transition-colors hover:bg-gray-50">
+                    <input type="checkbox" checked data-import-row data-import-count="<%= row.count %>" class="mt-0.5 h-4 w-4 flex-none rounded border-gray-300 accent-emerald-600">
+                    <span class="min-w-0 flex-1">
+                      <span class="flex items-center justify-between gap-3">
+                        <span class="text-sm font-semibold text-gray-950"><%= row.label %></span>
+                        <span class="font-mono text-xs font-semibold text-gray-700"><%= row.count %></span>
+                      </span>
+                      <span class="mt-0.5 block text-xs leading-5 text-gray-500"><%= row.note %></span>
+                    </span>
+                  </label>
+                </li>
+                <% }); -%>
+              </ul>
+
+              <div class="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <p class="text-xs leading-5 text-gray-500"><span class="font-mono text-sm font-semibold text-gray-950" data-import-total><%= importTotal %></span> records to create. Nothing in <%= importer.toolName %> changes.</p>
+                <a href="/accounts/register" class="inline-flex h-9 flex-none items-center justify-center gap-1.5 rounded-lg bg-gray-950 px-4 text-xs font-semibold text-white transition-colors hover:bg-gray-800">
+                  Start import
+                  <span aria-hidden="true">&rarr;</span>
+                </a>
+              </div>
+            </div>
+          </div>
+
+          <!-- What each record becomes -->
+          <div class="overflow-hidden rounded-2xl border border-gray-200 bg-white" id="compare-import-mapping">
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-gray-100 bg-gray-50/80 px-5 py-3">
+              <h3 class="font-mono text-[11px] font-semibold uppercase tracking-wider text-gray-500">What each <%= importer.toolName %> record becomes</h3>
+              <a href="<%= importer.docsHref %>" class="text-xs font-semibold text-gray-950 hover:text-gray-600">Import guide &rarr;</a>
+            </div>
+            <dl class="divide-y divide-gray-100">
+              <% importer.mappings.forEach(function (mapping) { -%>
+              <div class="grid grid-cols-1 gap-1 px-5 py-3.5 sm:grid-cols-12 sm:gap-4">
+                <dt class="text-sm sm:col-span-5">
+                  <span class="block text-xs font-medium text-gray-500"><%= mapping.from %></span>
+                  <span class="mt-0.5 flex items-center gap-1.5 font-semibold text-gray-950">
+                    <svg class="h-3.5 w-3.5 flex-none text-emerald-600" fill="none" viewBox="0 0 24 24" stroke-width="2.2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+                    <span><span class="sr-only">becomes </span><%= mapping.to %></span>
+                  </span>
+                </dt>
+                <dd class="text-xs leading-5 text-gray-600 sm:col-span-7"><%= mapping.how %></dd>
+              </div>
+              <% }); -%>
+            </dl>
+          </div>
+          <% } else if (snippet) { %>
+          <!-- The one config change that starts the move -->
+          <div class="overflow-hidden rounded-2xl bg-gray-950 shadow-[0_24px_60px_-24px_rgba(16,24,40,0.35)] ring-1 ring-inset ring-white/10" id="compare-switch-snippet">
+            <div class="flex items-center justify-between gap-3 border-b border-white/10 bg-white/[0.03] px-4 py-2.5">
+              <span class="font-mono text-xs text-gray-300"><%= snippet.fileName %></span>
+              <button type="button" data-copy-target="compare-snippet-code" class="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1 text-xs font-semibold text-gray-200 ring-1 ring-inset ring-white/10 transition-colors hover:bg-white/20 hover:text-white">
+                <span data-copy-label aria-live="polite">Copy</span>
+              </button>
+            </div>
+            <pre class="overflow-x-auto px-5 py-4 font-mono text-[12.5px] leading-6 text-gray-100"><code id="compare-snippet-code"><%= snippet.code %></code></pre>
+            <div class="flex flex-col gap-2 border-t border-white/10 px-5 py-3 text-xs leading-5 text-gray-400 sm:flex-row sm:items-center sm:justify-between">
+              <span><%= snippet.caption %></span>
+              <a href="<%= snippet.href %>" class="flex-none font-semibold text-emerald-400 hover:text-emerald-300">Read the guide &rarr;</a>
+            </div>
+          </div>
+          <% } %>
+
+          <% if (!importer && hasMigrationBenefits) { %>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 shadow-[0_1px_3px_rgba(16,24,40,0.06)] sm:p-7">
+            <p class="font-mono text-xs font-semibold uppercase tracking-wider text-gray-400">Migration checklist for <%= productConfig.productName %> teams</p>
+            <ul class="mt-5 space-y-4">
+              <% productConfig.migrationBenefits.forEach(function (benefit) { -%>
+              <li class="flex items-start gap-3.5">
+                <span class="mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-50 ring-1 ring-inset ring-emerald-200">
+                  <svg class="h-3.5 w-3.5 text-emerald-600" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
+                </span>
+                <span class="text-sm leading-6 text-gray-700"><%= benefit %></span>
+              </li>
+              <% }); -%>
+            </ul>
+          </div>
+          <% } %>
+        </div>
+
+        <!-- Right: the steps, a second route if there is one, and the call to action -->
+        <div class="space-y-6 lg:col-span-5">
+          <% if (switchPlan && switchPlan.steps.length > 0) { %>
+          <div class="rounded-2xl border border-gray-200 bg-white p-6 shadow-[0_1px_3px_rgba(16,24,40,0.06)] sm:p-7">
+            <p class="font-mono text-xs font-semibold uppercase tracking-wider text-gray-400">Your switch, step by step</p>
+            <ol class="mt-5 space-y-5">
+              <% switchPlan.steps.forEach(function (step, stepIdx) { -%>
+              <li class="flex gap-4">
+                <span class="flex h-7 w-7 flex-none items-center justify-center rounded-full bg-gray-950 font-mono text-xs font-semibold text-white"><%= stepIdx + 1 %></span>
+                <div>
+                  <h3 class="text-sm font-semibold text-gray-950"><%= step.title %></h3>
+                  <p class="mt-1 text-sm leading-6 text-gray-600"><%= step.description %></p>
+                </div>
+              </li>
+              <% }); -%>
+            </ol>
+          </div>
+          <% } %>
+
+          <% if (importer && snippet) { %>
+          <div class="overflow-hidden rounded-2xl bg-gray-950 ring-1 ring-inset ring-white/10" id="compare-switch-snippet">
+            <div class="flex items-center justify-between gap-3 border-b border-white/10 bg-white/[0.03] px-4 py-2.5">
+              <span class="font-mono text-xs text-gray-300"><%= snippet.fileName %></span>
+              <button type="button" data-copy-target="compare-snippet-code" class="inline-flex items-center gap-1.5 rounded-lg bg-white/10 px-3 py-1 text-xs font-semibold text-gray-200 ring-1 ring-inset ring-white/10 transition-colors hover:bg-white/20 hover:text-white">
+                <span data-copy-label aria-live="polite">Copy</span>
+              </button>
+            </div>
+            <pre class="overflow-x-auto px-5 py-4 font-mono text-[12px] leading-6 text-gray-100"><code id="compare-snippet-code"><%= snippet.code %></code></pre>
+            <div class="flex flex-col gap-2 border-t border-white/10 px-5 py-3 text-xs leading-5 text-gray-400">
+              <span><%= snippet.caption %></span>
+              <a href="<%= snippet.href %>" class="font-semibold text-emerald-400 hover:text-emerald-300">Read the guide &rarr;</a>
+            </div>
+          </div>
+          <% } %>
+
+          <div class="flex flex-wrap gap-3">
+            <a href="/accounts/register" class="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-gray-950 px-5 text-sm font-semibold text-white transition-colors hover:bg-gray-800">
+              Start free and switch
+              <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"></path></svg>
+            </a>
+            <a href="/enterprise/demo" class="inline-flex h-11 items-center justify-center rounded-lg bg-white px-5 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 transition-colors hover:bg-gray-50">
+              Talk to an engineer
+            </a>
+          </div>
+        </div>
+      </div>
+
+      <!-- Every other route over -->
+      <% if (otherRoutes.length > 0) { %>
+      <div class="mt-12">
+        <h3 class="font-mono text-xs font-semibold uppercase tracking-wider text-gray-500">More ways over from <%= productConfig.productName %></h3>
+        <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 <%= otherRoutes.length > 2 ? 'lg:grid-cols-3' : '' %>">
+          <% otherRoutes.forEach(function (route) { -%>
+          <a href="<%= route.href %>" class="group flex flex-col justify-between rounded-2xl border border-gray-200 bg-white p-5 transition-all hover:-translate-y-0.5 hover:border-gray-300 hover:shadow-[0_12px_28px_-14px_rgba(16,24,40,0.14)]" data-switch-route="<%= route.kind %>">
+            <div>
+              <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-gray-950 text-emerald-400" aria-hidden="true">
+                <% if (route.kind === 'importer') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" /></svg>
+                <% } else if (route.kind === 'opentelemetry') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" /></svg>
+                <% } else if (route.kind === 'alerts') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M14.857 17.082a23.848 23.848 0 0 0 5.454-1.31A8.967 8.967 0 0 1 18 9.75V9A6 6 0 0 0 6 9v.75a8.967 8.967 0 0 1-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 0 1-5.714 0m5.714 0a3 3 0 1 1-5.714 0" /></svg>
+                <% } else if (route.kind === 'code') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M17.25 6.75 22.5 12l-5.25 5.25m-10.5 0L1.5 12l5.25-5.25m7.5-3-4.5 16.5" /></svg>
+                <% } else if (route.kind === 'dashboards') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" /></svg>
+                <% } else if (route.kind === 'branding') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M4.098 19.902a3.75 3.75 0 0 0 5.304 0l6.401-6.402M6.75 21A3.75 3.75 0 0 1 3 17.25V4.125C3 3.504 3.504 3 4.125 3h5.25c.621 0 1.125.504 1.125 1.125v4.072M6.75 21a3.75 3.75 0 0 0 3.75-3.75V8.197M6.75 21h13.125c.621 0 1.125-.504 1.125-1.125v-5.25c0-.621-.504-1.125-1.125-1.125h-4.072M10.5 8.197l2.88-2.88c.438-.439 1.15-.439 1.59 0l3.712 3.713c.44.44.44 1.152 0 1.59l-2.879 2.88M6.75 17.25h.008v.008H6.75v-.008Z" /></svg>
+                <% } else if (route.kind === 'agent') { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M5.25 14.25h13.5m-13.5 0a3 3 0 0 1-3-3m3 3a3 3 0 1 0 0 6h13.5a3 3 0 1 0 0-6m-16.5-3a3 3 0 0 1 3-3h13.5a3 3 0 0 1 3 3m-19.5 0a4.5 4.5 0 0 1 .9-2.7L5.737 5.1a3.375 3.375 0 0 1 2.7-1.35h7.126c1.062 0 2.062.5 2.7 1.35l2.587 3.45a4.5 4.5 0 0 1 .9 2.7m0 0a3 3 0 0 1-3 3m0 3h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Zm-3 6h.008v.008h-.008v-.008Zm0-6h.008v.008h-.008v-.008Z" /></svg>
+                <% } else { %>
+                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="1.8" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" d="M9.348 14.652a3.75 3.75 0 0 1 0-5.304m5.304 0a3.75 3.75 0 0 1 0 5.304m-7.425 2.121a6.75 6.75 0 0 1 0-9.546m9.546 0a6.75 6.75 0 0 1 0 9.546M5.106 18.894c-3.808-3.807-3.808-9.98 0-13.788m13.788 0c3.808 3.807 3.808 9.98 0 13.788M12 12h.008v.008H12V12Zm.375 0a.375.375 0 1 1-.75 0 .375.375 0 0 1 .75 0Z" /></svg>
+                <% } %>
+              </span>
+              <p class="mt-4 text-sm font-semibold text-gray-950"><%= route.title %></p>
+              <p class="mt-1.5 text-sm leading-6 text-gray-600"><%= route.description %></p>
+            </div>
+            <span class="mt-4 inline-flex items-center gap-1 text-xs font-semibold text-gray-950">
+              Read the guide
+              <svg class="h-3.5 w-3.5 transition-transform group-hover:translate-x-0.5" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>
+            </span>
+          </a>
+          <% }); -%>
+        </div>
+      </div>
+      <% } %>
+    </div>
+  </section>
+  <% } %>
+
+  <!-- =========================================================================
+       10. PLATFORM BREADTH: FOUR PILLARS + THE MONITOR CATALOG
+       ========================================================================= -->
+  <section id="complete-platform" class="scroll-mt-16 bg-white py-20 sm:py-24" aria-labelledby="compare-platform-title">
     <div class="mx-auto max-w-6xl px-6 lg:px-8">
       <div class="max-w-3xl">
         <p class="text-sm font-semibold text-emerald-600">Complete Platform Breadth</p>
@@ -1231,12 +1654,11 @@
           class="inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-semibold transition-all <%= pIdx === 0 ? 'bg-gray-950 text-white shadow-sm' : 'bg-white text-gray-700 ring-1 ring-inset ring-gray-200 hover:bg-gray-100 hover:text-gray-950' %>"
         >
           <span><%= pillar.name %></span>
-          <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] <%= pIdx === 0 ? 'bg-white/15 text-emerald-300' : 'bg-gray-100 text-gray-500' %>" data-pillar-badge><%= pillar.count %></span>
+          <span class="rounded-full px-1.5 py-0.5 font-mono text-[10px] <%= pIdx === 0 ? 'bg-white/15 text-emerald-300' : 'bg-gray-100 text-gray-500' %>" data-pillar-badge><%= pillar.items.length %></span>
         </button>
         <% }); -%>
       </div>
 
-      <!-- Pillar Panels (Clean Spacious Cards — Zero Truncation) -->
       <div class="mt-6">
         <% platformPillars.forEach(function (pillar, pIdx) { -%>
         <div
@@ -1269,11 +1691,37 @@
         </div>
         <% }); -%>
       </div>
+
+      <!-- Every monitor type, read from the product's own catalog -->
+      <% if (monitorTypeGroups.length > 0) { %>
+      <div class="mt-8 rounded-2xl bg-gray-950 p-6 text-white shadow-[0_24px_60px_-24px_rgba(16,24,40,0.4)] ring-1 ring-inset ring-white/10 sm:p-8" id="monitor-catalog">
+        <div class="flex flex-col gap-3 border-b border-white/10 pb-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p class="font-mono text-xs font-semibold uppercase tracking-wider text-emerald-400">Monitor catalog</p>
+            <h3 id="monitor-catalog-title" class="mt-1 text-xl font-semibold tracking-tight text-white"><%= monitorTypeCount %> monitor types. One incident model.</h3>
+            <p class="mt-1.5 max-w-2xl text-sm leading-6 text-gray-400">Every one of them can open an incident, page on-call and update a status page. Checks that need a probe run from global probes or from probes inside your own network.</p>
+          </div>
+          <a href="/product/monitoring" class="inline-flex flex-none items-center gap-1 text-sm font-semibold text-emerald-400 hover:text-emerald-300">Explore monitoring <span aria-hidden="true">&rarr;</span></a>
+        </div>
+        <div class="mt-6 grid grid-cols-1 gap-x-8 gap-y-6 sm:grid-cols-2 lg:grid-cols-4">
+          <% monitorTypeGroups.forEach(function (group) { -%>
+          <div>
+            <p class="font-mono text-[10.5px] font-semibold uppercase tracking-wider text-gray-500"><%= group.label %> <span class="text-gray-600">&middot; <%= group.types.length %></span></p>
+            <ul class="mt-2.5 flex flex-wrap gap-1.5">
+              <% group.types.forEach(function (typeName) { -%>
+              <li class="rounded-md bg-white/[0.06] px-2 py-1 text-xs font-medium text-gray-200 ring-1 ring-inset ring-white/10"><%= typeName %></li>
+              <% }); -%>
+            </ul>
+          </div>
+          <% }); -%>
+        </div>
+      </div>
+      <% } %>
     </div>
   </section>
 
   <!-- =========================================================================
-       9. DEPLOYMENT SOVEREIGNTY, OPEN SOURCE & AIR-GAPPED VAULT
+       11. OPEN SOURCE, SELF-HOSTED AND AIR-GAPPED
        ========================================================================= -->
   <section id="sovereignty" class="scroll-mt-16 relative isolate overflow-hidden bg-gray-950 py-20 sm:py-24" aria-labelledby="sovereignty-title">
     <div class="absolute inset-x-0 top-0 -z-10 h-[32rem] bg-[radial-gradient(50%_60%_at_25%_0%,rgba(16,185,129,0.16),transparent_70%),radial-gradient(45%_55%_at_80%_20%,rgba(99,102,241,0.12),transparent_70%)]" aria-hidden="true"></div>
@@ -1281,7 +1729,7 @@
     <div class="mx-auto max-w-6xl px-6 lg:px-8">
       <div class="flex flex-col gap-6 lg:flex-row lg:items-end lg:justify-between">
         <div class="max-w-3xl">
-          <!-- Lazy OneUptime 2.png preserved for ImageLoading.test.ts -->
+          <!-- Lazy OneUptime 2.png (ImageLoading.test.ts) -->
           <div class="mb-4 flex items-center gap-3">
             <div class="flex h-9 w-9 items-center justify-center rounded-lg bg-white p-1.5">
               <img class="h-6 w-6 object-contain" src="/img/OneUptimePNG/2.png" alt="OneUptime" width="24" height="24" loading="lazy" decoding="async">
@@ -1294,12 +1742,33 @@
           <p class="mt-4 text-base leading-7 text-gray-400">
             The core platform is open source under Apache 2.0, SAML and OIDC single sign-on included. Enterprise modules like SCIM, audit logs, team compliance, custom roles, and IP allowlists live in a separately licensed ee/ directory—all public on GitHub.
           </p>
+          <% if (openSourcePillar) { %>
+          <p class="mt-4 inline-flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg bg-white/[0.04] px-3 py-2 text-xs text-gray-400 ring-1 ring-inset ring-white/10">
+            <span class="font-semibold text-gray-200"><%= productConfig.productName %>:</span>
+            <span><%= openSourcePillar.competitorLabel %></span>
+          </p>
+          <% } %>
         </div>
 
-        <a href="https://github.com/oneuptime/oneuptime" target="_blank" rel="noopener noreferrer" class="inline-flex h-10 items-center gap-2 self-start rounded-lg bg-white/10 px-4 text-sm font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-white/15 lg:self-end">
-          <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" /></svg>
-          Inspect on GitHub
-        </a>
+        <div class="flex flex-col items-start gap-3 lg:items-end">
+          <a href="https://github.com/oneuptime/oneuptime" target="_blank" rel="noopener noreferrer" class="inline-flex h-10 items-center gap-2 rounded-lg bg-white/10 px-4 text-sm font-semibold text-white ring-1 ring-inset ring-white/15 transition-colors hover:bg-white/15">
+            <svg class="h-4 w-4" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path fill-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.531 1.032 1.531 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0112 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0022 12.017C22 6.484 17.522 2 12 2z" clip-rule="evenodd" /></svg>
+            Inspect on GitHub
+          </a>
+          <% if (githubStars || githubContributors || githubCommits) { %>
+          <dl class="flex flex-wrap items-center gap-x-4 gap-y-1 whitespace-nowrap font-mono text-xs text-gray-400 lg:flex-nowrap" id="compare-github-stats">
+            <% if (githubStars) { %>
+            <div class="flex items-center gap-1.5"><dt class="sr-only">GitHub stars</dt><svg class="h-3.5 w-3.5 text-amber-300" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" /></svg><dd><span class="font-semibold text-white"><%= githubStars %></span> stars</dd></div>
+            <% } %>
+            <% if (githubContributors) { %>
+            <div class="flex items-center gap-1.5"><dt class="sr-only">Contributors</dt><dd><span class="font-semibold text-white"><%= githubContributors %></span> contributors</dd></div>
+            <% } %>
+            <% if (githubCommits) { %>
+            <div class="flex items-center gap-1.5"><dt class="sr-only">Commits</dt><dd><span class="font-semibold text-white"><%= githubCommits %></span> commits</dd></div>
+            <% } %>
+          </dl>
+          <% } %>
+        </div>
       </div>
 
       <!-- Interactive 3-Mode Deploy Terminal -->
@@ -1375,111 +1844,9 @@
   </section>
 
   <!-- =========================================================================
-       10. ZERO-DOWNTIME MIGRATION
-       ========================================================================= -->
-  <% if (productConfig.migrationBenefits && productConfig.migrationBenefits.length > 0) { %>
-  <section id="migration" class="scroll-mt-16 border-b border-gray-200/70 bg-gray-50/70 py-20 sm:py-24" aria-labelledby="migration-title">
-    <div class="mx-auto max-w-6xl px-6 lg:px-8">
-      <div class="grid grid-cols-1 items-start gap-12 lg:grid-cols-12">
-        <div class="lg:col-span-5">
-          <p class="text-sm font-semibold text-emerald-600">Migration</p>
-          <h2 id="migration-title" class="mt-3 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
-            Switch from <%= productConfig.productName %> without downtime.
-          </h2>
-          <p class="mt-4 text-base leading-7 text-gray-600">
-            Move incrementally at your team's own pace. Dual-route alerts and OpenTelemetry pipelines in parallel, validate every workflow, and retire legacy tools cleanly with zero blind spots.
-          </p>
-
-          <ol class="mt-7 space-y-4 border-t border-gray-200 pt-6">
-            <li class="flex items-start gap-3">
-              <span class="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-gray-950 font-mono text-[11px] font-semibold text-white">1</span>
-              <span class="text-sm text-gray-700"><strong class="font-semibold text-gray-950">Connect in parallel:</strong> Point OpenTelemetry collectors, webhooks, and probes to OneUptime alongside <%= productConfig.productName %>.</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <span class="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-gray-950 font-mono text-[11px] font-semibold text-white">2</span>
-              <span class="text-sm text-gray-700"><strong class="font-semibold text-gray-950">Verify &amp; consolidate:</strong> Test on-call schedules, Slack/Teams war rooms, status pages, and AI investigations team by team.</span>
-            </li>
-            <li class="flex items-start gap-3">
-              <span class="flex h-6 w-6 flex-none items-center justify-center rounded-full bg-gray-950 font-mono text-[11px] font-semibold text-white">3</span>
-              <span class="text-sm text-gray-700"><strong class="font-semibold text-gray-950">Retire legacy sprawl:</strong> Cut over cleanly and manage monitors, policies, and dashboards as code via API or Terraform.</span>
-            </li>
-          </ol>
-
-          <div class="mt-8 flex flex-wrap gap-3">
-            <a href="/accounts/register" class="inline-flex h-11 items-center justify-center gap-2 rounded-lg bg-gray-950 px-5 text-sm font-semibold text-white transition-colors hover:bg-gray-800">
-              Start migrating free
-              <svg class="h-4 w-4" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3"></path></svg>
-            </a>
-            <a href="/enterprise/demo" class="inline-flex h-11 items-center justify-center rounded-lg bg-white px-5 text-sm font-semibold text-gray-900 shadow-sm ring-1 ring-inset ring-gray-300 transition-colors hover:bg-gray-50">
-              Talk to an engineer
-            </a>
-          </div>
-        </div>
-
-        <div class="lg:col-span-7">
-          <div class="rounded-2xl border border-gray-200 bg-white p-7 shadow-[0_1px_3px_rgba(16,24,40,0.06)] sm:p-8">
-            <p class="font-mono text-xs font-semibold uppercase tracking-wider text-gray-400">Migration checklist for <%= productConfig.productName %> teams</p>
-            <ul class="mt-5 space-y-4">
-              <% for (var m = 0; m < productConfig.migrationBenefits.length; m++) { %>
-              <li class="flex items-start gap-3.5">
-                <span class="mt-0.5 flex h-6 w-6 flex-none items-center justify-center rounded-full bg-emerald-50 ring-1 ring-inset ring-emerald-200">
-                  <svg class="h-3.5 w-3.5 text-emerald-600" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M16.704 4.153a.75.75 0 01.143 1.052l-8 10.5a.75.75 0 01-1.127.075l-4.5-4.5a.75.75 0 011.06-1.06l3.894 3.893 7.48-9.817a.75.75 0 011.05-.143z" clip-rule="evenodd" /></svg>
-                </span>
-                <span class="text-sm leading-6 text-gray-700"><%= productConfig.migrationBenefits[m] %></span>
-              </li>
-              <% } %>
-            </ul>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-  <% } %>
-
-  <!-- =========================================================================
-       11. VERIFIED CUSTOMER REVIEWS
-       ========================================================================= -->
-  <% if (reviewsList.length > 0) { %>
-  <section class="border-b border-gray-200/70 bg-white py-20 sm:py-24" aria-labelledby="compare-reviews-title">
-    <div class="mx-auto max-w-6xl px-6 lg:px-8">
-      <div class="max-w-3xl">
-        <p class="text-sm font-semibold text-emerald-600">Trusted by Engineering Leaders</p>
-        <h2 id="compare-reviews-title" class="mt-3 text-3xl font-semibold tracking-tight text-gray-950 sm:text-4xl">
-          What teams say after unifying on OneUptime.
-        </h2>
-      </div>
-
-      <div class="mt-10 grid grid-cols-1 gap-5 md:grid-cols-3">
-        <% reviewsList.forEach(function (rev) { -%>
-        <figure class="flex flex-col justify-between rounded-2xl border border-gray-200 bg-gray-50/50 p-6 shadow-[0_1px_2px_rgba(16,24,40,0.04)]">
-          <div>
-            <div class="flex items-center gap-0.5 text-amber-400" aria-label="5 out of 5 stars">
-              <% for (var s = 0; s < 5; s++) { -%>
-              <svg class="h-4 w-4 fill-current" viewBox="0 0 20 20" aria-hidden="true"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" /></svg>
-              <% } -%>
-            </div>
-            <blockquote class="mt-4 text-sm leading-6 text-gray-700">&ldquo;<%= rev.description %>&rdquo;</blockquote>
-          </div>
-          <figcaption class="mt-6 flex items-center justify-between gap-2 border-t border-gray-200/80 pt-4">
-            <div>
-              <div class="text-sm font-semibold text-gray-950"><%= rev.name %></div>
-              <div class="text-xs text-gray-500"><%= rev.title %><% if (rev.company) { %> &middot; <%= rev.company %><% } %></div>
-            </div>
-            <% if (rev.source) { %>
-            <span class="rounded-full bg-white px-2 py-0.5 text-[10px] font-medium text-gray-500 ring-1 ring-inset ring-gray-200"><%= rev.source %></span>
-            <% } %>
-          </figcaption>
-        </figure>
-        <% }); -%>
-      </div>
-    </div>
-  </section>
-  <% } %>
-
-  <!-- =========================================================================
        12. EDITORIAL 2-COLUMN FAQ
        ========================================================================= -->
-  <% if (productConfig.faq && productConfig.faq.length > 0) { %>
+  <% if (hasFaq) { %>
   <section id="compare-faq" class="scroll-mt-16 bg-white py-20 sm:py-24" aria-labelledby="compare-faq-title">
     <div class="mx-auto max-w-6xl px-6 lg:px-8">
       <div class="grid grid-cols-1 gap-12 lg:grid-cols-12 lg:gap-16">
@@ -1609,7 +1976,7 @@
       }
     }
 
-    // 2. Hero Executive Stage Toggle (6-Pillar Scorecard vs Stack Architecture)
+    // 2. Hero stage toggle (6-pillar scorecard vs stack architecture)
     const heroStageTabs = document.getElementById('hero-stage-tabs');
     if (heroStageTabs) {
       heroStageTabs.addEventListener('click', function (e) {
@@ -1633,7 +2000,7 @@
       });
     }
 
-    // 3. Sticky Competitor Switcher Popover + Live Search
+    // 3. Sticky competitor switcher popover + live search
     const switcherBtn = document.getElementById('competitor-switcher-btn');
     const switcherMenu = document.getElementById('competitor-switcher-menu');
     const switcherSearch = document.getElementById('switcher-search');
@@ -1678,7 +2045,7 @@
       }
     }
 
-    // 4. Scroll-Spy Highlight on Sticky Bar
+    // 4. Scroll-spy highlight on the sticky bar
     const spyNav = document.getElementById('compare-scrollspy-nav');
     if (spyNav && 'IntersectionObserver' in window) {
       const spyLinks = Array.from(spyNav.querySelectorAll('[data-spy-link]'));
@@ -1705,7 +2072,8 @@
       sections.forEach(function (sec) { observer.observe(sec); });
     }
 
-    // 5. Interactive 5-Stage Live Product Tour + Prev/Next + Dynamic Browser URL
+    // 5. Product tour: tabs, prev / next and the browser address. It opens on the
+    //    step that matters most to this kind of tool (the tab rendered selected).
     const tourTabs = document.getElementById('compare-tour-tabs');
     const tourUrlEl = document.getElementById('tour-browser-url');
     const tourCounterEl = document.getElementById('tour-counter');
@@ -1715,7 +2083,8 @@
     if (tourTabs) {
       const tabButtons = Array.from(tourTabs.querySelectorAll('[data-tour-tab]'));
       const stepIds = tabButtons.map(function (b) { return b.getAttribute('data-tour-tab'); });
-      let currentIdx = 0;
+      const pad = function (n) { return n < 10 ? '0' + n : String(n); };
+      let currentIdx = Math.max(0, tabButtons.findIndex(function (b) { return b.getAttribute('aria-selected') === 'true'; }));
 
       function selectTourStep(stepId) {
         const idx = stepIds.indexOf(stepId);
@@ -1745,7 +2114,7 @@
         });
 
         if (tourCounterEl) {
-          tourCounterEl.textContent = '0' + (currentIdx + 1) + ' / 0' + stepIds.length;
+          tourCounterEl.textContent = pad(currentIdx + 1) + ' / ' + pad(stepIds.length);
         }
 
         document.querySelectorAll('[data-tour-panel]').forEach(function (panel) {
@@ -1774,7 +2143,7 @@
       }
     }
 
-    // 6. Interactive OneUptime AI 3-Tab Workbench
+    // 6. OneUptime AI workbench tabs
     const aiTabs = document.getElementById('compare-ai-tabs');
     if (aiTabs) {
       aiTabs.addEventListener('click', function (e) {
@@ -1798,7 +2167,7 @@
       });
     }
 
-    // 7. Interactive "In Production" Scenario Theatre Tabs
+    // 7. "In production" scenario tabs
     const scenarioTabs = document.getElementById('scenario-tabs');
     if (scenarioTabs) {
       scenarioTabs.addEventListener('click', function (e) {
@@ -1828,7 +2197,7 @@
       });
     }
 
-    // 8. Interactive Capability Matrix (Category Tabs + Search + Differences-Only Toggle)
+    // 8. Capability matrix: category tabs, search and differences-only toggle
     const catTabs = document.getElementById('matrix-category-tabs');
     const diffToggle = document.getElementById('matrix-diff-toggle');
     const diffDot = document.getElementById('matrix-diff-dot');
@@ -1916,7 +2285,36 @@
       });
     }
 
-    // 9. Interactive 4-Pillar Platform Explorer Tabs
+    // 9. Import preview: ticking a row changes how many records the import creates
+    const importMock = document.querySelector('[data-import-mock]');
+    if (importMock) {
+      const importTotalEl = importMock.querySelector('[data-import-total]');
+      const importRows = Array.from(importMock.querySelectorAll('[data-import-row]'));
+      const updateImportTotal = function () {
+        let total = 0;
+        importRows.forEach(function (box) {
+          if (box.checked) total += parseInt(box.getAttribute('data-import-count') || '0', 10);
+        });
+        if (importTotalEl) importTotalEl.textContent = String(total);
+      };
+      importRows.forEach(function (box) { box.addEventListener('change', updateImportTotal); });
+    }
+
+    // 10. Copy buttons for the switch snippet
+    document.querySelectorAll('[data-copy-target]').forEach(function (copyBtn) {
+      copyBtn.addEventListener('click', function () {
+        const target = document.getElementById(copyBtn.getAttribute('data-copy-target'));
+        if (!target || !navigator.clipboard || !navigator.clipboard.writeText) return;
+        navigator.clipboard.writeText(target.textContent || '').then(function () {
+          const label = copyBtn.querySelector('[data-copy-label]');
+          if (!label) return;
+          label.textContent = 'Copied!';
+          setTimeout(function () { label.textContent = 'Copy'; }, 1800);
+        }, function () {});
+      });
+    });
+
+    // 11. Platform pillar tabs
     const pillarTabs = document.getElementById('platform-pillar-tabs');
     if (pillarTabs) {
       pillarTabs.addEventListener('click', function (e) {
@@ -1943,7 +2341,7 @@
       });
     }
 
-    // 10. Interactive 3-Mode Deploy Terminal & Copy Button
+    // 12. Deploy terminal tabs and copy button
     const deployTabs = document.getElementById('deploy-cmd-tabs');
     const deployCmdText = document.getElementById('deploy-cmd-text');
     const deployCopyBtn = document.getElementById('deploy-copy-btn');

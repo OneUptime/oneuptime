@@ -1,15 +1,8 @@
 import React from "react";
-import {
-  ActivityIndicator,
-  StyleSheet,
-  View,
-  type ViewStyle,
-} from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
+import { ActivityIndicator, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
 import {
   formatDuration,
   formatShiftTime,
@@ -35,15 +28,11 @@ interface OnCallStatusCardProps {
 type DutyState = "loading" | "error" | "on" | "off";
 
 interface DutyPalette {
-  surface: ViewStyle;
-  foreground: string;
-  secondary: string;
   eyebrowText: string;
   eyebrowBackground: string;
   dot: string;
   iconColor: string;
   iconBackground: string;
-  divider: string;
 }
 
 /*
@@ -137,78 +126,39 @@ export default function OnCallStatusCard({
   );
 
   /*
-   * On call is the hero gradient state. Light mode uses OneUptime royal indigo
-   * with white text (`textInverse`), while dark mode uses a calm deep
-   * midnight-indigo gradient with crisp pearl text (`textPrimary`) so 3 AM
-   * wakeups never flash a blinding pastel block.
+   * Every state sits on the same card. Being on call is said by the status
+   * chip and the icon in the on-call green, not by turning the whole card
+   * into a block of colour: at 3am a full-bleed indigo panel was the
+   * brightest thing on the phone, and it said no more than the chip does.
    */
-  const onHeroInk: string = theme.dark
-    ? colors.textPrimary
-    : colors.textInverse;
-  const elevatedSurface: ViewStyle = {
-    backgroundColor: colors.backgroundElevated,
-    borderWidth: 1,
-    borderColor: colors.borderSubtle,
-    ...elevation("card", theme.dark),
-  };
-
   const palettes: Record<DutyState, DutyPalette> = {
     on: {
-      surface: {
-        backgroundColor: theme.dark
-          ? colors.accentGradientMid
-          : colors.actionPrimary,
-        borderWidth: theme.dark ? 1 : 0,
-        borderColor: theme.dark
-          ? withAlpha(colors.actionPrimary, 0.4)
-          : undefined,
-        overflow: "hidden",
-        ...elevation("raised", theme.dark),
-        boxShadow: theme.dark
-          ? "0px 8px 24px rgba(46, 42, 120, 0.36)"
-          : "0px 10px 28px rgba(79, 70, 229, 0.28), 0px 2px 6px rgba(79, 70, 229, 0.16)",
-      },
-      foreground: onHeroInk,
-      secondary: withAlpha(onHeroInk, 0.86),
-      eyebrowText: onHeroInk,
-      eyebrowBackground: withAlpha(onHeroInk, 0.16),
-      dot: theme.dark ? colors.oncallActive : colors.textInverse,
-      iconColor: onHeroInk,
-      iconBackground: withAlpha(onHeroInk, 0.16),
-      divider: withAlpha(onHeroInk, 0.24),
+      eyebrowText: colors.oncallActive,
+      eyebrowBackground: colors.oncallActiveBg,
+      dot: colors.oncallActive,
+      iconColor: colors.oncallActive,
+      iconBackground: colors.oncallActiveBg,
     },
     off: {
-      surface: elevatedSurface,
-      foreground: colors.textPrimary,
-      secondary: colors.textSecondary,
       eyebrowText: colors.textSecondary,
       eyebrowBackground: colors.oncallInactiveBg,
       dot: colors.oncallInactive,
       iconColor: colors.oncallInactive,
       iconBackground: colors.oncallInactiveBg,
-      divider: colors.borderSubtle,
     },
     loading: {
-      surface: elevatedSurface,
-      foreground: colors.textPrimary,
-      secondary: colors.textSecondary,
       eyebrowText: colors.textSecondary,
       eyebrowBackground: colors.backgroundTertiary,
       dot: colors.textTertiary,
       iconColor: colors.actionPrimary,
       iconBackground: colors.cardAccent,
-      divider: colors.borderSubtle,
     },
     error: {
-      surface: elevatedSurface,
-      foreground: colors.textPrimary,
-      secondary: colors.textSecondary,
       eyebrowText: colors.statusWarning,
       eyebrowBackground: colors.statusWarningBg,
       dot: colors.statusWarning,
       iconColor: colors.statusWarning,
       iconBackground: colors.statusWarningBg,
-      divider: colors.borderSubtle,
     },
   };
   const palette: DutyPalette = palettes[state];
@@ -228,35 +178,22 @@ export default function OnCallStatusCard({
     <View
       testID="oncall-status-card"
       accessibilityLabel={`${headline}. ${subtitle}.`}
-      style={[
-        {
-          borderRadius: radius.lg,
-          padding: spacing.xl,
-        },
-        palette.surface,
-      ]}
+      style={{
+        borderRadius: radius.lg,
+        padding: spacing.xl,
+        backgroundColor: colors.backgroundElevated,
+        borderWidth: 1,
+        borderColor: colors.borderSubtle,
+        ...elevation("card", theme.dark),
+      }}
     >
-      {state === "on" ? (
-        <LinearGradient
-          testID="oncall-status-gradient"
-          pointerEvents="none"
-          colors={[
-            colors.accentGradientStart,
-            colors.accentGradientMid,
-            colors.accentGradientEnd,
-          ]}
-          start={{ x: 0, y: 0 }}
-          end={{ x: 1, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-      ) : null}
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
           gap: spacing.md,
-          marginBottom: spacing.lg,
+          marginBottom: spacing.md,
         }}
       >
         <View
@@ -266,20 +203,25 @@ export default function OnCallStatusCard({
             alignItems: "center",
             gap: spacing.xs + 2,
             paddingHorizontal: spacing.sm + 2,
-            paddingVertical: spacing.xs,
+            paddingVertical: 3,
             borderRadius: radius.pill,
             backgroundColor: palette.eyebrowBackground,
           }}
         >
           <View
             style={{
-              width: 8,
-              height: 8,
+              width: 7,
+              height: 7,
               borderRadius: 4,
               backgroundColor: palette.dot,
             }}
           />
-          <AppText variant="overline" color={palette.eyebrowText}>
+          <AppText
+            variant="caption"
+            weight="700"
+            color={palette.eyebrowText}
+            style={{ letterSpacing: 0.4 }}
+          >
             {eyebrow[state]}
           </AppText>
         </View>
@@ -301,17 +243,13 @@ export default function OnCallStatusCard({
           )}
         </View>
       </View>
-      <AppText
-        accessibilityRole="header"
-        variant="title"
-        color={palette.foreground}
-      >
+      <AppText accessibilityRole="header" variant="title2">
         {headline}
       </AppText>
       <AppText
-        variant={state === "on" || state === "off" ? "headline" : "callout"}
-        color={palette.secondary}
-        style={{ marginTop: spacing.xs + 2 }}
+        variant="callout"
+        tone="secondary"
+        style={{ marginTop: spacing.xs }}
       >
         {subtitle}
       </AppText>
@@ -333,29 +271,17 @@ export default function OnCallStatusCard({
             flexDirection: "row",
             flexWrap: "wrap",
             gap: spacing.xxl,
-            paddingTop: spacing.lg,
+            paddingTop: spacing.md,
             marginTop: spacing.lg,
             borderTopWidth: 1,
-            borderTopColor: palette.divider,
+            borderTopColor: colors.borderSubtle,
           }}
         >
           {handoffAtLabel ? (
-            <MetaColumn
-              iconName="log-out-outline"
-              label="Handoff"
-              value={handoffAtLabel}
-              labelColor={palette.secondary}
-              valueColor={palette.foreground}
-            />
+            <MetaColumn label="Handoff" value={handoffAtLabel} />
           ) : null}
           {nextShiftAtLabel ? (
-            <MetaColumn
-              iconName="calendar-outline"
-              label="Next shift"
-              value={nextShiftAtLabel}
-              labelColor={palette.secondary}
-              valueColor={palette.foreground}
-            />
+            <MetaColumn label="Next shift" value={nextShiftAtLabel} />
           ) : null}
         </View>
       ) : null}
@@ -364,34 +290,18 @@ export default function OnCallStatusCard({
 }
 
 function MetaColumn({
-  iconName,
   label,
   value,
-  labelColor,
-  valueColor,
 }: {
-  iconName: keyof typeof Ionicons.glyphMap;
   label: string;
   value: string;
-  labelColor: string;
-  valueColor: string;
 }): React.JSX.Element {
   return (
-    <View style={{ flex: 1, minWidth: 110, gap: spacing.xs }}>
-      <View
-        style={{ flexDirection: "row", alignItems: "center", gap: spacing.xs }}
-      >
-        <Ionicons name={iconName} size={13} color={labelColor} />
-        <AppText variant="overline" color={labelColor}>
-          {label}
-        </AppText>
-      </View>
-      <AppText
-        variant="callout"
-        weight="600"
-        color={valueColor}
-        style={{ fontVariant: ["tabular-nums"] }}
-      >
+    <View style={{ flex: 1, minWidth: 110, gap: 2 }}>
+      <AppText variant="footnote" tone="secondary">
+        {label}
+      </AppText>
+      <AppText variant="headline" style={{ fontVariant: ["tabular-nums"] }}>
         {value}
       </AppText>
     </View>

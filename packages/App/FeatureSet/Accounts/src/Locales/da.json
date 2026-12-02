@@ -335,6 +335,7 @@
     "closed": "Lukket",
     "conversation": "Samtale",
     "noMessages": "Ingen beskeder endnu. Når du eller teamet skriver, vises beskederne her.",
+    "stateChanged": "Status ændret til {{state}}",
     "you": "Dig",
     "theTeam": "Teamet",
     "messageLabel": "Besked",
@@ -342,7 +343,7 @@
     "send": "Send",
     "replyFailed": "Din besked kunne ikke sendes. Prøv igen om et par minutter.",
     "people": "Personer, der følger",
-    "peopleDescription": "Alle her kan åbne denne anmodning og får en e-mail, når nogen skriver.",
+    "peopleDescription": "Alle her kan åbne denne anmodning og får en e-mail, når nogen skriver, eller dens status ændres.",
     "submitter": "Sendte formularen",
     "addPerson": "Tilføj en person",
     "personEmail": "E-mail",
@@ -808,5 +809,10 @@
     "note": "Bemærk",
     "tip": "Tip",
     "warning": "Advarsel"
-  }
+  },
+  "Video": "Video",
+  "Unable to play video.": "Kan ikke afspille videoen.",
+  "Open video": "Åbn video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

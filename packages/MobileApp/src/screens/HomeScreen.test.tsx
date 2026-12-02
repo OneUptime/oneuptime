@@ -229,6 +229,61 @@ jest.mock("../hooks/useHomeUrgentItems", () => {
   };
 });
 
+/*
+ * The recent lists a search typed on Home reads. Home asks for them only
+ * while a search is up, so the rest of this suite never reaches them.
+ */
+const mockSearchIncidents: { current: Array<Record<string, unknown>> } = {
+  current: [],
+};
+const mockSearchAlerts: { current: Array<Record<string, unknown>> } = {
+  current: [],
+};
+const mockSearchMonitors: { current: Array<Record<string, unknown>> } = {
+  current: [],
+};
+
+function mockSearchList(items: Array<Record<string, unknown>>): {
+  items: Array<Record<string, unknown>>;
+  isLoading: boolean;
+  isError: boolean;
+  refetch: () => Promise<void>;
+} {
+  return {
+    items,
+    isLoading: false,
+    isError: false,
+    refetch: async () => {
+      return undefined;
+    },
+  };
+}
+
+jest.mock("../hooks/useAllProjectIncidents", () => {
+  return {
+    DEFAULT_LIST_FETCH_LIMIT: 100,
+    useAllProjectIncidents: () => {
+      return mockSearchList(mockSearchIncidents.current);
+    },
+  };
+});
+
+jest.mock("../hooks/useAllProjectAlerts", () => {
+  return {
+    useAllProjectAlerts: () => {
+      return mockSearchList(mockSearchAlerts.current);
+    },
+  };
+});
+
+jest.mock("../hooks/useAllProjectMonitors", () => {
+  return {
+    useAllProjectMonitors: () => {
+      return mockSearchList(mockSearchMonitors.current);
+    },
+  };
+});
+
 jest.mock("../hooks/useNow", () => {
   return {
     useNow: () => {
@@ -1110,19 +1165,55 @@ describe("Service health and grouped event rows", () => {
       <HomeScreen />,
     );
 
+    /*
+     * A row's count sits in the quiet grey the system's lists give a value,
+     * so the one that deserves a second look is the only one in colour.
+     */
     expect(
-      flatStyle(screen.getByTestId("home-row-monitor-issues-count")).color,
-    ).toBe(lightColors.statusError);
+      flatStyle(screen.getByTestId("home-row-monitor-issues-count")),
+    ).toMatchObject({ color: lightColors.statusError, fontWeight: "600" });
     expect(
       flatStyle(screen.getByTestId("home-row-all-monitors-count")).color,
-    ).toBe(lightColors.textPrimary);
+    ).toBe(lightColors.textSecondary);
 
     mockCounts.current = countsWith({ inoperationalMonitorCount: 0 });
     await view.rerender(<HomeScreen />);
 
     expect(
       flatStyle(screen.getByTestId("home-row-monitor-issues-count")).color,
-    ).toBe(lightColors.textPrimary);
+    ).toBe(lightColors.textSecondary);
+  });
+
+  test("a row's icon is grey, unless its count is one that needs a look", async () => {
+    const view: Awaited<ReturnType<typeof render>> = await render(
+      <HomeScreen />,
+    );
+
+    /*
+     * A list of icons in five colours read as five warnings. Only a row
+     * whose count deserves a second look colours its icon, with its count.
+     */
+    function iconTint(testID: string): string | undefined {
+      const glyph: RenderedElement = within(
+        screen.getByTestId(`${testID}-icon`),
+      ).getByText(/./);
+      return flatStyle(glyph).color as string | undefined;
+    }
+
+    expect(iconTint("home-row-monitor-issues")).toBe(lightColors.statusError);
+    for (const testID of [
+      "home-row-all-monitors",
+      "home-row-disabled-monitors",
+      "home-row-incident-episodes",
+      "home-row-alert-episodes",
+    ]) {
+      expect(iconTint(testID)).toBe(lightColors.textSecondary);
+    }
+
+    mockCounts.current = countsWith({ inoperationalMonitorCount: 0 });
+    await view.rerender(<HomeScreen />);
+
+    expect(iconTint("home-row-monitor-issues")).toBe(lightColors.textSecondary);
   });
 
   test("unknown counts in rows are muted placeholders", async () => {
@@ -1257,16 +1348,27 @@ describe("Home in light and dark appearance", () => {
     });
   });
 
-  test("an active tile's border is a translucent tint of its accent, not a light hex", async () => {
+  test("an active tile stays an ordinary card: its colour is in the count and the dot", async () => {
+    /*
+     * A tinted wash, a coloured top bar and a coloured border made a busy
+     * night look like an alarm panel. The tile keeps the card's hairline,
+     * and the verdict is carried by the two things that say it.
+     */
     await renderInTheme("dark");
 
-    const border: unknown = flatStyle(
-      screen.getByTestId("home-tile-incidents"),
-    ).borderColor;
-    expect(border).toMatch(/^rgba\(255, 138, 128, 0\.5\)$/);
-    expect(flatStyle(screen.getByTestId("home-tile-alerts")).borderColor).toBe(
-      darkColors.borderSubtle,
-    );
+    for (const tile of ["home-tile-incidents", "home-tile-alerts"]) {
+      expect(screen.getByTestId(tile)).toHaveStyle({
+        backgroundColor: darkColors.backgroundElevated,
+        borderColor: darkColors.borderSubtle,
+      });
+    }
+    expect(
+      flatStyle(screen.getByTestId("home-tile-incidents-count")).color,
+    ).toBe(darkColors.severityCritical);
+    expect(
+      flatStyle(screen.getByTestId("home-tile-incidents-status-dot"))
+        .backgroundColor,
+    ).toBe(darkColors.severityCritical);
   });
 
   test("a light device inside the same provider keeps the light palette", async () => {
@@ -1455,7 +1557,7 @@ describe("Security cases on Home", () => {
       "home-row-security-cases-count",
     );
     expect(count.props.children).toBe("0");
-    expect(flatStyle(count).color).toBe(lightColors.textPrimary);
+    expect(flatStyle(count).color).toBe(lightColors.textSecondary);
   });
 
   test.each([
@@ -1628,6 +1730,48 @@ describe("Home half open on a table", () => {
     );
     expect(within(onCall).getByText("On-Call")).toBeTruthy();
     expect(within(onCall).getByTestId("home-oncall-card")).toBeTruthy();
+  });
+
+  test("Needs response now lies below the fold, under the hand, and leaves the counts and on-call card above it", async () => {
+    mockUrgentItems.current = [
+      {
+        kind: "incident",
+        id: "inc-42",
+        projectId: "proj-1",
+        number: "INC-42",
+        title: "Checkout API 500s",
+        stateName: "Created",
+        stateColor: "#ef4444",
+        isAcknowledged: false,
+        severityName: "Critical",
+        severityColor: "#b42318",
+      },
+    ];
+    try {
+      const size: { width: number; height: number } = {
+        width: 412,
+        height: 914,
+      };
+      await renderFolded(
+        size,
+        createTestPostureSource(tabletopReport(size, 457)),
+      );
+
+      const above: ReturnType<typeof screen.getByTestId> =
+        screen.getByTestId("home-above-fold");
+      const below: ReturnType<typeof screen.getByTestId> =
+        screen.getByTestId("home-below-fold");
+      expect(within(below).getByTestId("home-urgent-section")).toBeTruthy();
+      expect(within(below).getByText("Checkout API 500s")).toBeTruthy();
+      expect(within(above).queryByTestId("home-urgent-section")).toBeNull();
+      expect(within(above).getByTestId("home-tile-incidents")).toBeTruthy();
+      expect(within(above).getByTestId("home-oncall-card")).toBeTruthy();
+      // It leads the half, so it needs no gap above it of its own.
+      expect(styleOf("home-urgent-section")).toMatchObject({ marginTop: 0 });
+      expect(within(below).getByTestId("home-service-health")).toBeTruthy();
+    } finally {
+      mockUrgentItems.current = [];
+    }
   });
 
   test("a Galaxy Z Flip half open: one column in each half, and no extra heading", async () => {
@@ -2030,5 +2174,175 @@ describe("Command-center upgrades on Home", () => {
     await render(<HomeScreen />);
 
     expect(screen.queryByTestId("home-row-scheduled-maintenance")).toBeNull();
+  });
+});
+
+describe("Searching from Home", () => {
+  const RED: { r: number; g: number; b: number } = { r: 192, g: 38, b: 28 };
+
+  beforeEach(() => {
+    mockProjects.current = [makeProject()];
+    mockProjectLoadError.current = null;
+    mockOnCall.current = onCallOnDuty();
+    mockColorScheme.current = "light";
+    mockCounts.current = countsWith({ incidentCount: 1, monitorCount: 2 });
+    mockSearchIncidents.current = [
+      {
+        projectId: "project-1",
+        projectName: "Aurora Production",
+        item: {
+          _id: "incident-1",
+          title: "Checkout API latency above threshold",
+          incidentNumber: 1042,
+          incidentNumberWithPrefix: "INC-1042",
+          declaredAt: "2026-12-02T10:00:00.000Z",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          currentIncidentState: { name: "Investigating", color: RED },
+          incidentSeverity: { _id: "sev", name: "Critical", color: RED },
+          monitors: [],
+        },
+      },
+    ];
+    mockSearchAlerts.current = [
+      {
+        projectId: "project-1",
+        projectName: "Aurora Production",
+        item: {
+          _id: "alert-1",
+          title: "Checkout error rate above 2%",
+          alertNumber: 208,
+          alertNumberWithPrefix: "ALT-208",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          currentAlertState: { name: "Acknowledged", color: RED },
+          alertSeverity: { _id: "sev", name: "Warning", color: RED },
+          monitor: null,
+        },
+      },
+    ];
+    mockSearchMonitors.current = [
+      {
+        projectId: "project-1",
+        projectName: "Aurora Production",
+        item: {
+          _id: "monitor-1",
+          name: "Checkout API",
+          monitorType: "Website",
+          firstMeasuredAt: "2026-11-01T00:00:00.000Z",
+          createdAt: "2026-11-01T00:00:00.000Z",
+          currentMonitorStatus: {
+            name: "Operational",
+            color: { r: 8, g: 122, b: 74 },
+            isOperationalState: true,
+          },
+        },
+      },
+    ];
+  });
+
+  afterEach(() => {
+    resetProductsOffOnServer();
+    jest.restoreAllMocks();
+  });
+
+  // Hidden, the overview is out of the screen reader's way as well.
+  function overviewDisplay(): unknown {
+    return StyleSheet.flatten(
+      screen.getByTestId("home-columns", { includeHiddenElements: true }).props
+        .style,
+    ).display;
+  }
+
+  test("the field under the title names what it searches", async () => {
+    await render(<HomeScreen />);
+
+    expect(
+      screen.getByLabelText("Search incidents, alerts and monitors"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("global-search-results")).toBeNull();
+    expect(overviewDisplay()).toBe("flex");
+  });
+
+  test("a search takes the overview's place, and clearing it brings the overview back", async () => {
+    await render(<HomeScreen />);
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "checkout");
+
+    expect(screen.getByTestId("global-search-results")).toBeTruthy();
+    expect(
+      screen.getByText("Checkout API latency above threshold"),
+    ).toBeTruthy();
+    expect(screen.getByText("Checkout error rate above 2%")).toBeTruthy();
+    expect(screen.getByText("Checkout API")).toBeTruthy();
+    expect(overviewDisplay()).toBe("none");
+    expect(screen.queryByTestId("home-columns")).toBeNull();
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "");
+
+    expect(screen.queryByTestId("global-search-results")).toBeNull();
+    expect(overviewDisplay()).toBe("flex");
+  });
+
+  test("spaces alone are not a search", async () => {
+    await render(<HomeScreen />);
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "   ");
+
+    expect(screen.queryByTestId("global-search-results")).toBeNull();
+    expect(overviewDisplay()).toBe("flex");
+  });
+
+  test("a result opens its record where the Inbox and Monitors tabs keep it", async () => {
+    await render(<HomeScreen />);
+    await fireEvent.changeText(screen.getByTestId("home-search"), "checkout");
+
+    await fireEvent.press(
+      screen.getByTestId("global-search-result-incident-incident-1"),
+    );
+    expect(mockNavigate).toHaveBeenLastCalledWith("Inbox", {
+      screen: "IncidentDetail",
+      params: { incidentId: "incident-1", projectId: "project-1" },
+    });
+
+    await fireEvent.press(
+      screen.getByTestId("global-search-result-alert-alert-1"),
+    );
+    expect(mockNavigate).toHaveBeenLastCalledWith("Inbox", {
+      screen: "AlertDetail",
+      params: { alertId: "alert-1", projectId: "project-1" },
+    });
+
+    await fireEvent.press(
+      screen.getByTestId("global-search-result-monitor-monitor-1"),
+    );
+    expect(mockNavigate).toHaveBeenLastCalledWith("Monitors", {
+      screen: "MonitorDetail",
+      initial: false,
+      params: { monitorId: "monitor-1", projectId: "project-1" },
+    });
+    expect(mockLightImpact).toHaveBeenCalled();
+  });
+
+  test("a tap on a result is not spent closing the keyboard", async () => {
+    await render(<HomeScreen />);
+
+    expect(
+      screen.getByTestId("home-scroll").props.keyboardShouldPersistTaps,
+    ).toBe("handled");
+  });
+
+  test("with Monitors off on the server, the field and its results leave monitors out", async () => {
+    jest
+      .spyOn(ServerProductsApi, "fetchProductsOffOnServer")
+      .mockResolvedValue(new Set([AppProduct.Monitors]));
+    await loadProductsOffOnServer("project-1");
+
+    await render(<HomeScreen />);
+
+    expect(screen.getByLabelText("Search incidents and alerts")).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "checkout");
+
+    expect(screen.queryByTestId("global-search-monitors")).toBeNull();
+    expect(screen.getByTestId("global-search-incidents")).toBeTruthy();
   });
 });

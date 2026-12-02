@@ -26,7 +26,6 @@ import { useTheme } from "../theme";
 import { elevation, radius, spacing } from "../theme/tokens";
 import { withAlpha } from "../utils/color";
 import AppText from "../components/AppText";
-import IconBadge from "../components/IconBadge";
 import ListFilters from "../components/ListFilters";
 import ListSortButton, { type SortOption } from "../components/ListSortButton";
 import ListLoadMoreFooter from "../components/ListLoadMoreFooter";
@@ -104,7 +103,7 @@ interface MonitorCounts {
 interface HealthTileProps {
   label: string;
   count: number;
-  iconName: keyof typeof Ionicons.glyphMap;
+  /** The status colour of the dot beside the label. */
   color: string;
   /** Draw a non-zero count in `color`, for the tile that needs attention. */
   emphasize?: boolean;
@@ -117,11 +116,14 @@ interface HealthTileProps {
  * One figure of the fleet summary. Each tile doubles as a direct filter toggle
  * while remaining a single accessibility element ("Has issues: 3") so screen
  * readers hear the count and label together.
+ *
+ * The figure is the tile: a small status dot names the group, and only a
+ * count of monitors with issues takes a colour. Selected, the tile takes the
+ * soft accent fill every other selected filter in the app uses.
  */
 function HealthTile({
   label,
   count,
-  iconName,
   color,
   emphasize = false,
   selected = false,
@@ -152,7 +154,17 @@ function HealthTile({
     </AppText>
   );
 
-  const isEmphasized: boolean = emphasize && count > 0;
+  const dot: React.JSX.Element = (
+    <View
+      testID={`monitor-summary-${label}-dot`}
+      style={{
+        width: 8,
+        height: 8,
+        borderRadius: 4,
+        backgroundColor: color,
+      }}
+    />
+  );
 
   return (
     <Pressable
@@ -172,55 +184,42 @@ function HealthTile({
           flex: stacked ? undefined : 1,
           flexDirection: stacked ? "row" : "column",
           alignItems: stacked ? "center" : "flex-start",
-          gap: stacked ? spacing.md : spacing.xs + 2,
+          gap: stacked ? spacing.md : spacing.xxs,
           padding: spacing.md,
           borderRadius: radius.lg,
-          overflow: "hidden",
-          borderWidth: selected ? 2 : 1,
-          borderColor: selected ? color : theme.colors.borderSubtle,
-          backgroundColor: selected
-            ? withAlpha(color, theme.dark ? 0.16 : 0.08)
-            : pressed
-              ? theme.colors.backgroundTertiary
+          borderWidth: 1,
+          borderColor: selected
+            ? theme.colors.actionPrimary
+            : theme.colors.borderSubtle,
+          backgroundColor: pressed
+            ? theme.colors.backgroundTertiary
+            : selected
+              ? theme.colors.cardAccent
               : theme.colors.backgroundElevated,
           ...elevation("card", theme.dark),
         };
       }}
     >
-      {selected || isEmphasized ? (
-        <View
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 2.5,
-            backgroundColor: color,
-          }}
-        />
-      ) : null}
       {stacked ? (
         <>
-          <IconBadge name={iconName} color={color} size="sm" />
+          {dot}
           {labelText}
           {countText}
         </>
       ) : (
         <>
+          {countText}
           <View
             style={{
               flexDirection: "row",
               alignItems: "center",
-              justifyContent: "space-between",
-              width: "100%",
-              gap: spacing.xs,
+              gap: spacing.xs + 2,
+              maxWidth: "100%",
             }}
           >
-            <IconBadge name={iconName} color={color} size="sm" />
-            {countText}
+            {dot}
+            {labelText}
           </View>
-          {labelText}
         </>
       )}
     </Pressable>
@@ -256,7 +255,6 @@ function MonitorSummary({
       <HealthTile
         label="Healthy"
         count={counts.operational}
-        iconName="checkmark-circle"
         color={theme.colors.statusSuccess}
         selected={selectedFilter === "operational"}
         stacked={stacked}
@@ -267,7 +265,6 @@ function MonitorSummary({
       <HealthTile
         label="Has issues"
         count={counts.inoperational}
-        iconName="alert-circle"
         color={theme.colors.statusError}
         emphasize
         selected={selectedFilter === "issues"}
@@ -279,8 +276,7 @@ function MonitorSummary({
       <HealthTile
         label="Disabled"
         count={counts.disabled}
-        iconName="pause-circle"
-        color={theme.colors.textSecondary}
+        color={theme.colors.textTertiary}
         selected={selectedFilter === "disabled"}
         stacked={stacked}
         onPress={() => {
@@ -297,17 +293,6 @@ const sectionTones: Record<MonitorSection["kind"], StatusTone> = {
   notChecked: "info",
   disabled: "neutral",
   operational: "success",
-};
-
-const sectionIcons: Record<
-  MonitorSection["kind"],
-  keyof typeof Ionicons.glyphMap
-> = {
-  issues: "alert-circle",
-  unknown: "help-circle",
-  notChecked: "hourglass",
-  disabled: "pause-circle",
-  operational: "checkmark-circle",
 };
 
 function MonitorSectionHeader({
@@ -343,11 +328,6 @@ function MonitorSectionHeader({
         backgroundColor: theme.colors.backgroundPrimary,
       }}
     >
-      <Ionicons
-        name={sectionIcons[kind]}
-        size={18}
-        color={kind === "disabled" ? theme.colors.textTertiary : tone.text}
-      />
       <AppText
         accessibilityRole="header"
         variant="headline"
@@ -361,17 +341,17 @@ function MonitorSectionHeader({
       <View
         testID={`monitor-section-${kind}-count`}
         style={{
-          minWidth: 24,
+          minWidth: 22,
           alignItems: "center",
-          paddingHorizontal: spacing.sm,
-          paddingVertical: spacing.xxs,
+          paddingHorizontal: spacing.sm - 2,
+          paddingVertical: 1,
           borderRadius: radius.pill,
           backgroundColor: tone.background,
         }}
       >
         <AppText
           variant="caption"
-          weight="700"
+          weight="600"
           color={tone.text}
           style={{ fontVariant: ["tabular-nums"] }}
         >
@@ -756,25 +736,22 @@ export default function MonitorsScreen(): React.JSX.Element {
             paddingHorizontal: spacing.md,
             paddingVertical: spacing.xs + 2,
             borderRadius: radius.pill,
-            borderWidth: 1,
-            borderColor:
-              maintenanceSummary.ongoingCount > 0
-                ? withAlpha(theme.colors.statusInfo, theme.dark ? 0.55 : 0.4)
-                : theme.colors.borderSubtle,
             backgroundColor: pressed
-              ? theme.colors.backgroundTertiary
-              : maintenanceSummary.ongoingCount > 0
-                ? withAlpha(theme.colors.statusInfo, theme.dark ? 0.16 : 0.08)
-                : theme.colors.backgroundElevated,
+              ? withAlpha(theme.colors.actionPrimary, theme.dark ? 0.24 : 0.14)
+              : theme.colors.cardAccent,
           };
         }}
       >
         <Ionicons
           name="calendar-outline"
           size={16}
-          color={theme.colors.statusInfo}
+          color={theme.colors.actionPrimary}
         />
-        <AppText variant="subhead" weight="600">
+        <AppText
+          variant="subhead"
+          weight="600"
+          color={theme.colors.actionPrimary}
+        >
           Maintenance
         </AppText>
         {maintenanceSummary.totalActiveCount > 0 ? (
@@ -785,13 +762,13 @@ export default function MonitorsScreen(): React.JSX.Element {
               paddingHorizontal: 6,
               paddingVertical: 1,
               borderRadius: radius.pill,
-              backgroundColor: theme.colors.statusInfo,
+              backgroundColor: theme.colors.actionPrimary,
               alignItems: "center",
             }}
           >
             <AppText
               variant="caption"
-              weight="700"
+              weight="600"
               color={theme.colors.textInverse}
               style={{ fontVariant: ["tabular-nums"] }}
             >

@@ -28,7 +28,7 @@ export default function SearchField({
       style={{
         flexDirection: "row",
         alignItems: "center",
-        minHeight: 48,
+        minHeight: 44,
         borderRadius: radius.md,
         backgroundColor: theme.colors.backgroundElevated,
         borderWidth: focused ? 2 : 1,
@@ -40,7 +40,7 @@ export default function SearchField({
     >
       <Ionicons
         name="search"
-        size={18}
+        size={17}
         color={focused ? theme.colors.actionPrimary : theme.colors.textTertiary}
       />
       <TextInput
@@ -68,7 +68,7 @@ export default function SearchField({
           minWidth: 0,
           color: theme.colors.textPrimary,
           paddingHorizontal: spacing.sm + 2,
-          paddingVertical: spacing.md,
+          paddingVertical: spacing.sm + 2,
         }}
       />
       {value.length > 0 ? (

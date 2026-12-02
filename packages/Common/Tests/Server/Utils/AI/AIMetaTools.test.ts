@@ -401,6 +401,39 @@ describe("query_ai_insights", () => {
     expect(result.widget).toBeUndefined();
   });
 
+  test("fetches one specific insight by insightId with full detailMarkdown, ignoring lookbackDays", async () => {
+    const insight: AIInsight = buildInsight();
+    insight.detailMarkdown = "Observed p99 latency jump from 120ms to 890ms.";
+    const countSpy: jest.SpyInstance = jest
+      .spyOn(AIInsightService, "countBy")
+      .mockResolvedValue(new PositiveNumber(1) as never);
+    const findBySpy: jest.SpyInstance = jest
+      .spyOn(AIInsightService, "findBy")
+      .mockResolvedValue([insight] as never);
+
+    const insightId: string = insight.id!.toString();
+    const result: ToolExecutionResult = await QueryAIInsightsTool.execute(
+      { insightId },
+      ctx,
+    );
+
+    expect(result.rowCount).toBe(1);
+    expect(result.dataForLlm).toContain(
+      "Observed p99 latency jump from 120ms to 890ms.",
+    );
+
+    const countQuery: JSONObject = (countSpy.mock.calls[0]?.[0] as JSONObject)[
+      "query"
+    ] as JSONObject;
+    expect(countQuery["projectId"]).toEqual(ctx.projectId);
+    expect(String(countQuery["_id"])).toBe(insightId);
+    expect(countQuery["lastSeenAt"]).toBeUndefined();
+
+    const findArgs: JSONObject = findBySpy.mock.calls[0]?.[0] as JSONObject;
+    expect((findArgs["select"] as JSONObject)["detailMarkdown"]).toBe(true);
+    expect(findArgs["limit"]).toBe(1);
+  });
+
   test("required permissions derive from the AIInsight read ACL", () => {
     expect(QueryAIInsightsTool.requiredPermissions.length).toBeGreaterThan(0);
   });

@@ -277,8 +277,8 @@ describe("Invite User from the address (#7035)", () => {
     expect(within(modal).getByText("Invite New User")).toBeInTheDocument();
     await waitFor(() => {
       expect(
-        within(modal).queryByRole("button", { name: "Team" }),
-      ).toHaveTextContent("Members");
+        within(modal).getByRole("button", { name: "Remove Members" }),
+      ).toBeInTheDocument();
     });
     // Still asked for while it is open: a reload opens it again.
     expect(window.location.search).toBe("?create=1");
@@ -311,7 +311,7 @@ describe("Invite User from the address (#7035)", () => {
     expect(window.history.length).toBe(historyLength);
   });
 
-  test("inviting someone takes it off before the new member's page opens", async () => {
+  test("inviting someone takes create=1 off the address and stays on the Users list without force-navigating away", async () => {
     goTo(`${USERS_PATH}?create=1`);
     renderPage();
     const modal: HTMLElement = await inviteDialog();
@@ -327,12 +327,10 @@ describe("Invite User from the address (#7035)", () => {
     });
 
     await waitFor(() => {
-      expect(navigateMock).toHaveBeenCalledTimes(1);
+      expect(screen.queryByTestId("modal")).toBeNull();
     });
-    expect(String(navigateMock.mock.calls[0]![0])).toBe(
-      `/dashboard/project/users/${NEW_USER_ID}`,
-    );
-    expect(searchWhenNavigated).toEqual([""]);
+    expect(window.location.search).toBe("");
+    expect(navigateMock).not.toHaveBeenCalled();
   });
 
   test("someone who may not invite sees the list, with nothing opened", async () => {

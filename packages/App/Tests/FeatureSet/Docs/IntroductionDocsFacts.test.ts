@@ -4148,7 +4148,12 @@ describe("Your Account", () => {
       { title: "Basic", items: ["Overview", "Profile Picture"] },
       {
         title: "Security",
-        items: ["Password Management", "Passkeys", "Two-factor authentication"],
+        items: [
+          "Password Management",
+          "Passkeys",
+          "Two-factor authentication",
+          "Active Sessions",
+        ],
       },
       { title: "Danger Zone", items: ["Delete Account"] },
     ]);

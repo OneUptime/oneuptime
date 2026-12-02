@@ -335,6 +335,7 @@
     "closed": "Stängd",
     "conversation": "Konversation",
     "noMessages": "Inga meddelanden ännu. När du eller teamet skriver visas meddelandena här.",
+    "stateChanged": "Status ändrad till {{state}}",
     "you": "Du",
     "theTeam": "Teamet",
     "messageLabel": "Meddelande",
@@ -342,7 +343,7 @@
     "send": "Skicka",
     "replyFailed": "Ditt meddelande kunde inte skickas. Försök igen om några minuter.",
     "people": "Personer som följer",
-    "peopleDescription": "Alla här kan öppna den här förfrågan och får ett mejl när någon skriver.",
+    "peopleDescription": "Alla här kan öppna den här förfrågan och får ett mejl när någon skriver eller dess status ändras.",
     "submitter": "Skickade formuläret",
     "addPerson": "Lägg till en person",
     "personEmail": "E-post",
@@ -808,5 +809,10 @@
     "note": "Obs",
     "tip": "Tips",
     "warning": "Varning"
-  }
+  },
+  "Video": "Video",
+  "Unable to play video.": "Det går inte att spela upp videon.",
+  "Open video": "Öppna video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]"
 }

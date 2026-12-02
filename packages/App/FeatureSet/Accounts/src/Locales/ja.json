@@ -335,6 +335,7 @@
     "closed": "クローズ",
     "conversation": "やり取り",
     "noMessages": "まだメッセージはありません。あなたかチームが書き込むと、ここに表示されます。",
+    "stateChanged": "ステータスが「{{state}}」に変わりました",
     "you": "あなた",
     "theTeam": "チーム",
     "messageLabel": "メッセージ",
@@ -342,7 +343,7 @@
     "send": "送信",
     "replyFailed": "メッセージを送信できませんでした。数分後にもう一度お試しください。",
     "people": "フォローしている人",
-    "peopleDescription": "ここにいる全員がこのリクエストを開くことができ、誰かが書き込むとメールが届きます。",
+    "peopleDescription": "ここにいる全員がこのリクエストを開くことができ、誰かが書き込んだときやステータスが変わったときにメールが届きます。",
     "submitter": "フォームを送信",
     "addPerson": "人を追加",
     "personEmail": "メール",
@@ -808,5 +809,10 @@
     "note": "注記",
     "tip": "ヒント",
     "warning": "警告"
-  }
+  },
+  "Video": "動画",
+  "Unable to play video.": "動画を再生できません。",
+  "Open video": "動画を開く",
+  "[video: {{alt}}]": "[動画: {{alt}}]",
+  "[video]": "[動画]"
 }

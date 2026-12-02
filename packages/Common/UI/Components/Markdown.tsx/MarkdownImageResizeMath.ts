@@ -3,6 +3,12 @@ import {
   MIN_INTERACTIVE_IMAGE_WIDTH_PX,
   clampMarkdownImageWidth,
 } from "../../../Utils/Markdown/MarkdownImageSize";
+import {
+  MARKDOWN_UPLOADING_URL_PREFIX,
+  MARKDOWN_VIDEO_ATTR,
+  MARKDOWN_VIDEO_SRC_ATTR,
+  MARKDOWN_VIDEO_UPLOADING_ATTR,
+} from "../../../Utils/Markdown/MarkdownVideo";
 
 /*
  * Pure geometry and interaction math for resizing images in the visual
@@ -260,31 +266,50 @@ export const computeLiveHeight: (data: {
   return null;
 };
 
-// Placeholder images waiting on an upload cannot be resized until replaced.
+// Placeholder images or videos waiting on an upload cannot be resized until replaced.
 export const isUploadingImagePlaceholder: (
-  image: HTMLImageElement | null | undefined,
-) => boolean = (image: HTMLImageElement | null | undefined): boolean => {
-  if (!image) {
+  element: HTMLElement | null | undefined,
+) => boolean = (element: HTMLElement | null | undefined): boolean => {
+  if (!element) {
     return false;
   }
 
-  const src: string = image.getAttribute("src") || "";
+  if (element.getAttribute(MARKDOWN_VIDEO_UPLOADING_ATTR) === "true") {
+    return true;
+  }
 
-  return src.startsWith("oneuptime-uploading-");
+  const src: string =
+    element.getAttribute("src") ||
+    element.getAttribute(MARKDOWN_VIDEO_SRC_ATTR) ||
+    "";
+
+  return src.startsWith(MARKDOWN_UPLOADING_URL_PREFIX);
+};
+
+export const isResizableVideoElement: (
+  element: Element | null | undefined,
+) => element is HTMLElement = (
+  element: Element | null | undefined,
+): element is HTMLElement => {
+  if (!element || element.getAttribute(MARKDOWN_VIDEO_ATTR) !== "true") {
+    return false;
+  }
+
+  return !isUploadingImagePlaceholder(element as HTMLElement);
 };
 
 /**
- * Returns the single resizable `<img>` covered by `selection` inside
- * `editable` (for example, when a keyboard user selects an image with
+ * Returns the single resizable `<img>` or video card covered by `selection`
+ * inside `editable` (for example, when a keyboard user selects media with
  * Shift+Arrow), or null otherwise.
  */
-export const getSingleSelectedImage: (
+export const getSingleSelectedMedia: (
   editable: HTMLElement,
   selection: Selection | null,
-) => HTMLImageElement | null = (
+) => HTMLElement | null = (
   editable: HTMLElement,
   selection: Selection | null,
-): HTMLImageElement | null => {
+): HTMLElement | null => {
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) {
     return null;
   }
@@ -306,15 +331,40 @@ export const getSingleSelectedImage: (
     const candidate: ChildNode | undefined =
       range.startContainer.childNodes[range.startOffset];
 
-    if (
-      candidate &&
-      candidate.nodeType === Node.ELEMENT_NODE &&
-      (candidate as Element).tagName.toLowerCase() === "img"
-    ) {
-      const img: HTMLImageElement = candidate as HTMLImageElement;
+    if (candidate && candidate.nodeType === Node.ELEMENT_NODE) {
+      const element: Element = candidate as Element;
 
-      return isUploadingImagePlaceholder(img) ? null : img;
+      if (element.tagName.toLowerCase() === "img") {
+        const img: HTMLImageElement = element as HTMLImageElement;
+
+        return isUploadingImagePlaceholder(img) ? null : img;
+      }
+
+      if (isResizableVideoElement(element)) {
+        return element;
+      }
     }
+  }
+
+  return null;
+};
+
+/**
+ * Returns the single resizable `<img>` covered by `selection` inside
+ * `editable` (for example, when a keyboard user selects an image with
+ * Shift+Arrow), or null otherwise.
+ */
+export const getSingleSelectedImage: (
+  editable: HTMLElement,
+  selection: Selection | null,
+) => HTMLImageElement | null = (
+  editable: HTMLElement,
+  selection: Selection | null,
+): HTMLImageElement | null => {
+  const media: HTMLElement | null = getSingleSelectedMedia(editable, selection);
+
+  if (media && media.tagName.toLowerCase() === "img") {
+    return media as HTMLImageElement;
   }
 
   return null;

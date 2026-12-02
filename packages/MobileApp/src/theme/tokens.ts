@@ -59,30 +59,31 @@ export type TypographyVariant =
 /*
  * Sizes follow the platform text styles people already read all day. Every
  * variant sets a line height, because scaled text without one clips
- * descenders on Android.
+ * descenders on Android. Weights stop at 700: heavier faces read as shouting
+ * on a phone, and the hierarchy comes from size and colour instead.
  */
 export const typography: Readonly<Record<TypographyVariant, TextStyle>> = {
   largeTitle: {
     fontSize: 30,
     lineHeight: 36,
-    fontWeight: "800",
+    fontWeight: "700",
     letterSpacing: -0.6,
   },
   title: {
-    fontSize: 26,
-    lineHeight: 32,
+    fontSize: 24,
+    lineHeight: 30,
     fontWeight: "700",
-    letterSpacing: -0.5,
+    letterSpacing: -0.45,
   },
   title2: {
-    fontSize: 21,
-    lineHeight: 27,
-    fontWeight: "700",
+    fontSize: 20,
+    lineHeight: 26,
+    fontWeight: "600",
     letterSpacing: -0.3,
   },
   title3: {
-    fontSize: 18,
-    lineHeight: 24,
+    fontSize: 17,
+    lineHeight: 23,
     fontWeight: "600",
     letterSpacing: -0.2,
   },
@@ -90,17 +91,19 @@ export const typography: Readonly<Record<TypographyVariant, TextStyle>> = {
     fontSize: 16,
     lineHeight: 22,
     fontWeight: "600",
-    letterSpacing: -0.1,
+    letterSpacing: -0.15,
   },
   body: {
     fontSize: 16,
     lineHeight: 23,
     fontWeight: "400",
+    letterSpacing: -0.1,
   },
   callout: {
     fontSize: 15,
     lineHeight: 21,
     fontWeight: "400",
+    letterSpacing: -0.05,
   },
   subhead: {
     fontSize: 14,
@@ -120,8 +123,8 @@ export const typography: Readonly<Record<TypographyVariant, TextStyle>> = {
   overline: {
     fontSize: 12,
     lineHeight: 16,
-    fontWeight: "700",
-    letterSpacing: 0.8,
+    fontWeight: "600",
+    letterSpacing: 0.5,
     textTransform: "uppercase",
   },
 } as const;
@@ -131,24 +134,28 @@ export type ElevationLevel = "none" | "card" | "raised" | "overlay";
 /*
  * One definition per level for each platform. New-architecture React Native
  * accepts `boxShadow` on iOS, Android and web alike, so cards cast the same
- * soft shadow everywhere instead of an Android elevation that looks nothing
- * like the iOS one.
+ * shadow everywhere instead of an Android elevation that looks nothing like
+ * the iOS one.
+ *
+ * Depth is kept for what floats. A card on the canvas is told apart by its
+ * hairline border, and its shadow only softens that edge; sheets, toasts and
+ * menus, which do sit above the page, cast a real one.
  */
 export function elevation(level: ElevationLevel, dark: boolean): ViewStyle {
   if (level === "none") {
     return {};
   }
-  const shadowRgb: string = dark ? "0, 0, 0" : "11, 18, 32";
+  const shadowRgb: string = dark ? "0, 0, 0" : "14, 14, 18";
   const shadows: Record<Exclude<ElevationLevel, "none">, string> = dark
     ? {
-        card: `0px 1px 2px rgba(${shadowRgb}, 0.03), 0px 3px 8px rgba(${shadowRgb}, 0.04)`,
-        raised: `0px 6px 18px rgba(${shadowRgb}, 0.07), 0px 2px 5px rgba(${shadowRgb}, 0.04)`,
-        overlay: `0px 16px 40px rgba(${shadowRgb}, 0.18), 0px 4px 12px rgba(${shadowRgb}, 0.08)`,
+        card: `0px 1px 2px rgba(${shadowRgb}, 0.02)`,
+        raised: `0px 6px 16px rgba(${shadowRgb}, 0.05), 0px 1px 3px rgba(${shadowRgb}, 0.03)`,
+        overlay: `0px 18px 44px rgba(${shadowRgb}, 0.18), 0px 4px 12px rgba(${shadowRgb}, 0.06)`,
       }
     : {
-        card: `0px 1px 2px rgba(${shadowRgb}, 0.04), 0px 3px 8px rgba(${shadowRgb}, 0.05)`,
-        raised: `0px 6px 18px rgba(${shadowRgb}, 0.09), 0px 2px 5px rgba(${shadowRgb}, 0.05)`,
-        overlay: `0px 16px 40px rgba(${shadowRgb}, 0.22), 0px 4px 12px rgba(${shadowRgb}, 0.1)`,
+        card: `0px 1px 2px rgba(${shadowRgb}, 0.04)`,
+        raised: `0px 6px 16px rgba(${shadowRgb}, 0.07), 0px 1px 3px rgba(${shadowRgb}, 0.05)`,
+        overlay: `0px 18px 44px rgba(${shadowRgb}, 0.2), 0px 4px 12px rgba(${shadowRgb}, 0.08)`,
       };
   return { boxShadow: shadows[level] };
 }

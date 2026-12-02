@@ -146,6 +146,8 @@ const WORKFLOW_TOOL_NAMES: string[] = [
   "get_data_table_lineage",
   "get_setup_health",
   "oneuptime_whoami",
+  // Read-only cross-domain dispatcher for the default core profile (Tests/CallReadTool).
+  "oneuptime_call_read_tool",
   // Every ordered list's move, as the dashboard's drag (Tests/MoveInList).
   "oneuptime_move_in_list",
   // Ask AI's setup actions, one call each (Tests/SetupTools, #7241, #10041, #11669).
@@ -968,6 +970,7 @@ describe("WorkflowTools", () => {
         "get_data_table_freshness",
         "get_data_table_lineage",
         "get_setup_health",
+        "oneuptime_call_read_tool",
         "oneuptime_whoami",
         "query_data_security_proposals",
         "who_is_told",

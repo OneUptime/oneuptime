@@ -1026,7 +1026,7 @@ describe("OnCallOverviewScreen surfaces", () => {
         darkColors.backgroundPrimary,
       );
       expect(flatStyle("oncall-status-card").backgroundColor).toBe(
-        darkColors.accentGradientMid,
+        darkColors.backgroundElevated,
       );
       expect(flatStyle("quick-action-cover").backgroundColor).toBe(
         darkColors.backgroundElevated,
