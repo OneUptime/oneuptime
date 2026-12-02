@@ -852,7 +852,7 @@ resources:
   valkey:
     requests:
       cpu: "1"
-      memory: 4Gi
+      memory: 16Gi
     limits:
       memory: 16Gi
 {{- else if eq $scale "petabyte" }}
@@ -976,7 +976,7 @@ resources:
   valkey:
     requests:
       cpu: "2"
-      memory: 8Gi
+      memory: 32Gi
     limits:
       memory: 32Gi
 {{- else }}

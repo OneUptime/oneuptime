@@ -334,9 +334,21 @@ tests:
       - templates/app.yaml
       - templates/worker.yaml
       - templates/telemetry-writer.yaml
+      - templates/valkey-statefulset.yaml
     set:
       scale: large
     asserts:
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 16Gi
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 16Gi
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
       - template: templates/probe.yaml
         documentSelector:
           path: kind
@@ -387,9 +399,21 @@ tests:
       - templates/worker.yaml
       - templates/telemetry-writer.yaml
       - templates/ingest.yaml
+      - templates/valkey-statefulset.yaml
     set:
       scale: petabyte
     asserts:
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 32Gi
+      - template: templates/valkey-statefulset.yaml
+        equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 32Gi
+      - template: templates/valkey-statefulset.yaml
+        notExists:
+          path: spec.template.spec.containers[0].resources.limits.cpu
       - template: templates/probe.yaml
         documentSelector:
           path: kind

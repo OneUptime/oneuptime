@@ -116,6 +116,19 @@ spec:
               name: {{ .Release.Name }}-valkey
               key: valkey-password
               {{- end }}
+        # Authenticate valkey-cli (readinessProbe and interactive exec) via
+        # REDISCLI_AUTH instead of `-a <password>` so the password is never
+        # exposed in /proc/<pid>/cmdline.
+        - name: REDISCLI_AUTH
+          valueFrom:
+            secretKeyRef:
+              {{- if $valkey.auth.existingSecret.name }}
+              name: {{ $valkey.auth.existingSecret.name }}
+              key: {{ $valkey.auth.existingSecret.passwordKey }}
+              {{- else }}
+              name: {{ .Release.Name }}-valkey
+              key: valkey-password
+              {{- end }}
         {{- $vkSp := $valkey.startupProbe | default dict }}
         {{- if ne $vkSp.enabled false }}
         startupProbe:
@@ -150,8 +163,6 @@ spec:
           exec:
             command:
             - valkey-cli
-            - -a
-            - $(VALKEY_PASSWORD)
             - ping
           initialDelaySeconds: {{ $valkey.readinessProbe.initialDelaySeconds }}
           timeoutSeconds: {{ $valkey.readinessProbe.timeoutSeconds }}
@@ -173,10 +184,6 @@ spec:
       - name: valkey-config
         configMap:
           name: {{ .Release.Name }}-valkey-config
-      {{- if not $valkey.master.persistence.enabled }}
-      - name: data
-        emptyDir: {}
-      {{- end }}
   {{- if $valkey.master.persistence.enabled }}
   volumeClaimTemplates:
   - metadata:
