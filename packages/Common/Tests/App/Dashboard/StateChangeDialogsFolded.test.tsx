@@ -639,7 +639,7 @@ describe("Mark as Ongoing on a scheduled maintenance event", () => {
   });
 });
 
-describe("Acknowledge on an incident episode", () => {
+describe("Resolve on an incident episode", () => {
   beforeEach(() => {
     getItemMock.mockImplementation(() => {
       const episode: IncidentEpisode = new IncidentEpisode();
@@ -673,7 +673,7 @@ describe("Acknowledge on an incident episode", () => {
     });
   });
 
-  test("says escalation stops for the episode and its incidents, and folds the private note", async () => {
+  test("says the episode and its incidents resolve, and folds the private note", async () => {
     render(
       <ChangeIncidentEpisodeState
         episodeId={new ObjectID(EVENT_ID)}
@@ -682,22 +682,23 @@ describe("Acknowledge on an incident episode", () => {
     );
 
     await screen.findByRole("heading", { level: 2, name: TITLE });
-    fireEvent.click(document.getElementById("episode-acknowledge-btn")!);
+    fireEvent.click(document.getElementById("episode-resolve-btn")!);
 
-    const dialog: HTMLElement = await dialogNamed("Acknowledge Episode");
+    const dialog: HTMLElement = await dialogNamed("Resolve Episode");
     await within(dialog).findByRole("button", { name: "Add a private note" });
 
     expect(dialog).toHaveTextContent(
-      "This records an acknowledgement on the episode timeline and also updates all incidents in this episode. Any on-call escalation for the episode and its incidents stops.",
+      "This marks the episode as resolved on the episode timeline and also updates all incidents in this episode.",
     );
     expect(within(dialog).queryByRole("checkbox")).toBeNull();
     expect(dialog).toHaveClass("sm:max-w-lg");
+    expect(submitButton(dialog)).toHaveTextContent("Resolve");
 
     fireEvent.click(submitButton(dialog));
 
     const request: { model: JSONObject; misc: JSONObject } = await sent();
 
-    expect(idOf(request.model["incidentStateId"])).toBe(ACKNOWLEDGED_ID);
+    expect(idOf(request.model["incidentStateId"])).toBe(RESOLVED_ID);
     expect(idOf(request.model["incidentEpisodeId"])).toBe(EVENT_ID);
   });
 });
