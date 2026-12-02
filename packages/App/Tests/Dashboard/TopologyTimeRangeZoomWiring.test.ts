@@ -172,7 +172,8 @@ describe("the drawer's hosts", () => {
     expect(code).not.toContain("TimeRangeZoomScope");
     expect(code).not.toContain("TimeRangeZoomProvider");
     expect(code).toContain(
-      "<TelemetryTimeRangePicker value={timeRange} onChange={setTimeRange} />",
+      "<TelemetryTimeRangePicker value={timeRange} onChange={handleTimeRangeChange} />",
     );
+    expect(code).toContain("setTimeRange(next);");
   });
 });
