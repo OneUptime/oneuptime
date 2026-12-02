@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react-native";
 import AddNoteModal from "../components/AddNoteModal";
 import {
+  LabelsManagerSheet,
   OwnersManagerSheet,
   PageOnCallSheet,
   SeverityPickerSheet,
@@ -21,13 +22,28 @@ const mockUpdateIncidentSeverity: jest.Mock = jest.fn();
 const mockFetchRecordUserOwnerRows: jest.Mock = jest.fn();
 const mockAddRecordUserOwner: jest.Mock = jest.fn();
 const mockRemoveRecordUserOwner: jest.Mock = jest.fn();
+const mockFetchRecordTeamOwnerRows: jest.Mock = jest.fn();
+const mockAddRecordTeamOwner: jest.Mock = jest.fn();
+const mockRemoveRecordTeamOwner: jest.Mock = jest.fn();
+const mockUpdateRecordLabels: jest.Mock = jest.fn();
 const mockFetchProjectOnCallPolicies: jest.Mock = jest.fn();
 const mockExecuteOnCallPolicyForRecord: jest.Mock = jest.fn();
 const mockFetchProjectUsers: jest.Mock = jest.fn();
+const mockFetchTeams: jest.Mock = jest.fn();
+const mockFetchLabels: jest.Mock = jest.fn();
+const mockFetchRecordLabels: jest.Mock = jest.fn();
 const mockSetMonitorDisabled: jest.Mock = jest.fn();
 
 jest.mock("../api/incidentCommander", () => {
   return {
+    isForbiddenError: (err: unknown): boolean => {
+      return (
+        Boolean(err) &&
+        typeof err === "object" &&
+        (err as { isAxiosError?: boolean }).isAxiosError === true &&
+        (err as { response?: { status?: number } }).response?.status === 403
+      );
+    },
     fetchIncidentSeverities: (...args: unknown[]) => {
       return mockFetchIncidentSeverities(...args);
     },
@@ -49,11 +65,42 @@ jest.mock("../api/incidentCommander", () => {
     removeRecordUserOwner: (...args: unknown[]) => {
       return mockRemoveRecordUserOwner(...args);
     },
+    fetchRecordTeamOwnerRows: (...args: unknown[]) => {
+      return mockFetchRecordTeamOwnerRows(...args);
+    },
+    addRecordTeamOwner: (...args: unknown[]) => {
+      return mockAddRecordTeamOwner(...args);
+    },
+    removeRecordTeamOwner: (...args: unknown[]) => {
+      return mockRemoveRecordTeamOwner(...args);
+    },
+    updateRecordLabels: (...args: unknown[]) => {
+      return mockUpdateRecordLabels(...args);
+    },
     fetchProjectOnCallPolicies: (...args: unknown[]) => {
       return mockFetchProjectOnCallPolicies(...args);
     },
     executeOnCallPolicyForRecord: (...args: unknown[]) => {
       return mockExecuteOnCallPolicyForRecord(...args);
+    },
+  };
+});
+
+jest.mock("../api/recordFilters", () => {
+  return {
+    fetchTeams: (...args: unknown[]) => {
+      return mockFetchTeams(...args);
+    },
+    fetchLabels: (...args: unknown[]) => {
+      return mockFetchLabels(...args);
+    },
+  };
+});
+
+jest.mock("../api/recordPeople", () => {
+  return {
+    fetchRecordLabels: (...args: unknown[]) => {
+      return mockFetchRecordLabels(...args);
     },
   };
 });
@@ -263,6 +310,10 @@ describe("CommanderActionSheets", () => {
         email: "alex@example.com",
       },
     ]);
+    mockFetchRecordTeamOwnerRows.mockResolvedValue([]);
+    mockFetchTeams.mockResolvedValue([{ _id: "team-1", name: "Checkout SRE" }]);
+    mockAddRecordTeamOwner.mockResolvedValue(undefined);
+    mockRemoveRecordTeamOwner.mockResolvedValue(undefined);
     mockFetchProjectUsers.mockResolvedValue([
       { userId: "u-1", name: "Alex Rivera", email: "alex@example.com" },
       { userId: "u-2", name: "Priya Patel", email: "priya@example.com" },
@@ -335,7 +386,11 @@ describe("CommanderActionSheets", () => {
       />,
     );
 
-    await screen.findByTestId("policy-option-pol-1");
+    const policyOption: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("policy-option-pol-1");
+    // Explicit selection is required before Page Policy becomes enabled.
+    expect(screen.getByTestId("page-oncall-confirm")).toBeDisabled();
+    await fireEvent.press(policyOption);
     await fireEvent(
       screen.getByTestId("page-oncall-observer-switch"),
       "valueChange",
@@ -352,6 +407,98 @@ describe("CommanderActionSheets", () => {
       });
     });
     alertSpy.mockRestore();
+  });
+
+  test("OwnersManagerSheet adds and removes team owners alongside user owners", async () => {
+    mockFetchRecordUserOwnerRows.mockResolvedValue([]);
+    mockFetchRecordTeamOwnerRows.mockResolvedValue([
+      { ownerRowId: "trow-1", teamId: "team-1", name: "Checkout SRE" },
+    ]);
+    mockFetchProjectUsers.mockResolvedValue([]);
+    mockFetchTeams.mockResolvedValue([
+      { _id: "team-1", name: "Checkout SRE" },
+      { _id: "team-2", name: "Platform Ops" },
+    ]);
+    mockRemoveRecordTeamOwner.mockResolvedValue(undefined);
+    mockAddRecordTeamOwner.mockResolvedValue(undefined);
+    const onUpdated: jest.Mock = jest.fn();
+
+    await render(
+      <OwnersManagerSheet
+        visible={true}
+        kind="incident"
+        projectId="proj-1"
+        recordId="inc-1"
+        onUpdated={onUpdated}
+        onClose={jest.fn()}
+      />,
+    );
+
+    const removeTeamBtn: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("remove-team-owner-team-1");
+    await fireEvent.press(removeTeamBtn);
+
+    await waitFor(() => {
+      expect(mockRemoveRecordTeamOwner).toHaveBeenCalledWith(
+        "proj-1",
+        "incident",
+        "trow-1",
+      );
+    });
+
+    await fireEvent.press(screen.getByTestId("owners-add-team-button"));
+    await fireEvent.press(await screen.findByTestId("add-team-owner-team-2"));
+
+    await waitFor(() => {
+      expect(mockAddRecordTeamOwner).toHaveBeenCalledWith(
+        "proj-1",
+        "incident",
+        "inc-1",
+        "team-2",
+      );
+    });
+  });
+
+  test("LabelsManagerSheet toggles project labels and saves changes", async () => {
+    mockFetchLabels.mockResolvedValue([
+      { _id: "lbl-1", name: "Production" },
+      { _id: "lbl-2", name: "Customer Impact" },
+    ]);
+    mockFetchRecordLabels.mockResolvedValue([
+      { id: "lbl-1", name: "Production" },
+    ]);
+    mockUpdateRecordLabels.mockResolvedValue(undefined);
+    const onUpdated: jest.Mock = jest.fn();
+    const onClose: jest.Mock = jest.fn();
+
+    await render(
+      <LabelsManagerSheet
+        visible={true}
+        kind="incident"
+        projectId="proj-1"
+        recordId="inc-1"
+        onUpdated={onUpdated}
+        onClose={onClose}
+      />,
+    );
+
+    const secondLabel: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("label-option-lbl-2");
+    expect(screen.getByTestId("labels-manager-save")).toBeDisabled();
+    await fireEvent.press(secondLabel);
+    expect(screen.getByTestId("labels-manager-save")).not.toBeDisabled();
+    await fireEvent.press(screen.getByTestId("labels-manager-save"));
+
+    await waitFor(() => {
+      expect(mockUpdateRecordLabels).toHaveBeenCalledWith(
+        "proj-1",
+        "incident",
+        "inc-1",
+        ["lbl-1", "lbl-2"],
+      );
+      expect(onUpdated).toHaveBeenCalled();
+      expect(onClose).toHaveBeenCalled();
+    });
   });
 });
 

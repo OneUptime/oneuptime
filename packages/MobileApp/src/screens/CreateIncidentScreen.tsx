@@ -30,16 +30,22 @@ import {
   createIncident,
   DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS,
   fetchIncidentSeverities,
+  fetchIncidentTemplates,
   fetchProjectDeclareIncidentSettings,
   fetchProjectOnCallPolicies,
   isForbiddenError,
+  linkAlertToIncident,
   type CreatedIncidentRef,
+  type IncidentTemplateItem,
   type OnCallDutyPolicySummary,
   type ProjectDeclareIncidentSettings,
   type SeverityOption,
 } from "../api/incidentCommander";
-import { fetchMonitors } from "../api/monitors";
-import type { MonitorItem, ProjectItem } from "../api/types";
+import {
+  fetchMonitorOptions,
+  type MonitorOptionItem,
+} from "../api/recordFilters";
+import type { ProjectItem } from "../api/types";
 import type {
   InboxStackParamList,
   IncidentsStackParamList,
@@ -49,8 +55,13 @@ import Banner from "../components/Banner";
 import Card from "../components/Card";
 import EmptyState from "../components/EmptyState";
 import GradientButton from "../components/GradientButton";
+import SearchField from "../components/SearchField";
 import StatusPill from "../components/StatusPill";
 import { CaseSheetOption } from "../components/security/CaseSheet";
+
+function formatPlural(count: number, singular: string, plural: string): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
 
 type Props =
   | NativeStackScreenProps<IncidentsStackParamList, "CreateIncident">
@@ -70,10 +81,18 @@ export default function CreateIncidentScreen({
 
   const initialProjectId: string =
     route.params?.projectId || selectedProject?._id || projects[0]?._id || "";
+  const prefillTitle: string = route.params?.prefillTitle ?? "";
+  const prefillDescription: string = route.params?.prefillDescription ?? "";
+  const prefillMonitorIds: string[] = route.params?.prefillMonitorIds ?? [];
+  const sourceAlertId: string | undefined = route.params?.sourceAlertId;
 
   const [projectId, setProjectId] = useState<string>(initialProjectId);
-  const [title, setTitle] = useState<string>("");
-  const [description, setDescription] = useState<string>("");
+  const [title, setTitle] = useState<string>(prefillTitle);
+  const [description, setDescription] = useState<string>(prefillDescription);
+  const [templates, setTemplates] = useState<IncidentTemplateItem[]>([]);
+  const [appliedTemplateId, setAppliedTemplateId] = useState<string | null>(
+    null,
+  );
   const [severities, setSeverities] = useState<SeverityOption[]>([]);
   const [selectedSeverityId, setSelectedSeverityId] = useState<string>("");
   const [loadingSeverities, setLoadingSeverities] = useState<boolean>(true);
@@ -86,10 +105,14 @@ export default function CreateIncidentScreen({
   const [loadingDeclareSettings, setLoadingDeclareSettings] =
     useState<boolean>(true);
 
-  // Advanced / optional links folded by default to keep declaration fast.
-  const [showMoreOptions, setShowMoreOptions] = useState<boolean>(false);
-  const [monitors, setMonitors] = useState<MonitorItem[]>([]);
+  // Advanced / optional links folded by default unless pre-filled with monitors.
+  const [showMoreOptions, setShowMoreOptions] = useState<boolean>(
+    prefillMonitorIds.length > 0,
+  );
+  const [monitors, setMonitors] = useState<MonitorOptionItem[]>([]);
+  const [monitorSearch, setMonitorSearch] = useState<string>("");
   const [loadingMonitors, setLoadingMonitors] = useState<boolean>(false);
+  const [monitorsError, setMonitorsError] = useState<string | null>(null);
   const [monitorsLoadedForProject, setMonitorsLoadedForProject] =
     useState<string>("");
 
@@ -100,7 +123,8 @@ export default function CreateIncidentScreen({
   const [policiesError, setPoliciesError] = useState<string | null>(null);
   const [policiesForbidden, setPoliciesForbidden] = useState<boolean>(false);
 
-  const [selectedMonitorIds, setSelectedMonitorIds] = useState<string[]>([]);
+  const [selectedMonitorIds, setSelectedMonitorIds] =
+    useState<string[]>(prefillMonitorIds);
   const [selectedPolicyIds, setSelectedPolicyIds] = useState<string[]>([]);
 
   const [submitting, setSubmitting] = useState<boolean>(false);
@@ -108,11 +132,17 @@ export default function CreateIncidentScreen({
     "title" | "description" | null
   >(null);
 
+  const descriptionInputRef: React.RefObject<TextInput | null> =
+    useRef<TextInput>(null);
+
   // Guard async loads against stale answers after switching projects.
   const severitiesLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
   const settingsLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
   const policiesLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
   const monitorsLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const templatesLoadIdRef: React.MutableRefObject<number> = useRef<number>(0);
+  const initialProjectRef: React.MutableRefObject<string> =
+    useRef<string>(initialProjectId);
 
   useEffect(() => {
     if (!projectId && initialProjectId) {
@@ -224,44 +254,79 @@ export default function CreateIncidentScreen({
       [projectId, policiesLoadedForProject],
     );
 
-  const loadMonitors: () => Promise<void> = useCallback(async () => {
-    if (!projectId || monitorsLoadedForProject === projectId) {
+  const loadTemplates: () => Promise<void> = useCallback(async () => {
+    const loadId: number = templatesLoadIdRef.current + 1;
+    templatesLoadIdRef.current = loadId;
+
+    if (!projectId) {
+      setTemplates([]);
       return;
     }
 
-    const loadId: number = monitorsLoadIdRef.current + 1;
-    monitorsLoadIdRef.current = loadId;
-
-    setLoadingMonitors(true);
-    try {
-      const monitorRes: { data: MonitorItem[] } = await fetchMonitors(
-        projectId,
-        { skip: 0, limit: 50 },
-      );
-      if (monitorsLoadIdRef.current !== loadId) {
-        return;
-      }
-      setMonitors(monitorRes.data ?? []);
-      setMonitorsLoadedForProject(projectId);
-    } catch {
-      // Optional monitors failing should never block declaring an incident.
-      if (monitorsLoadIdRef.current === loadId) {
-        setMonitors([]);
-      }
-    } finally {
-      if (monitorsLoadIdRef.current === loadId) {
-        setLoadingMonitors(false);
-      }
+    const list: IncidentTemplateItem[] =
+      await fetchIncidentTemplates(projectId);
+    if (templatesLoadIdRef.current === loadId) {
+      setTemplates(list);
     }
-  }, [projectId, monitorsLoadedForProject]);
+  }, [projectId]);
+
+  const loadMonitors: (options?: { force?: boolean }) => Promise<void> =
+    useCallback(
+      async (options?: { force?: boolean }) => {
+        if (
+          !projectId ||
+          (!options?.force && monitorsLoadedForProject === projectId)
+        ) {
+          return;
+        }
+
+        const loadId: number = monitorsLoadIdRef.current + 1;
+        monitorsLoadIdRef.current = loadId;
+
+        setLoadingMonitors(true);
+        setMonitorsError(null);
+        try {
+          const list: MonitorOptionItem[] =
+            await fetchMonitorOptions(projectId);
+          if (monitorsLoadIdRef.current !== loadId) {
+            return;
+          }
+          setMonitors(list);
+          setMonitorsLoadedForProject(projectId);
+        } catch (err: unknown) {
+          if (monitorsLoadIdRef.current === loadId) {
+            setMonitors([]);
+            setMonitorsError(getFriendlyErrorMessage(err));
+          }
+        } finally {
+          if (monitorsLoadIdRef.current === loadId) {
+            setLoadingMonitors(false);
+          }
+        }
+      },
+      [projectId, monitorsLoadedForProject],
+    );
 
   useEffect(() => {
     // Invalidate any in-flight option loads from the previous project.
     policiesLoadIdRef.current += 1;
     monitorsLoadIdRef.current += 1;
-    setSelectedMonitorIds([]);
+    templatesLoadIdRef.current += 1;
+    const isProjectSwitch: boolean =
+      Boolean(initialProjectRef.current) &&
+      initialProjectRef.current !== projectId;
+    initialProjectRef.current = projectId;
+    if (isProjectSwitch) {
+      setSelectedMonitorIds([]);
+    }
     setSelectedPolicyIds([]);
+    setSelectedSeverityId("");
+    setSeverities([]);
+    setTemplates([]);
+    setAppliedTemplateId(null);
     setMonitors([]);
+    setMonitorSearch("");
+    setMonitorsError(null);
     setPolicies([]);
     setMonitorsLoadedForProject("");
     setPoliciesLoadedForProject("");
@@ -272,7 +337,8 @@ export default function CreateIncidentScreen({
     setDeclareSettings(DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS);
     void loadSeverities();
     void loadDeclareSettings();
-  }, [loadSeverities, loadDeclareSettings]);
+    void loadTemplates();
+  }, [projectId, loadSeverities, loadDeclareSettings, loadTemplates]);
 
   const isOnCallPolicyRequired: boolean =
     declareSettings.isOnCallPolicyRequired;
@@ -297,11 +363,20 @@ export default function CreateIncidentScreen({
       return;
     }
 
-    void loadMonitors();
-    if (!isOnCallPolicyRequired) {
+    if (!monitorsError) {
+      void loadMonitors();
+    }
+    if (!isOnCallPolicyRequired && !policiesError) {
       void loadPolicies();
     }
-  }, [showMoreOptions, isOnCallPolicyRequired, loadMonitors, loadPolicies]);
+  }, [
+    showMoreOptions,
+    isOnCallPolicyRequired,
+    monitorsError,
+    policiesError,
+    loadMonitors,
+    loadPolicies,
+  ]);
 
   const toggleId: (
     list: string[],
@@ -345,6 +420,14 @@ export default function CreateIncidentScreen({
         monitorIds: selectedMonitorIds,
         onCallDutyPolicyIds: selectedPolicyIds,
       });
+
+      if (created._id && sourceAlertId) {
+        try {
+          await linkAlertToIncident(projectId, created._id, sourceAlertId);
+        } catch {
+          // Linking the originating alert is best-effort; never fail after incident creation.
+        }
+      }
 
       await successFeedback();
       await queryClient.invalidateQueries({ queryKey: ["incidents"] });
@@ -439,14 +522,32 @@ export default function CreateIncidentScreen({
   };
 
   const getMoreOptionsSubtitle: () => string = (): string => {
+    const monitorCountLabel: string = formatPlural(
+      selectedMonitorIds.length,
+      "monitor",
+      "monitors",
+    );
+    const policyCountLabel: string = formatPlural(
+      selectedPolicyIds.length,
+      "on-call policy",
+      "on-call policies",
+    );
+
     if (isOnCallPolicyRequired) {
       return selectedMonitorIds.length > 0
-        ? `${selectedMonitorIds.length} monitor(s) selected`
+        ? `${monitorCountLabel} selected`
         : "Optional: attach affected monitors";
     }
 
     if (selectedPolicyIds.length + selectedMonitorIds.length > 0) {
-      const base: string = `${selectedMonitorIds.length} monitor(s), ${selectedPolicyIds.length} on-call policy(ies) selected`;
+      const parts: string[] = [];
+      if (selectedMonitorIds.length > 0) {
+        parts.push(monitorCountLabel);
+      }
+      if (selectedPolicyIds.length > 0) {
+        parts.push(policyCountLabel);
+      }
+      const base: string = `${parts.join(", ")} selected`;
       return isDeclaredByHandAcknowledgedActive &&
         selectedPolicyIds.length === 0
         ? `${base} · Starts acknowledged (no one paged)`
@@ -459,6 +560,48 @@ export default function CreateIncidentScreen({
 
     return "Optional: attach affected monitors or page an on-call policy";
   };
+
+  const handleApplyTemplate: (template: IncidentTemplateItem) => void = (
+    template: IncidentTemplateItem,
+  ): void => {
+    setAppliedTemplateId(template._id);
+    if (template.title) {
+      setTitle(template.title);
+    }
+    if (template.description) {
+      setDescription(template.description);
+    }
+    if (
+      template.incidentSeverityId &&
+      severities.some((sev: SeverityOption) => {
+        return sev._id === template.incidentSeverityId;
+      })
+    ) {
+      setSelectedSeverityId(template.incidentSeverityId);
+    }
+    if (template.monitorIds.length > 0) {
+      setSelectedMonitorIds(template.monitorIds);
+      setShowMoreOptions(true);
+    }
+    if (template.onCallDutyPolicyIds.length > 0) {
+      setSelectedPolicyIds(template.onCallDutyPolicyIds);
+      if (!isOnCallPolicyRequired) {
+        setShowMoreOptions(true);
+      }
+    }
+  };
+
+  const activeProjectName: string | undefined =
+    selectedProject?.name ||
+    projects.find((p: ProjectItem) => {
+      return p._id === projectId;
+    })?.name;
+  const normalizedMonitorSearch: string = monitorSearch.trim().toLowerCase();
+  const visibleMonitors: MonitorOptionItem[] = normalizedMonitorSearch
+    ? monitors.filter((m: MonitorOptionItem) => {
+        return m.name.toLowerCase().includes(normalizedMonitorSearch);
+      })
+    : monitors;
 
   if (!projectId && projects.length === 0) {
     return (
@@ -499,6 +642,109 @@ export default function CreateIncidentScreen({
           Declare a new incident and alert the right team straight from your
           phone.
         </AppText>
+
+        {activeProjectName && (selectedProject || projects.length === 1) ? (
+          <View
+            testID="create-incident-active-project"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs + 2,
+              alignSelf: "flex-start",
+              paddingHorizontal: spacing.md,
+              paddingVertical: spacing.xs + 2,
+              borderRadius: radius.pill,
+              borderWidth: 1,
+              borderColor: theme.colors.borderSubtle,
+              backgroundColor: theme.colors.backgroundElevated,
+            }}
+          >
+            <Ionicons
+              name="folder-outline"
+              size={14}
+              color={theme.colors.actionPrimary}
+            />
+            <AppText variant="footnote" weight="600">
+              {activeProjectName}
+            </AppText>
+          </View>
+        ) : null}
+
+        {sourceAlertId ? (
+          <Banner
+            testID="create-incident-source-alert-banner"
+            tone="info"
+            icon="link-outline"
+            message="Pre-filled from alert. The new incident will be linked to this alert."
+          />
+        ) : null}
+
+        {templates.length > 0 ? (
+          <Card
+            testID="create-incident-templates-card"
+            style={{ gap: spacing.sm }}
+          >
+            <AppText variant="headline">Start from a template</AppText>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ gap: spacing.sm }}
+            >
+              {templates.map((tpl: IncidentTemplateItem) => {
+                const selected: boolean = appliedTemplateId === tpl._id;
+                return (
+                  <Pressable
+                    key={tpl._id}
+                    testID={`create-incident-template-${tpl._id}`}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Apply template ${tpl.templateName}`}
+                    disabled={submitting}
+                    onPress={() => {
+                      handleApplyTemplate(tpl);
+                    }}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: spacing.xs + 2,
+                      minHeight: 40,
+                      paddingHorizontal: spacing.md,
+                      paddingVertical: spacing.xs + 2,
+                      borderRadius: radius.pill,
+                      borderWidth: 1,
+                      borderColor: selected
+                        ? theme.colors.actionPrimary
+                        : theme.colors.borderDefault,
+                      backgroundColor: selected
+                        ? withAlpha(
+                            theme.colors.actionPrimary,
+                            theme.dark ? 0.22 : 0.1,
+                          )
+                        : theme.colors.backgroundPrimary,
+                    }}
+                  >
+                    <Ionicons
+                      name={
+                        selected ? "checkmark-circle" : "document-text-outline"
+                      }
+                      size={15}
+                      color={theme.colors.actionPrimary}
+                    />
+                    <Text
+                      style={{
+                        ...typography.footnote,
+                        fontWeight: selected ? "700" : "600",
+                        color: theme.colors.textPrimary,
+                      }}
+                    >
+                      {tpl.templateName}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </Card>
+        ) : null}
 
         {projects.length > 1 && !selectedProject ? (
           <Card style={{ gap: spacing.sm }}>
@@ -573,11 +819,16 @@ export default function CreateIncidentScreen({
               }}
               editable={!submitting}
               returnKeyType="next"
+              onSubmitEditing={() => {
+                descriptionInputRef.current?.focus();
+              }}
               style={{
                 fontSize: typography.body.fontSize,
                 minHeight: 48,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.sm,
+                paddingHorizontal:
+                  spacing.md - (focusedField === "title" ? 1 : 0),
+                paddingVertical:
+                  spacing.sm - (focusedField === "title" ? 1 : 0),
                 borderRadius: radius.md,
                 backgroundColor: theme.colors.backgroundPrimary,
                 borderWidth: focusedField === "title" ? 2 : 1,
@@ -593,6 +844,7 @@ export default function CreateIncidentScreen({
           <View style={{ gap: spacing.xs }}>
             <AppText variant="headline">Description</AppText>
             <TextInput
+              ref={descriptionInputRef}
               testID="create-incident-description"
               accessibilityLabel="Incident description"
               placeholder="What is impacted and what have you seen so far? (Optional)"
@@ -612,8 +864,10 @@ export default function CreateIncidentScreen({
                 fontSize: typography.body.fontSize,
                 minHeight: 104,
                 maxHeight: 200,
-                paddingHorizontal: spacing.md,
-                paddingVertical: spacing.md,
+                paddingHorizontal:
+                  spacing.md - (focusedField === "description" ? 1 : 0),
+                paddingVertical:
+                  spacing.md - (focusedField === "description" ? 1 : 0),
                 borderRadius: radius.md,
                 backgroundColor: theme.colors.backgroundPrimary,
                 borderWidth: focusedField === "description" ? 2 : 1,
@@ -850,6 +1104,24 @@ export default function CreateIncidentScreen({
                       <AppText variant="footnote" tone="secondary">
                         Your role cannot view on-call policies in this project.
                       </AppText>
+                    ) : policiesError ? (
+                      <View style={{ gap: spacing.sm }}>
+                        <AppText
+                          variant="subhead"
+                          color={theme.colors.statusError}
+                        >
+                          {policiesError}
+                        </AppText>
+                        <GradientButton
+                          testID="create-incident-optional-policy-retry"
+                          label="Retry"
+                          variant="secondary"
+                          size="sm"
+                          onPress={() => {
+                            void loadPolicies({ force: true });
+                          }}
+                        />
+                      </View>
                     ) : policies.length === 0 ? (
                       <AppText variant="footnote" tone="secondary">
                         No active on-call policies in this project.
@@ -864,77 +1136,112 @@ export default function CreateIncidentScreen({
                   <AppText variant="subhead" weight="600">
                     Affected Monitors
                   </AppText>
-                  {monitors.length === 0 ? (
+                  {monitorsError ? (
+                    <View style={{ gap: spacing.sm }}>
+                      <AppText
+                        variant="subhead"
+                        color={theme.colors.statusError}
+                      >
+                        {monitorsError}
+                      </AppText>
+                      <GradientButton
+                        testID="create-incident-monitors-retry"
+                        label="Retry"
+                        variant="secondary"
+                        size="sm"
+                        onPress={() => {
+                          void loadMonitors({ force: true });
+                        }}
+                      />
+                    </View>
+                  ) : monitors.length === 0 ? (
                     <AppText variant="footnote" tone="secondary">
                       No monitors found in this project.
                     </AppText>
                   ) : (
-                    <View
-                      style={{
-                        flexDirection: "row",
-                        flexWrap: "wrap",
-                        gap: spacing.sm,
-                      }}
-                    >
-                      {monitors.map((monitor: MonitorItem) => {
-                        const selected: boolean = selectedMonitorIds.includes(
-                          monitor._id,
-                        );
-                        return (
-                          <Pressable
-                            key={monitor._id}
-                            testID={`create-incident-monitor-${monitor._id}`}
-                            accessibilityRole="checkbox"
-                            accessibilityState={{ checked: selected }}
-                            disabled={submitting}
-                            onPress={() => {
-                              toggleId(
-                                selectedMonitorIds,
-                                setSelectedMonitorIds,
-                                monitor._id,
-                              );
-                            }}
-                            style={{
-                              flexDirection: "row",
-                              alignItems: "center",
-                              gap: spacing.xs,
-                              minHeight: 40,
-                              paddingHorizontal: spacing.md,
-                              paddingVertical: spacing.sm,
-                              borderRadius: radius.pill,
-                              borderWidth: 1,
-                              borderColor: selected
-                                ? theme.colors.actionPrimary
-                                : theme.colors.borderDefault,
-                              backgroundColor: selected
-                                ? withAlpha(
-                                    theme.colors.actionPrimary,
-                                    theme.dark ? 0.22 : 0.1,
-                                  )
-                                : theme.colors.backgroundPrimary,
-                            }}
-                          >
-                            <Ionicons
-                              name={selected ? "checkbox" : "square-outline"}
-                              size={16}
-                              color={
-                                selected
-                                  ? theme.colors.actionPrimary
-                                  : theme.colors.textTertiary
-                              }
-                            />
-                            <Text
-                              style={{
-                                ...typography.footnote,
-                                fontWeight: selected ? "600" : "400",
-                                color: theme.colors.textPrimary,
-                              }}
-                            >
-                              {monitor.name}
-                            </Text>
-                          </Pressable>
-                        );
-                      })}
+                    <View style={{ gap: spacing.sm }}>
+                      {monitors.length > 6 ? (
+                        <SearchField
+                          testID="create-incident-monitor-search"
+                          placeholder="Search monitors"
+                          value={monitorSearch}
+                          onChangeText={setMonitorSearch}
+                        />
+                      ) : null}
+                      {visibleMonitors.length === 0 ? (
+                        <AppText variant="footnote" tone="secondary">
+                          No monitors match “{monitorSearch.trim()}”.
+                        </AppText>
+                      ) : (
+                        <View
+                          style={{
+                            flexDirection: "row",
+                            flexWrap: "wrap",
+                            gap: spacing.sm,
+                          }}
+                        >
+                          {visibleMonitors.map((monitor: MonitorOptionItem) => {
+                            const selected: boolean =
+                              selectedMonitorIds.includes(monitor._id);
+                            return (
+                              <Pressable
+                                key={monitor._id}
+                                testID={`create-incident-monitor-${monitor._id}`}
+                                accessibilityRole="checkbox"
+                                accessibilityState={{ checked: selected }}
+                                disabled={submitting}
+                                onPress={() => {
+                                  toggleId(
+                                    selectedMonitorIds,
+                                    setSelectedMonitorIds,
+                                    monitor._id,
+                                  );
+                                }}
+                                style={{
+                                  flexDirection: "row",
+                                  alignItems: "center",
+                                  gap: spacing.xs,
+                                  minHeight: 40,
+                                  paddingHorizontal: spacing.md,
+                                  paddingVertical: spacing.sm,
+                                  borderRadius: radius.pill,
+                                  borderWidth: 1,
+                                  borderColor: selected
+                                    ? theme.colors.actionPrimary
+                                    : theme.colors.borderDefault,
+                                  backgroundColor: selected
+                                    ? withAlpha(
+                                        theme.colors.actionPrimary,
+                                        theme.dark ? 0.22 : 0.1,
+                                      )
+                                    : theme.colors.backgroundPrimary,
+                                }}
+                              >
+                                <Ionicons
+                                  name={
+                                    selected ? "checkbox" : "square-outline"
+                                  }
+                                  size={16}
+                                  color={
+                                    selected
+                                      ? theme.colors.actionPrimary
+                                      : theme.colors.textTertiary
+                                  }
+                                />
+                                <Text
+                                  style={{
+                                    ...typography.footnote,
+                                    fontWeight: selected ? "600" : "400",
+                                    color: theme.colors.textPrimary,
+                                  }}
+                                >
+                                  {monitor.name}
+                                </Text>
+                              </Pressable>
+                            );
+                          })}
+                        </View>
+                      )}
                     </View>
                   )}
                 </View>

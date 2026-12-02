@@ -1237,10 +1237,11 @@ describe("Guidance and actions for each alert stage", () => {
       "Description",
       "Details",
       "Root Cause",
-      "Activity Feed",
+      "Remediation Notes",
       "Internal Notes",
+      "Activity Feed",
     ]);
-    expect(screen.getAllByTestId("response-section-card")).toHaveLength(4);
+    expect(screen.getAllByTestId("response-section-card")).toHaveLength(5);
   });
 });
 
