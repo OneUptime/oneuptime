@@ -70942,5 +70942,22 @@
   "No matching products": "لا توجد منتجات مطابقة",
   "Try a different search term or clear your status filter.": "جرّب عبارة بحث أخرى أو امسح عامل تصفية الحالة.",
   "Product visibility restored.": "تمت استعادة عرض المنتجات.",
-  "All products are now shown.": "يتم الآن عرض جميع المنتجات."
+  "All products are now shown.": "يتم الآن عرض جميع المنتجات.",
+  "Apply “{{input}}”": "تطبيق «{{input}}»",
+  "Delete widget": "حذف عنصر الواجهة",
+  "Duplicate widget": "تكرار عنصر الواجهة",
+  "Highlight a single stat": "إبراز إحصائية واحدة",
+  "KPI Value": "قيمة مؤشر الأداء",
+  "List ongoing incidents": "عرض الحوادث الجارية",
+  "Metric Chart": "مخطط المقاييس",
+  "Monitor span latency": "مراقبة زمن انتقال المقاطع",
+  "Next time window": "الفترة الزمنية التالية",
+  "No matching presets": "لا توجد إعدادات مسبقة مطابقة",
+  "Or quick-add a starter widget": "أو أضف عنصر واجهة مبدئي بسرعة",
+  "Plot metrics over time": "رسم المقاييس عبر الزمن",
+  "Previous time window": "الفترة الزمنية السابقة",
+  "Quick time range or filter presets": "نطاق زمني سريع أو تصفية الإعدادات المسبقة",
+  "Template applied into edit mode. Click Save Changes to publish.": "تم تطبيق القالب في وضع التحرير. انقر على حفظ التغييرات للنشر.",
+  "Track logs by severity": "تتبع السجلات حسب الخطورة",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "اكتب مثلاً 15m، 6h، 3d أو صفّ الإعدادات المسبقة…"
 }

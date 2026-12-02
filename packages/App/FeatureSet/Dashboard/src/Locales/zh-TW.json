@@ -70942,5 +70942,22 @@
   "No matching products": "沒有符合的產品",
   "Try a different search term or clear your status filter.": "嘗試其他搜尋詞或清除狀態篩選。",
   "Product visibility restored.": "已還原產品顯示設定。",
-  "All products are now shown.": "現已顯示所有產品。"
+  "All products are now shown.": "現已顯示所有產品。",
+  "Apply “{{input}}”": "套用「{{input}}」",
+  "Delete widget": "刪除小工具",
+  "Duplicate widget": "複製小工具",
+  "Highlight a single stat": "強調顯示單一指標",
+  "KPI Value": "KPI 數值",
+  "List ongoing incidents": "列出進行中的事件",
+  "Metric Chart": "指標圖表",
+  "Monitor span latency": "監控 Span 延遲",
+  "Next time window": "下一個時間視窗",
+  "No matching presets": "沒有符合的預設值",
+  "Or quick-add a starter widget": "或快速新增一個入門小工具",
+  "Plot metrics over time": "繪製隨時間變化的指標",
+  "Previous time window": "上一個時間視窗",
+  "Quick time range or filter presets": "快速時間範圍或篩選預設值",
+  "Template applied into edit mode. Click Save Changes to publish.": "範本已套用至編輯模式。點擊「儲存變更」即可發布。",
+  "Track logs by severity": "依嚴重性追蹤日誌",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "輸入如 15m、6h、3d 或篩選預設值…"
 }

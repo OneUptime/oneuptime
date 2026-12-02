@@ -70942,5 +70942,22 @@
   "No matching products": "Inga matchande produkter",
   "Try a different search term or clear your status filter.": "Prova ett annat sökord eller rensa statusfiltret.",
   "Product visibility restored.": "Produkternas synlighet återställd.",
-  "All products are now shown.": "Alla produkter visas nu."
+  "All products are now shown.": "Alla produkter visas nu.",
+  "Apply “{{input}}”": "Tillämpa ”{{input}}”",
+  "Delete widget": "Ta bort widget",
+  "Duplicate widget": "Duplicera widget",
+  "Highlight a single stat": "Lyft fram ett enskilt mätvärde",
+  "KPI Value": "KPI-värde",
+  "List ongoing incidents": "Visa pågående incidenter",
+  "Metric Chart": "Metrikdiagram",
+  "Monitor span latency": "Övervaka span-latens",
+  "Next time window": "Nästa tidsfönster",
+  "No matching presets": "Inga matchande förval",
+  "Or quick-add a starter widget": "Eller lägg snabbt till en startwidget",
+  "Plot metrics over time": "Rita metrik över tid",
+  "Previous time window": "Föregående tidsfönster",
+  "Quick time range or filter presets": "Snabbt tidsintervall eller filtrera förval",
+  "Template applied into edit mode. Click Save Changes to publish.": "Mall tillämpad i redigeringsläge. Klicka på Spara ändringar för att publicera.",
+  "Track logs by severity": "Följ loggar efter allvarlighetsgrad",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "Skriv t.ex. 15m, 6h, 3d eller filtrera förval…"
 }

@@ -70942,5 +70942,22 @@
   "No matching products": "No matching products",
   "Try a different search term or clear your status filter.": "Try a different search term or clear your status filter.",
   "Product visibility restored.": "Product visibility restored.",
-  "All products are now shown.": "All products are now shown."
+  "All products are now shown.": "All products are now shown.",
+  "Apply “{{input}}”": "Apply “{{input}}”",
+  "Delete widget": "Delete widget",
+  "Duplicate widget": "Duplicate widget",
+  "Highlight a single stat": "Highlight a single stat",
+  "KPI Value": "KPI Value",
+  "List ongoing incidents": "List ongoing incidents",
+  "Metric Chart": "Metric Chart",
+  "Monitor span latency": "Monitor span latency",
+  "Next time window": "Next time window",
+  "No matching presets": "No matching presets",
+  "Or quick-add a starter widget": "Or quick-add a starter widget",
+  "Plot metrics over time": "Plot metrics over time",
+  "Previous time window": "Previous time window",
+  "Quick time range or filter presets": "Quick time range or filter presets",
+  "Template applied into edit mode. Click Save Changes to publish.": "Template applied into edit mode. Click Save Changes to publish.",
+  "Track logs by severity": "Track logs by severity",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "Type e.g. 15m, 6h, 3d or filter presets…"
 }

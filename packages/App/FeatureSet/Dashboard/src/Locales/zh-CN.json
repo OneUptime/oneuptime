@@ -70942,5 +70942,22 @@
   "No matching products": "没有匹配的产品",
   "Try a different search term or clear your status filter.": "尝试其他搜索词或清除状态筛选。",
   "Product visibility restored.": "已恢复产品显示设置。",
-  "All products are now shown.": "现已显示所有产品。"
+  "All products are now shown.": "现已显示所有产品。",
+  "Apply “{{input}}”": "应用“{{input}}”",
+  "Delete widget": "删除小组件",
+  "Duplicate widget": "复制小组件",
+  "Highlight a single stat": "突出显示单个指标",
+  "KPI Value": "KPI 数值",
+  "List ongoing incidents": "列出进行中的事件",
+  "Metric Chart": "指标图表",
+  "Monitor span latency": "监控 Span 延迟",
+  "Next time window": "下一个时间窗口",
+  "No matching presets": "没有匹配的预设",
+  "Or quick-add a starter widget": "或快速添加一个入门小组件",
+  "Plot metrics over time": "绘制随时间变化的指标",
+  "Previous time window": "上一个时间窗口",
+  "Quick time range or filter presets": "快速时间范围或筛选预设",
+  "Template applied into edit mode. Click Save Changes to publish.": "模板已应用到编辑模式。点击“保存更改”即可发布。",
+  "Track logs by severity": "按严重程度跟踪日志",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "输入如 15m、6h、3d 或筛选预设…"
 }

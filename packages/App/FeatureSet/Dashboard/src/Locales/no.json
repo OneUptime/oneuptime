@@ -70942,5 +70942,22 @@
   "No matching products": "Ingen samsvarende produkter",
   "Try a different search term or clear your status filter.": "Prøv et annet søkeord eller fjern statusfilteret.",
   "Product visibility restored.": "Synlighet for produkter gjenopprettet.",
-  "All products are now shown.": "Alle produkter vises nå."
+  "All products are now shown.": "Alle produkter vises nå.",
+  "Apply “{{input}}”": "Bruk “{{input}}”",
+  "Delete widget": "Slett widget",
+  "Duplicate widget": "Dupliser widget",
+  "Highlight a single stat": "Fremhev én enkelt måling",
+  "KPI Value": "KPI-verdi",
+  "List ongoing incidents": "Vis pågående hendelser",
+  "Metric Chart": "Metrikkdiagram",
+  "Monitor span latency": "Overvåk span-latens",
+  "Next time window": "Neste tidsvindu",
+  "No matching presets": "Ingen matchende forhåndsinnstillinger",
+  "Or quick-add a starter widget": "Eller legg raskt til en startwidget",
+  "Plot metrics over time": "Plott metrikker over tid",
+  "Previous time window": "Forrige tidsvindu",
+  "Quick time range or filter presets": "Raskt tidsintervall eller filtrer forhåndsinnstillinger",
+  "Template applied into edit mode. Click Save Changes to publish.": "Mal brukt i redigeringsmodus. Klikk på Lagre endringer for å publisere.",
+  "Track logs by severity": "Spor logger etter alvorlighetsgrad",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "Skriv f.eks. 15m, 6h, 3d eller filtrer forhåndsinnstillinger…"
 }

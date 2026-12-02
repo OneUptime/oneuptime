@@ -70942,5 +70942,22 @@
   "No matching products": "Nessun prodotto corrispondente",
   "Try a different search term or clear your status filter.": "Prova un termine di ricerca diverso o cancella il filtro di stato.",
   "Product visibility restored.": "Visibilità dei prodotti ripristinata.",
-  "All products are now shown.": "Tutti i prodotti sono ora visibili."
+  "All products are now shown.": "Tutti i prodotti sono ora visibili.",
+  "Apply “{{input}}”": "Applica “{{input}}”",
+  "Delete widget": "Elimina widget",
+  "Duplicate widget": "Duplica widget",
+  "Highlight a single stat": "Evidenzia una singola statistica",
+  "KPI Value": "Valore KPI",
+  "List ongoing incidents": "Elenca gli incidenti in corso",
+  "Metric Chart": "Grafico delle metriche",
+  "Monitor span latency": "Monitora la latenza degli span",
+  "Next time window": "Finestra temporale successiva",
+  "No matching presets": "Nessun preset corrispondente",
+  "Or quick-add a starter widget": "Oppure aggiungi rapidamente un widget iniziale",
+  "Plot metrics over time": "Traccia le metriche nel tempo",
+  "Previous time window": "Finestra temporale precedente",
+  "Quick time range or filter presets": "Intervallo rapido o filtra i preset",
+  "Template applied into edit mode. Click Save Changes to publish.": "Modello applicato in modalità modifica. Fai clic su Salva modifiche per pubblicare.",
+  "Track logs by severity": "Monitora i log per gravità",
+  "Type e.g. 15m, 6h, 3d or filter presets…": "Digita es. 15m, 6h, 3d o filtra i preset…"
 }
