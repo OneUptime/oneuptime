@@ -1885,6 +1885,16 @@ export default class MonitorOverviewPresentationUtil {
       explanation = t.translateTemplate(
         "This monitor checks the probes it watches every minute. The first result arrives within a minute or two.",
       );
+    } else if (input.monitorType === MonitorType.CronJob) {
+      // Its job reports each run: start when it begins, success or fail after.
+      headline = t.translateTemplate("Waiting for first run");
+      explanation = t.translateTemplate(
+        "Have your job ping this monitor's start URL when it begins, then its success or fail URL when it ends.",
+      );
+      hasSetup = true;
+      missingSince = translationKey(
+        "No run has been reported since this monitor was created {{duration}} ago",
+      );
     } else if (input.monitorType === MonitorType.IncomingRequest) {
       headline = t.translateTemplate("Waiting for the first heartbeat");
       explanation = t.translateTemplate(
