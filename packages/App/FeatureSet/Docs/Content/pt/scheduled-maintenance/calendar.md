@@ -24,7 +24,7 @@ flowchart TB
 Abra **Manutenção programada → Calendário de manutenção**, na seção **Visão geral** do menu lateral. **Todos os eventos de manutenção** mostra os mesmos eventos como uma lista.
 
 - O calendário abre no mês atual, com o dia de hoje marcado. **Mês**, **Semana** e **Dia** mudam o quanto ele mostra; navegue com as setas e volte com **Hoje**. Os horários ficam no seu próprio fuso horário.
-- Cada evento é um bloco na cor do seu estado, e as cores dos estados são indicadas abaixo do calendário. Clique em um evento para abri-lo.
+- Cada evento é um bloco na cor do seu estado, e as cores dos estados são indicadas abaixo do calendário. Clique em um evento para ver um resumo dele e abri-lo a partir dali. Se você puder alterar o estado dele, também poderá marcá-lo ali como **Em andamento** ou **Encerrado**.
 - Os filtros acima do calendário funcionam como na lista: escolha um estado, um rótulo ou um responsável para ver só esses eventos.
 - Um dia que ainda está por vir mostra um **+** quando você aponta para a semana dele. Ele abre **Criar evento de manutenção** com **Começa em** nesse dia, na hora que o formulário escolheria hoje. Você só o vê se puder criar eventos.
 - Uma visualização mostra até 500 eventos. Um mês mais cheio avisa: restrinja-o com os filtros ou olhe uma semana.

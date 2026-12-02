@@ -298,19 +298,35 @@ describe("the calendar page", () => {
     expect(views).not.toBeNull();
   });
 
-  it("names the colour of each state under the calendar, and opens an event on a click", () => {
+  it("names the colour of each state under the calendar, and opens an event's summary on a click", () => {
     expect(PAGE).toContain(
-      "the states' colours are named under the calendar. Click an event to open it.",
+      "the states' colours are named under the calendar. Click an event to see a summary of it, and open it from there. If you can change its state, you can also mark it as **Ongoing** or **Ended** there.",
     );
     expect(CALENDAR_CARD).toContain(
       'data-testid="scheduled-maintenance-calendar-legend"',
     );
-    // Each block is a link to its event, and a click on the block opens it too.
-    expect(CALENDAR_CARD).toContain("<Link");
+    // Each block's button opens its event's summary, and so does a click on the block (#12068).
     expect(CALENDAR_CARD).toContain(
       'data-testid="scheduled-maintenance-calendar-event"',
     );
+    expect(CALENDAR_CARD).toContain('aria-haspopup="dialog"');
     expect(CALENDAR_CARD).toContain("onEventClick={onEventClick}");
+    // The summary opens the event: its title links to it, and Open event.
+    expect(CALENDAR_CARD).toContain(
+      "to={getEventRoute(activeEvent.maintenanceId)}",
+    );
+    expect(CALENDAR_CARD).toContain(
+      'dataTestId="maintenance-calendar-popover-open"',
+    );
+    // It marks the event Ongoing or Ended for someone who can change its state.
+    expect(CALENDAR_CARD).toContain("{showMarkOngoing && ongoingState && (");
+    expect(CALENDAR_CARD).toContain("{showMarkEnded && endedState && (");
+    expect(CALENDAR_CARD).toMatch(
+      /const showMarkOngoing: boolean = Boolean\(\s*canChangeState &&/,
+    );
+    expect(CALENDAR_CARD).toMatch(
+      /const showMarkEnded: boolean = Boolean\(\s*canChangeState &&/,
+    );
   });
 
   it("shows up to as many events in one view as the page says", () => {
