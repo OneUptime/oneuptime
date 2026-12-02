@@ -341,10 +341,16 @@ function differingLines(before, after) {
  * test below runs the script, and holds the two to the same render.
  */
 function renderModelled(setting, { certificate, key, overrides = {} }) {
+  const containerEnv = containerEnvironment(overrides);
   const environment = {
-    ...containerEnvironment(overrides),
+    ...containerEnv,
+    SERVER_INGEST_HOSTNAME:
+      overrides.SERVER_INGEST_HOSTNAME || containerEnv.SERVER_APP_HOSTNAME,
+    INGEST_PORT: overrides.INGEST_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    BACKEND_INGEST_TARGET: "$backend_ingest",
+    BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     ...ingressListenEnvironment({
       listenAddress:
         overrides.NGINX_LISTEN_ADDRESS === undefined
