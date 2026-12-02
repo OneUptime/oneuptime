@@ -4,9 +4,11 @@ import {
   ScrollView,
   RefreshControl,
   Pressable,
+  StyleSheet,
   useWindowDimensions,
   type ViewStyle,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
 import type { BottomTabNavigationProp } from "@react-navigation/bottom-tabs";
@@ -153,26 +155,52 @@ function AttentionTile({
       style={[
         {
           flex: stacked ? undefined : 1,
-          minHeight: 156,
+          minHeight: 126,
           gap: spacing.xs,
+          overflow: "hidden",
         },
         active
           ? { borderColor: withAlpha(accentColor, theme.dark ? 0.5 : 0.32) }
           : null,
       ]}
     >
+      {active ? (
+        <>
+          <LinearGradient
+            pointerEvents="none"
+            colors={[
+              withAlpha(accentColor, theme.dark ? 0.14 : 0.08),
+              "transparent",
+            ]}
+            start={{ x: 0.5, y: 0 }}
+            end={{ x: 0.5, y: 0.85 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 3,
+              backgroundColor: accentColor,
+            }}
+          />
+        </>
+      ) : null}
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          marginBottom: spacing.sm,
+          marginBottom: spacing.xs,
         }}
       >
-        <IconBadge name={iconName} color={accentColor} />
+        <IconBadge name={iconName} color={accentColor} size="sm" />
         <Ionicons
           name="chevron-forward"
-          size={18}
+          size={16}
           color={theme.colors.textTertiary}
         />
       </View>
@@ -180,28 +208,36 @@ function AttentionTile({
         testID={`${testID}-count`}
         variant="largeTitle"
         color={active ? accentColor : theme.colors.textPrimary}
-        style={{ fontVariant: ["tabular-nums"] }}
+        style={{
+          fontVariant: ["tabular-nums"],
+          fontSize: 32,
+          lineHeight: 36,
+          letterSpacing: -0.8,
+        }}
       >
         {formatCount(count, known)}
       </AppText>
-      <AppText variant="headline">{label}</AppText>
+      <AppText variant="subhead" weight="700">
+        {label}
+      </AppText>
       <View
         style={{
           flexDirection: "row",
           alignItems: "center",
           gap: spacing.xs + 2,
+          marginTop: 1,
         }}
       >
         <View
           testID={`${testID}-status-dot`}
           style={{
-            width: 6,
-            height: 6,
-            borderRadius: 3,
+            width: 7,
+            height: 7,
+            borderRadius: 4,
             backgroundColor: statusDotColor,
           }}
         />
-        <AppText variant="footnote" tone="secondary">
+        <AppText variant="caption" tone="secondary" weight="600">
           {statusLine}
         </AppText>
       </View>
@@ -807,15 +843,11 @@ export default function HomeScreen(): React.JSX.Element {
                     leading={
                       <View
                         style={{
-                          width: 12,
-                          height: 12,
-                          borderRadius: 6,
+                          width: 4,
+                          alignSelf: "stretch",
+                          minHeight: 34,
+                          borderRadius: 2,
                           backgroundColor: dotColor,
-                          borderWidth: 1,
-                          borderColor: withAlpha(
-                            theme.colors.textPrimary,
-                            theme.dark ? 0.16 : 0.1,
-                          ),
                         }}
                       />
                     }
@@ -887,7 +919,43 @@ export default function HomeScreen(): React.JSX.Element {
         lightImpact();
         navigation.navigate("OnCall");
       }}
+      style={[
+        { overflow: "hidden" },
+        dutyActive
+          ? {
+              borderColor: withAlpha(
+                theme.colors.oncallActive,
+                theme.dark ? 0.4 : 0.28,
+              ),
+            }
+          : null,
+      ]}
     >
+      {dutyActive ? (
+        <>
+          <LinearGradient
+            pointerEvents="none"
+            colors={[
+              withAlpha(theme.colors.oncallActive, theme.dark ? 0.12 : 0.07),
+              "transparent",
+            ]}
+            start={{ x: 0, y: 0.5 }}
+            end={{ x: 0.85, y: 0.5 }}
+            style={StyleSheet.absoluteFill}
+          />
+          <View
+            pointerEvents="none"
+            style={{
+              position: "absolute",
+              left: 0,
+              top: 0,
+              bottom: 0,
+              width: 3.5,
+              backgroundColor: theme.colors.oncallActive,
+            }}
+          />
+        </>
+      ) : null}
       <View
         style={{
           flexDirection: "row",
@@ -899,7 +967,7 @@ export default function HomeScreen(): React.JSX.Element {
           testID="home-oncall-icon"
           name={dutyActive ? "call" : "call-outline"}
           color={onCallIconColor}
-          size="lg"
+          size="md"
           shape="circle"
         />
         <View style={{ flex: 1, gap: spacing.xs }}>
@@ -910,8 +978,8 @@ export default function HomeScreen(): React.JSX.Element {
             dotColor={dutyActive ? theme.colors.oncallActive : undefined}
             size="sm"
           />
-          <AppText variant="title3">{onCallHeadline}</AppText>
-          <AppText variant="subhead" tone="secondary">
+          <AppText variant="headline">{onCallHeadline}</AppText>
+          <AppText variant="footnote" tone="secondary">
             {onCallDetailLine}
           </AppText>
         </View>
@@ -1134,16 +1202,28 @@ export default function HomeScreen(): React.JSX.Element {
           alignItems: "center",
           gap: spacing.xs + 2,
           minHeight: 44,
-          paddingHorizontal: spacing.md + 2,
+          paddingHorizontal: spacing.md + 4,
           paddingVertical: spacing.sm,
           borderRadius: radius.pill,
+          overflow: "hidden",
           backgroundColor: pressed
             ? theme.colors.actionPrimaryPressed
             : theme.colors.actionPrimary,
+          transform: pressed ? [{ scale: 0.97 }] : undefined,
           ...elevation("card", theme.dark),
+          boxShadow: theme.dark
+            ? "0px 4px 14px rgba(142, 149, 251, 0.22)"
+            : "0px 4px 14px rgba(79, 70, 229, 0.28), 0px 1px 2px rgba(79, 70, 229, 0.16)",
         };
       }}
     >
+      <LinearGradient
+        pointerEvents="none"
+        colors={["rgba(255, 255, 255, 0.18)", "rgba(0, 0, 0, 0.08)"]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
+        style={StyleSheet.absoluteFill}
+      />
       <Ionicons
         name="add-circle-outline"
         size={18}
@@ -1154,6 +1234,49 @@ export default function HomeScreen(): React.JSX.Element {
       </AppText>
     </Pressable>
   ) : null;
+
+  const totalActiveIssues: number =
+    (showIncidents ? incidentCount ?? 0 : 0) +
+    (showAlerts ? alertCount ?? 0 : 0);
+  const pulseState: "attention" | "healthy" | "neutral" = !countIsKnown
+    ? "neutral"
+    : totalActiveIssues > 0 || (inoperationalMonitorCount ?? 0) > 0
+      ? "attention"
+      : "healthy";
+  const pulseAccent: string =
+    pulseState === "attention"
+      ? (incidentCount ?? 0) > 0
+        ? theme.colors.statusError
+        : theme.colors.statusWarning
+      : pulseState === "healthy"
+        ? theme.colors.statusSuccess
+        : theme.colors.textTertiary;
+  const pulseBg: string =
+    pulseState === "attention"
+      ? (incidentCount ?? 0) > 0
+        ? theme.colors.statusErrorBg
+        : theme.colors.statusWarningBg
+      : pulseState === "healthy"
+        ? theme.colors.statusSuccessBg
+        : theme.colors.backgroundElevated;
+  const pulseLabel: string =
+    pulseState === "attention"
+      ? `${[
+          showIncidents && (incidentCount ?? 0) > 0
+            ? `${incidentCount} ${incidentCount === 1 ? "incident" : "incidents"}`
+            : null,
+          showAlerts && (alertCount ?? 0) > 0
+            ? `${alertCount} ${alertCount === 1 ? "alert" : "alerts"}`
+            : null,
+          (inoperationalMonitorCount ?? 0) > 0 && totalActiveIssues === 0
+            ? `${inoperationalMonitorCount} monitor ${inoperationalMonitorCount === 1 ? "issue" : "issues"}`
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · ")} active`
+      : pulseState === "healthy"
+        ? "All systems operational"
+        : "Your response queue & service health";
 
   const hasResponseColumn: boolean = Boolean(needsAttention || onCallCard);
   const hasHealthColumn: boolean = Boolean(serviceHealth || groupedEvents);
@@ -1166,25 +1289,91 @@ export default function HomeScreen(): React.JSX.Element {
       style={{ flex: 1, backgroundColor: theme.colors.backgroundPrimary }}
       contentContainerStyle={{
         padding: spacing.xl,
+        paddingTop: spacing.md,
         ...gutters,
         paddingBottom: bottomPadding,
         gap: spacing.xxl,
       }}
       refreshControl={refreshControl}
     >
-      <View style={{ gap: spacing.xs }}>
+      <LinearGradient
+        pointerEvents="none"
+        colors={[theme.colors.headerGradient, "transparent"]}
+        start={{ x: 0.5, y: 0 }}
+        end={{ x: 0.5, y: 1 }}
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          height: 170,
+        }}
+      />
+      <View style={{ gap: spacing.sm + 2 }}>
         <ScreenIntro
           eyebrow={getGreeting()}
           title="Overview"
-          description="Your response queue and service health."
           action={declareAction}
           style={{ marginBottom: 0 }}
         />
-        {freshnessText ? (
-          <AppText testID="home-freshness" variant="caption" tone="tertiary">
-            {freshnessText}
-          </AppText>
-        ) : null}
+        <View
+          testID="home-status-pulse"
+          style={{
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: spacing.sm,
+            paddingHorizontal: spacing.md,
+            paddingVertical: spacing.sm,
+            borderRadius: radius.md,
+            backgroundColor: pulseBg,
+            borderWidth: 1,
+            borderColor:
+              pulseState === "neutral"
+                ? theme.colors.borderSubtle
+                : withAlpha(pulseAccent, theme.dark ? 0.3 : 0.2),
+          }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.sm,
+              flexShrink: 1,
+            }}
+          >
+            <View
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: pulseAccent,
+              }}
+            />
+            <AppText
+              variant="footnote"
+              weight="700"
+              color={
+                pulseState === "neutral"
+                  ? theme.colors.textSecondary
+                  : pulseAccent
+              }
+            >
+              {pulseLabel}
+            </AppText>
+          </View>
+          {freshnessText ? (
+            <AppText
+              testID="home-freshness"
+              variant="caption"
+              tone="tertiary"
+              style={{ fontVariant: ["tabular-nums"] }}
+            >
+              {freshnessText}
+            </AppText>
+          ) : null}
+        </View>
       </View>
       {ssoBanner}
       <View
@@ -1192,7 +1381,7 @@ export default function HomeScreen(): React.JSX.Element {
         style={{
           flexDirection: useTwoColumnsLayout ? "row" : "column",
           alignItems: useTwoColumnsLayout ? "flex-start" : "stretch",
-          gap: spacing.xxl,
+          gap: spacing.xl,
         }}
       >
         {hasResponseColumn ? (
@@ -1200,7 +1389,7 @@ export default function HomeScreen(): React.JSX.Element {
             testID="home-column-response"
             style={{
               flex: useTwoColumnsLayout ? 1 : undefined,
-              gap: spacing.xxl,
+              gap: spacing.xl,
             }}
           >
             {needsAttention}
@@ -1217,7 +1406,7 @@ export default function HomeScreen(): React.JSX.Element {
             testID="home-column-health"
             style={{
               flex: useTwoColumnsLayout ? 1 : undefined,
-              gap: spacing.xxl,
+              gap: spacing.xl,
             }}
           >
             {serviceHealth}

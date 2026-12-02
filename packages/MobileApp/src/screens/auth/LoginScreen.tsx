@@ -318,7 +318,7 @@ export default function LoginScreen(): React.JSX.Element {
       title="Welcome back"
       description="Sign in to your workspace."
     >
-      <View style={{ gap: spacing.lg }}>
+      <Card padding={spacing.lg + 2} style={{ gap: spacing.lg }}>
         {/*
          * Why the server signed the person out, when it said why: its idle
          * timeout or its session length. Without it the app seems to sign
@@ -394,23 +394,23 @@ export default function LoginScreen(): React.JSX.Element {
           disabled={isBusy}
           style={authPrimaryButtonStyle}
         />
-      </View>
 
-      {/*
-       * Under the password button, where the web sign-in puts it and where
-       * somebody who has just failed to remember their password is
-       * already looking.
-       */}
-      <View style={{ marginTop: spacing.xs }}>
-        <AuthLink
-          label="Forgot password?"
-          testID="forgot-password-link"
-          disabled={isBusy}
-          onPress={() => {
-            navigation.navigate("ForgotPassword");
-          }}
-        />
-      </View>
+        {/*
+         * Under the password button, where the web sign-in puts it and where
+         * somebody who has just failed to remember their password is
+         * already looking.
+         */}
+        <View style={{ marginTop: -spacing.sm }}>
+          <AuthLink
+            label="Forgot password?"
+            testID="forgot-password-link"
+            disabled={isBusy}
+            onPress={() => {
+              navigation.navigate("ForgotPassword");
+            }}
+          />
+        </View>
+      </Card>
 
       {/*
        * The other ways in, under "or", in the order and words of the web
