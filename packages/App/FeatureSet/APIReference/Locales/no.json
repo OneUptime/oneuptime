@@ -86,7 +86,10 @@
     "searchClearRecent": "Tøm",
     "searchQuickStarts": "Hurtigstarter",
     "searchDocsResults": "Dokumentasjon",
-    "searchSearchingDocs": "Søker i dokumentasjon..."
+    "searchSearchingDocs": "Søker i dokumentasjon...",
+    "filterSidebar": "Filtrer navigasjon...",
+    "filterSidebarClear": "Tøm filter",
+    "filterSidebarEmpty": "Ingen matchende elementer"
   },
   "pages": {
     "introduction": {

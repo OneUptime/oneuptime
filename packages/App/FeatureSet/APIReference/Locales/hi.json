@@ -86,7 +86,10 @@
     "searchClearRecent": "साफ़ करें",
     "searchQuickStarts": "त्वरित शुरुआत",
     "searchDocsResults": "डॉक्यूमेंटेशन",
-    "searchSearchingDocs": "डॉक्यूमेंटेशन में खोजा जा रहा है..."
+    "searchSearchingDocs": "डॉक्यूमेंटेशन में खोजा जा रहा है...",
+    "filterSidebar": "नेविगेशन फ़िल्टर करें...",
+    "filterSidebarClear": "फ़िल्टर साफ़ करें",
+    "filterSidebarEmpty": "कोई मिलान आइटम नहीं"
   },
   "pages": {
     "introduction": {

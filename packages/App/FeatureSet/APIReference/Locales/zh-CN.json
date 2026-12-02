@@ -86,7 +86,10 @@
     "searchClearRecent": "清除",
     "searchQuickStarts": "快速开始",
     "searchDocsResults": "文档",
-    "searchSearchingDocs": "正在搜索文档..."
+    "searchSearchingDocs": "正在搜索文档...",
+    "filterSidebar": "筛选导航...",
+    "filterSidebarClear": "清除筛选",
+    "filterSidebarEmpty": "没有匹配的条目"
   },
   "pages": {
     "introduction": {

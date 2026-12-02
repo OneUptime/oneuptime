@@ -86,7 +86,10 @@
     "searchClearRecent": "Limpar",
     "searchQuickStarts": "Inícios rápidos",
     "searchDocsResults": "Documentação",
-    "searchSearchingDocs": "Pesquisando na documentação..."
+    "searchSearchingDocs": "Pesquisando na documentação...",
+    "filterSidebar": "Filtrar navegação...",
+    "filterSidebarClear": "Limpar filtro",
+    "filterSidebarEmpty": "Nenhum item correspondente"
   },
   "pages": {
     "introduction": {

@@ -697,4 +697,24 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     expect(html).toContain("/docs/en/terraform/quick-start");
     expect(html).toContain("/docs/en/ai/mcp-server");
   });
+
+  it("renders collapsible category accordions, unique sidebar/drawer filter inputs, and method-tagged endpoint TOC hooks (#11972)", async () => {
+    const modelHtml: string = await renderPage(PAGE_FIXTURES["model"]!);
+
+    expect(modelHtml).toContain('id="sidebar-nav-filter"');
+    expect(modelHtml).toContain('id="drawer-nav-filter"');
+    expect(modelHtml).toContain("data-ref-nav-toggle");
+    expect(modelHtml).toContain("oneuptime-reference-nav-state");
+    expect(modelHtml).toContain("data-endpoint-chip");
+    expect(modelHtml).toContain('data-method-badge="POST"');
+    expect(modelHtml).toContain("ref-sidebar-endpoints");
+
+    // Active resource's category ("Monitors & Probes") should start expanded; unrelated categories collapsed.
+    expect(modelHtml).toMatch(
+      /data-ref-group-key="resources:Monitors &amp; Probes"[\s\S]*?aria-expanded="true"/,
+    );
+    expect(modelHtml).toMatch(
+      /data-ref-group-key="resources:Incidents"[\s\S]*?aria-expanded="false"/,
+    );
+  });
 });

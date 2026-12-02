@@ -86,7 +86,10 @@
     "searchClearRecent": "クリア",
     "searchQuickStarts": "クイックスタート",
     "searchDocsResults": "ドキュメント",
-    "searchSearchingDocs": "ドキュメントを検索中..."
+    "searchSearchingDocs": "ドキュメントを検索中...",
+    "filterSidebar": "ナビゲーションを絞り込む...",
+    "filterSidebarClear": "フィルターをクリア",
+    "filterSidebarEmpty": "一致する項目がありません"
   },
   "pages": {
     "introduction": {

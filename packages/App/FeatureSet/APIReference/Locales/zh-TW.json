@@ -86,7 +86,10 @@
     "searchClearRecent": "清除",
     "searchQuickStarts": "快速開始",
     "searchDocsResults": "文件",
-    "searchSearchingDocs": "正在搜尋文件..."
+    "searchSearchingDocs": "正在搜尋文件...",
+    "filterSidebar": "篩選導覽...",
+    "filterSidebarClear": "清除篩選",
+    "filterSidebarEmpty": "沒有符合的項目"
   },
   "pages": {
     "introduction": {

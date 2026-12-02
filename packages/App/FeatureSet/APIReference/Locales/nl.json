@@ -86,7 +86,10 @@
     "searchClearRecent": "Wissen",
     "searchQuickStarts": "Snelstarts",
     "searchDocsResults": "Documentatie",
-    "searchSearchingDocs": "Zoeken in documentatie..."
+    "searchSearchingDocs": "Zoeken in documentatie...",
+    "filterSidebar": "Navigatie filteren...",
+    "filterSidebarClear": "Filter wissen",
+    "filterSidebarEmpty": "Geen overeenkomende items"
   },
   "pages": {
     "introduction": {
