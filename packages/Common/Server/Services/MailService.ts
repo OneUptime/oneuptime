@@ -46,9 +46,9 @@ export class MailService extends BaseService {
       onCallScheduleId?: ObjectID | undefined;
       teamId?: ObjectID | undefined;
       /*
-       * How long to wait for the mail service to take the email. None by
-       * default; a caller that must not hang - a run that waits for each
-       * email in turn - sets one.
+       * How long to wait for the mail service to take the email. Defaults to
+       * DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS; a caller that needs a different
+       * bound sets one.
        */
       timeoutInMs?: number | undefined;
     },
