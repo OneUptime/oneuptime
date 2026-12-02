@@ -53,11 +53,11 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
     : BADGE_COLOR_CLASS_NAMES[HeaderAlertType.INFO];
 
   return (
-    <div className="relative ml-4 flex-shrink-0">
+    <div className="relative flex-shrink-0">
       <button
         ref={bellButtonRef}
         type="button"
-        className="flex items-center justify-center h-9 w-9 rounded-lg bg-gray-50 border border-gray-200 hover:bg-gray-100 hover:border-gray-300 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 transition-all duration-150"
+        className="flex items-center justify-center h-9 w-9 rounded-lg bg-gray-50 border border-gray-200 hover:bg-gray-100 hover:border-gray-300 active:bg-gray-200/70 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 transition-all duration-150"
         onClick={() => {
           setIsComponentVisible(!isComponentVisible);
         }}
@@ -72,7 +72,7 @@ const NotificationBell: (props: ComponentProps) => ReactElement = (
 
       {badgeCount > 0 && (
         <span
-          className={`absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full ${badgeColor} text-xs font-semibold text-white ring-2 ring-white`}
+          className={`absolute -top-1 -end-1 flex h-5 w-5 items-center justify-center rounded-full ${badgeColor} text-xs font-semibold text-white ring-2 ring-white`}
         >
           {badgeCount > 99 ? "99+" : badgeCount}
         </span>

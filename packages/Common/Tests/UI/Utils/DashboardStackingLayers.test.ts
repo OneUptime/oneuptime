@@ -191,16 +191,19 @@ describe("dashboard stacking layers (issue #3660)", () => {
       );
     });
 
-    test("a selected widget would otherwise outrank the app's sticky header", () => {
+    test("a dragged widget would otherwise outrank the app's sticky header too", () => {
       /*
        * The unreported half of the same bug: scroll a board with a tile
-       * selected and the tile rides up over the navbar. Lowering the raise
-       * instead would put the selection ring and the resize handles back
-       * underneath the neighbours they are meant to overlap.
+       * dragged (z-60) and the tile rides up over the navbar (z-30), while
+       * canvas isolation keeps both selected (z-20) and dragged (z-60) widgets
+       * scoped to the board instead of competing with page chrome.
        */
+      expect(DashboardStackingLayers.canvasDraggingComponent).toBeGreaterThan(
+        appHeaderZIndex(),
+      );
       expect(
         DashboardStackingLayers.canvasSelectedComponent,
-      ).toBeGreaterThanOrEqual(appHeaderZIndex());
+      ).toBeGreaterThan(0);
     });
   });
 });

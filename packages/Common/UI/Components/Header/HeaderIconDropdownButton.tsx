@@ -279,7 +279,7 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
    * padding they need comes in at the same breakpoint they do.
    */
   const sizeClassName: string = hasLabel
-    ? `h-9 gap-1.5 pl-2.5 ${hasShortcut ? "pr-3 sm:pr-1.5" : "pr-3"}`
+    ? `h-9 gap-1.5 ps-2.5 ${hasShortcut ? "pe-3 sm:pe-1.5" : "pe-3"}`
     : "h-9 w-9 justify-center";
 
   /*
@@ -297,16 +297,16 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
     : props.title || props.name;
 
   return (
-    <div className="relative ml-2 flex-shrink-0">
+    <div className="relative flex-shrink-0">
       <div>
         <button
           ref={buttonRef}
           type="button"
           title={tooltip}
-          className={`flex items-center rounded-lg border hover:bg-white hover:border-gray-300 hover:shadow-sm active:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-offset-1 transition-all duration-150 ${
+          className={`flex items-center rounded-lg border focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-1 transition-all duration-150 ${
             props.isPressed
-              ? "border-indigo-200 bg-indigo-50"
-              : "border-gray-200 bg-gray-50"
+              ? "border-indigo-200 bg-indigo-50 hover:bg-indigo-100 hover:border-indigo-300"
+              : "border-gray-200 bg-gray-50 hover:bg-gray-100 hover:border-gray-300 active:bg-gray-200/70"
           } ${sizeClassName}`}
           id={hasDropdown ? buttonId : undefined}
           aria-expanded={hasDropdown ? isComponentVisible : undefined}
@@ -361,12 +361,12 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
               keys={props.shortcut!}
               size={KeyboardShortcutSize.ExtraSmall}
               variant={KeyboardShortcutVariant.Ghost}
-              className="ml-0.5 max-sm:hidden sm:inline-flex"
+              className="ms-0.5 max-sm:hidden sm:inline-flex"
             />
           )}
         </button>
         {props.badge && props.badge > 0 && (
-          <span className="absolute -top-1 -right-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-xs font-semibold text-white ring-2 ring-white">
+          <span className="absolute -top-1 -end-1 flex h-5 w-5 items-center justify-center rounded-full bg-red-500 text-xs font-semibold text-white ring-2 ring-white">
             {props.badge}
           </span>
         )}
