@@ -1677,6 +1677,7 @@ autoscaling:
   enabled: false
   minReplicas: 1
   maxReplicas: 100
+  # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
   targetCPUUtilizationPercentage: 80
   targetMemoryUtilizationPercentage: 80
   # Scaling velocity and stabilization behavior for Kubernetes HPAs.
@@ -3158,6 +3159,7 @@ app:
     queueSizeThreshold: 10
     # Scale up when average CPU utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.cpu must also be set.
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, app.resources.requests.memory must also be set.
@@ -3301,6 +3303,7 @@ worker:
     queueSizeThreshold: 25
     # Scale up when average CPU utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.cpu must also be set.
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     # Scale up when average memory utilization exceeds this percentage (0 to disable).
     # If enabled, worker.resources.requests.memory must also be set.
@@ -3382,6 +3385,7 @@ telemetryWriter:
     enabled: false
     minReplicas: 2
     maxReplicas: 10
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
   # OPT-IN KEDA scaling on the fleet-wide shed rate — 429s rejected across
@@ -3399,6 +3403,7 @@ telemetryWriter:
     # value per replica (KEDA targets shedCount / replicas <= threshold).
     shedCountThreshold: 100
     # Scale on CPU/memory utilization too (0 to disable either).
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 0
     targetMemoryUtilizationPercentage: 0
     # No effect: KEDA reads these only to scale a tier to and from zero, and
@@ -3497,6 +3502,7 @@ ingest:
     enabled: false
     minReplicas: 2
     maxReplicas: 50
+    # Keep this at or under 100 / requests.cpu (in cores): one Node.js process uses at most one CPU, so a higher target is never reached. NOTES.txt warns.
     targetCPUUtilizationPercentage: 70
     targetMemoryUtilizationPercentage: 0
     # No effect: KEDA reads these only to scale a tier to and from zero, and
