@@ -139,7 +139,7 @@ describe("the Dashboard's behaviour events", () => {
       /ChecklistEvents\.noteProgress\(\{\s*projectId: projectIdString,\s*current: current,\s*stepKeys: counted\.map\(/,
     );
     expect(source).toMatch(
-      /goals: goalsEventValue,\s*\}\);\s*\}, \[answer\]\);/,
+      /goals: goalsEventValue,\s*\}\);\s*if \(progressChange\?\.isFinished\) \{\s*setShowCompletionCelebration\(true\);\s*\}\s*\}, \[answer\]\);/,
     );
   });
 
