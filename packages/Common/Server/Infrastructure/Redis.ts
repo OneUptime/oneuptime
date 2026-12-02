@@ -91,6 +91,68 @@ export default abstract class Redis {
     return this.client;
   }
 
+  public static getBullMqClient(): RedisClient | null {
+    return this.bullMqClient;
+  }
+
+  /*
+   * True when BullMQ queue settings point to a different Valkey/Redis target
+   * (host, port, db, or Sentinel master/endpoints) than the primary client.
+   */
+  public static isQueueValkeySeparate(): boolean {
+    const hasPrimarySentinels: boolean =
+      RedisSentinels.length > 0 && Boolean(RedisSentinelName);
+    const hasQueueSentinels: boolean =
+      RedisQueueSentinels.length > 0 && Boolean(RedisQueueSentinelName);
+    const hasQueueStandaloneHost: boolean = Boolean(RedisQueueHostname);
+    const queueUsesSentinels: boolean =
+      hasQueueSentinels || (!hasQueueStandaloneHost && hasPrimarySentinels);
+
+    if (queueUsesSentinels !== hasPrimarySentinels) {
+      return true;
+    }
+
+    if (queueUsesSentinels) {
+      if (hasQueueSentinels) {
+        if (RedisQueueSentinelName !== RedisSentinelName) {
+          return true;
+        }
+
+        const primaryEndpoints: string = RedisSentinels.map(
+          (endpoint: RedisSentinelEndpoint) => {
+            return `${endpoint.host}:${endpoint.port}`;
+          },
+        ).join(",");
+        const queueEndpoints: string = RedisQueueSentinels.map(
+          (endpoint: RedisSentinelEndpoint) => {
+            return `${endpoint.host}:${endpoint.port}`;
+          },
+        ).join(",");
+
+        if (primaryEndpoints !== queueEndpoints) {
+          return true;
+        }
+      }
+    } else {
+      const effectiveQueueHost: string = RedisQueueHostname || RedisHostname;
+      const effectiveQueuePort: number = (
+        RedisQueuePort || RedisPort
+      ).toNumber();
+
+      if (
+        effectiveQueueHost !== RedisHostname ||
+        effectiveQueuePort !== RedisPort.toNumber()
+      ) {
+        return true;
+      }
+    }
+
+    const effectiveQueueDb: number =
+      RedisQueueDb !== undefined ? RedisQueueDb : RedisDb;
+
+    return effectiveQueueDb !== RedisDb;
+  }
+
   public static getRedisOptions(
     params?: BuildRedisOptionsParams,
   ): RedisOptions {
@@ -414,12 +476,69 @@ export default abstract class Redis {
       this.bullMqClient = null;
     }
 
-    if (this.isConnected()) {
-      this.client?.disconnect();
+    if (this.client) {
+      this.client.disconnect();
       this.client = null;
     }
 
     return Promise.resolve();
+  }
+
+  @CaptureSpan()
+  public static async checkQueueConnectionStatus(): Promise<boolean> {
+    try {
+      if (!this.isQueueValkeySeparate()) {
+        const result: "PONG" | undefined = await this.client?.ping();
+        return result === "PONG";
+      }
+
+      const queueClient: RedisClient | null = this.bullMqClient;
+
+      if (!queueClient) {
+        return false;
+      }
+
+      if (
+        typeof queueClient.status === "string" &&
+        queueClient.status !== "ready"
+      ) {
+        return false;
+      }
+
+      const timeoutMs: number =
+        RedisCommandTimeoutMs > 0 ? RedisCommandTimeoutMs : 5_000;
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+
+      try {
+        const pingPromise: Promise<"PONG" | undefined> = queueClient
+          .ping()
+          .catch((err: unknown) => {
+            logger.error("Queue Valkey Connection Lost");
+            logger.error(err);
+            return undefined;
+          });
+
+        const result: "PONG" | "TIMEOUT" | undefined = await Promise.race([
+          pingPromise,
+          new Promise<"TIMEOUT">((resolve: (value: "TIMEOUT") => void) => {
+            timeoutHandle = setTimeout(() => {
+              resolve("TIMEOUT");
+            }, timeoutMs);
+            timeoutHandle.unref?.();
+          }),
+        ]);
+
+        return result === "PONG";
+      } finally {
+        if (timeoutHandle) {
+          clearTimeout(timeoutHandle);
+        }
+      }
+    } catch (err) {
+      logger.error("Queue Valkey Connection Lost");
+      logger.error(err);
+      return false;
+    }
   }
 
   @CaptureSpan()
@@ -430,6 +549,10 @@ export default abstract class Redis {
 
       if (result !== "PONG") {
         return false;
+      }
+
+      if (this.isQueueValkeySeparate() && this.bullMqClient) {
+        return await this.checkQueueConnectionStatus();
       }
 
       return true;

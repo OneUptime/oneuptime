@@ -158,12 +158,40 @@ export async function readInfoSnapshot(
  * here would consume the delta the worker needs, so a page refresh could hide
  * an eviction burst from the notification that exists to catch it.
  */
-export async function getRedisInfoSnapshot(): Promise<RedisInfoSnapshot | null> {
-  const client: ClientType | null = Redis.getClient();
+export async function getRedisInfoSnapshot(
+  client?: ClientType | null,
+): Promise<RedisInfoSnapshot | null> {
+  if (client !== undefined) {
+    if (!client) {
+      return null;
+    }
 
-  if (!client || !Redis.isConnected()) {
+    if (typeof client.status === "string" && client.status !== "ready") {
+      return null;
+    }
+
+    return await readInfoSnapshot(client);
+  }
+
+  const primaryClient: ClientType | null = Redis.getClient();
+
+  if (!primaryClient || !Redis.isConnected()) {
     return null;
   }
 
-  return await readInfoSnapshot(client);
+  return await readInfoSnapshot(primaryClient);
+}
+
+/*
+ * Read-only INFO view for the dedicated BullMQ Queue Valkey when configured
+ * separately from primary (VALKEY_QUEUE_HOST / VALKEY_QUEUE_SENTINELS / etc.).
+ * Returns null when queues share the primary Valkey or the queue client is not
+ * ready.
+ */
+export async function getQueueRedisInfoSnapshot(): Promise<RedisInfoSnapshot | null> {
+  if (!Redis.isQueueValkeySeparate()) {
+    return null;
+  }
+
+  return await getRedisInfoSnapshot(Redis.getBullMqClient());
 }
