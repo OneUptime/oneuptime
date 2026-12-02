@@ -184,4 +184,33 @@ describe("the Admin Dashboard menu", () => {
 
     expect(window.localStorage.getItem(RECENT_PRODUCTS_STORAGE_KEY)).toBeNull();
   });
+
+  test("ranks title matches ahead of description matches when searching the admin menu", () => {
+    render(<AdminNavBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Menu" }));
+
+    const menu: HTMLElement = screen.getByRole("dialog", {
+      name: "Products menu",
+    });
+    const search: HTMLElement = within(menu).getByRole("combobox");
+    const titles: () => Array<string> = (): Array<string> => {
+      return within(menu)
+        .queryAllByRole("option")
+        .map((option: HTMLElement): string => {
+          return option.querySelector("span.truncate")?.textContent ?? "";
+        });
+    };
+
+    // "setup" mentions "how each setup went" in Feedback's description; Server Setup must rank first.
+    fireEvent.change(search, { target: { value: "setup" } });
+    expect(titles()).toEqual(["Server Setup", "Feedback"]);
+
+    // "email" appears in Server Setup's description; Send Email must rank first.
+    fireEvent.change(search, { target: { value: "email" } });
+    expect(titles()).toEqual(["Send Email", "Server Setup"]);
+
+    // "projects" appears in Telemetry Usage's description; Projects must rank first.
+    fireEvent.change(search, { target: { value: "projects" } });
+    expect(titles()).toEqual(["Projects", "Telemetry Usage"]);
+  });
 });
