@@ -83,11 +83,21 @@ describe("every key on the list is the key its page reads", () => {
 
   test("the docs' own theme switch", () => {
     const head: string = featureSet("Docs", "Views", "Partials", "Head.ejs");
+    const scripts: string = featureSet(
+      "Docs",
+      "Views",
+      "Partials",
+      "Scripts.ejs",
+    );
     expect(head).toContain(`var STORAGE_KEY = '${THEME_STORAGE_KEY}';`);
     expect(head).toContain(`var LEGACY_KEY = '${DOCS_THEME_STORAGE_KEY}';`);
-    expect(featureSet("Docs", "Views", "Partials", "Scripts.ejs")).toContain(
-      "window.localStorage.setItem(storageKey, nextTheme);",
+    expect(scripts).toContain(
+      `var storageKey = (window.__docsTheme && window.__docsTheme.key) || '${THEME_STORAGE_KEY}';`,
     );
+    expect(scripts).toContain(
+      `var legacyKey = (window.__docsTheme && window.__docsTheme.legacyKey) || '${DOCS_THEME_STORAGE_KEY}';`,
+    );
+    expect(scripts).toContain("window.localStorage.setItem(storageKey, next);");
   });
 
   test("the API reference's own theme switch", () => {
