@@ -215,9 +215,9 @@ describe("FeedCard pulsing Live status pill (#11992)", () => {
         feedOptions={{
           options: DEFAULT_FEED_OPTIONS,
           optionsKey: "desc|",
+          isFiltered: false,
           eventTypeOptions: [],
           setOptions: () => {},
-          reset: () => {},
         }}
         onRefresh={() => {}}
       >
@@ -236,9 +236,9 @@ describe("FeedCard pulsing Live status pill (#11992)", () => {
         feedOptions={{
           options: DEFAULT_FEED_OPTIONS,
           optionsKey: "desc|",
+          isFiltered: false,
           eventTypeOptions: [],
           setOptions: () => {},
-          reset: () => {},
         }}
         onRefresh={() => {}}
       >

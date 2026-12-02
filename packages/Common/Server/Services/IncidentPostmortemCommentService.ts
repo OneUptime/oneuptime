@@ -9,20 +9,15 @@ import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind, OnUpdate } from "../Types/Database/Hooks";
 import UpdateBy from "../Types/Database/UpdateBy";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
+import CallerPermission from "../Utils/Permission/CallerPermission";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import DatabaseCommonInteractionProps from "../../Types/BaseDatabase/DatabaseCommonInteractionProps";
-import DatabaseCommonInteractionPropsUtil, {
-  PermissionType,
-} from "../../Types/BaseDatabase/DatabaseCommonInteractionPropsUtil";
 import OneUptimeDate from "../../Types/Date";
 import BadDataException from "../../Types/Exception/BadDataException";
 import NotAuthorizedException from "../../Types/Exception/NotAuthorizedException";
-import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
-import Permission, {
-  PermissionHelper,
-  UserPermission,
-} from "../../Types/Permission";
+import Permission from "../../Types/Permission";
 import PositiveNumber from "../../Types/PositiveNumber";
 
 /*
@@ -59,6 +54,19 @@ const MODERATOR_PERMISSIONS: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
 ];
+
+const INCIDENT_KEYS: Array<string> = ["incidentId", "incident"];
+const THREAD_KEYS: Array<string> = ["threadId", "thread"];
+const RESOLVED_BY_USER_KEYS: Array<string> = [
+  "resolvedByUserId",
+  "resolvedByUser",
+];
+
+interface PendingCommentUpdateStamps {
+  markEdited?: boolean | undefined;
+  isMentionNotificationPending?: boolean | undefined;
+  isResolved?: boolean | undefined;
+}
 
 export const normalizeCommentNote: (value: unknown) => string = (
   value: unknown,
@@ -164,6 +172,18 @@ const isOneUptime: (props: DatabaseCommonInteractionProps) => boolean = (
 };
 
 export class Service extends ProjectReferencesService<Model> {
+  /*
+   * Server-owned columns decided during onBeforeUpdate and written in
+   * onUpdatePermitted once DatabaseService's column permission check has
+   * passed (editedAt, isMentionNotificationPending, resolvedAt,
+   * resolvedByUserId). Keyed by UpdateBy so concurrent updates never collide
+   * and rejected updates are garbage-collected cleanly.
+   */
+  private readonly pendingUpdateStamps: WeakMap<
+    UpdateBy<Model>,
+    PendingCommentUpdateStamps
+  > = new WeakMap<UpdateBy<Model>, PendingCommentUpdateStamps>();
+
   public constructor() {
     super(Model);
   }
@@ -244,22 +264,31 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
 
-    const data: JSONObject = createBy.data as unknown as JSONObject;
+    const data: Record<string, unknown> = createBy.data as unknown as Record<
+      string,
+      unknown
+    >;
     const projectId: ObjectID | undefined =
       createBy.data.projectId || createBy.props.tenantId;
 
     createBy.data.note = normalizeCommentNote(data["note"]);
 
-    const threadId: string | null =
-      createBy.data.threadId?.toString() ||
-      (createBy.data.thread as unknown as { _id?: string } | undefined)?._id ||
-      null;
+    const incidentId: ObjectID | null = RelationIdUtil.readIntoIdColumn(
+      data,
+      INCIDENT_KEYS,
+      "Incident",
+    );
+    const threadId: ObjectID | null = RelationIdUtil.readConsistent(
+      data,
+      THREAD_KEYS,
+      "Thread",
+    );
 
     if (threadId) {
       // A reply answers the first comment of a thread, on the same incident.
       const thread: Model | null = await this.findOneBy({
         query: {
-          _id: threadId,
+          _id: threadId.toString(),
           ...(projectId ? { projectId: projectId } : {}),
         },
         select: { _id: true, incidentId: true, threadId: true },
@@ -272,13 +301,13 @@ export class Service extends ProjectReferencesService<Model> {
         );
       }
 
-      if (!isSameId(thread.incidentId, createBy.data.incidentId)) {
+      if (!isSameId(thread.incidentId, incidentId)) {
         throw new BadDataException(
           "This reply is on another incident's postmortem than the comment it answers. Reply on the same postmortem.",
         );
       }
 
-      createBy.data.threadId = new ObjectID(threadId);
+      RelationIdUtil.stamp(data, THREAD_KEYS, threadId);
       // A reply quotes nothing: its thread does.
       data["quotedText"] = null;
     } else {
@@ -307,18 +336,7 @@ export class Service extends ProjectReferencesService<Model> {
       return true;
     }
 
-    const permissions: Array<Permission> =
-      DatabaseCommonInteractionPropsUtil.getUserPermissions(
-        props,
-        PermissionType.Allow,
-      ).map((permission: UserPermission): Permission => {
-        return permission.permission;
-      });
-
-    return PermissionHelper.doesPermissionsIntersect(
-      permissions,
-      MODERATOR_PERMISSIONS,
-    );
+    return CallerPermission.holdsAnyOf(props, MODERATOR_PERMISSIONS);
   }
 
   @CaptureSpan()
@@ -332,7 +350,10 @@ export class Service extends ProjectReferencesService<Model> {
       updateBy.props,
     );
 
-    const data: JSONObject = updateBy.data as unknown as JSONObject;
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
     const changesWords: boolean =
       data["note"] !== undefined || data["mentionedUserIds"] !== undefined;
     const changesResolution: boolean = data["isResolved"] !== undefined;
@@ -352,6 +373,8 @@ export class Service extends ProjectReferencesService<Model> {
         notifiedUserIds: true,
       },
     );
+
+    const pendingStamps: PendingCommentUpdateStamps = {};
 
     if (changesWords) {
       if (rows.length > 1) {
@@ -374,7 +397,7 @@ export class Service extends ProjectReferencesService<Model> {
 
       if (data["note"] !== undefined) {
         data["note"] = normalizeCommentNote(data["note"]);
-        data["editedAt"] = OneUptimeDate.getCurrentDate();
+        pendingStamps.markEdited = true;
       }
 
       if (data["mentionedUserIds"] !== undefined && row) {
@@ -391,7 +414,7 @@ export class Service extends ProjectReferencesService<Model> {
 
         data["mentionedUserIds"] = mentioned;
         // Someone mentioned now who was not told yet is told next.
-        data["isMentionNotificationPending"] = mentioned.some(
+        pendingStamps.isMentionNotificationPending = mentioned.some(
           (id: string): boolean => {
             return !told.includes(id);
           },
@@ -412,13 +435,66 @@ export class Service extends ProjectReferencesService<Model> {
 
       const isResolved: boolean = data["isResolved"] === true;
       data["isResolved"] = isResolved;
-      data["resolvedAt"] = isResolved ? OneUptimeDate.getCurrentDate() : null;
-      data["resolvedByUserId"] = isResolved
-        ? updateBy.props.userId || null
-        : null;
+      pendingStamps.isResolved = isResolved;
+    }
+
+    if (
+      pendingStamps.markEdited ||
+      pendingStamps.isMentionNotificationPending !== undefined ||
+      pendingStamps.isResolved !== undefined
+    ) {
+      this.pendingUpdateStamps.set(updateBy, pendingStamps);
     }
 
     return { updateBy, carryForward: null };
+  }
+
+  /*
+   * Writes the server-owned bookkeeping columns (editedAt,
+   * isMentionNotificationPending, resolvedAt, resolvedByUserId) once the
+   * update has passed every permission check. Written here rather than in
+   * onBeforeUpdate because these columns have update: [] (OneUptime-owned),
+   * and DatabaseService checks column update permissions on what
+   * onBeforeUpdate leaves in updateBy.data.
+   */
+  @CaptureSpan()
+  protected override async onUpdatePermitted(
+    updateBy: UpdateBy<Model>,
+  ): Promise<void> {
+    await super.onUpdatePermitted(updateBy);
+
+    const pendingStamps: PendingCommentUpdateStamps | undefined =
+      this.pendingUpdateStamps.get(updateBy);
+
+    if (!pendingStamps) {
+      return;
+    }
+
+    this.pendingUpdateStamps.delete(updateBy);
+
+    const data: Record<string, unknown> = updateBy.data as unknown as Record<
+      string,
+      unknown
+    >;
+
+    if (pendingStamps.markEdited) {
+      data["editedAt"] = OneUptimeDate.getCurrentDate();
+    }
+
+    if (pendingStamps.isMentionNotificationPending !== undefined) {
+      data["isMentionNotificationPending"] =
+        pendingStamps.isMentionNotificationPending;
+    }
+
+    if (pendingStamps.isResolved !== undefined) {
+      const isResolved: boolean = pendingStamps.isResolved;
+      data["resolvedAt"] = isResolved ? OneUptimeDate.getCurrentDate() : null;
+      RelationIdUtil.stamp(
+        data,
+        RESOLVED_BY_USER_KEYS,
+        isResolved ? updateBy.props.userId || null : null,
+      );
+    }
   }
 
   @CaptureSpan()

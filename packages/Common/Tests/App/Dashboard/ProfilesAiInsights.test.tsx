@@ -341,14 +341,16 @@ describe("Profiler → AI → Insights", () => {
   test("a row says its finding in up to two lines, and not its kind: every row here is slow code", async () => {
     await renderPage();
 
-    const title: HTMLElement = await screen.findByText(
+    const titleLink: HTMLElement = await screen.findByText(
       "OrderParser.parse takes 18% of the CPU time in checkout",
     );
+    const titleParagraph: HTMLElement = titleLink.closest("p") as HTMLElement;
 
-    expect(title.className).toContain("line-clamp-2");
-    expect(title.className).not.toContain("truncate");
+    expect(titleParagraph).not.toBeNull();
+    expect(titleParagraph.className).toContain("line-clamp-2");
+    expect(titleParagraph.className).not.toContain("truncate");
 
-    const row: HTMLElement = title.closest("a") as HTMLElement;
+    const row: HTMLElement = titleLink.closest("li") as HTMLElement;
 
     expect(row).toHaveTextContent("checkout");
     expect(row).not.toHaveTextContent("Slow Code");

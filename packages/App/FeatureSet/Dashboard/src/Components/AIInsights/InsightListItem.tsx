@@ -350,7 +350,7 @@ const InsightListItem: FunctionComponent<ComponentProps> = (
         {props.onQuickAction && quickActions.length > 0 ? (
           <div
             data-testid="ai-insight-quick-actions"
-            className={`relative z-10 hidden flex-shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-white px-1.5 py-1 transition-opacity md:flex xl:absolute xl:right-12 xl:top-1/2 xl:-translate-y-1/2 ${
+            className={`relative z-10 max-md:hidden flex-shrink-0 items-center gap-1 rounded-lg border border-gray-200 bg-white px-1.5 py-1 transition-opacity md:flex xl:absolute xl:right-12 xl:top-1/2 xl:-translate-y-1/2 ${
               props.isBusy
                 ? "opacity-100"
                 : "opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"

@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -178,12 +179,34 @@ beforeEach(() => {
   LeaveGuard.reset();
   UnsavedChanges.reset();
   jest.spyOn(Toast, "success").mockImplementation(() => {
-    return undefined;
+    return "";
   });
   jest.spyOn(Toast, "error").mockImplementation(() => {
-    return undefined;
+    return "";
   });
 });
+
+function makeShortcutKeyEvent(opts: {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  target: EventTarget | null;
+}): KeyboardEvent {
+  const event: KeyboardEvent = new KeyboardEvent("keydown", {
+    key: opts.key,
+    metaKey: opts.metaKey,
+    ctrlKey: opts.ctrlKey,
+    shiftKey: opts.shiftKey,
+    altKey: opts.altKey,
+  });
+  Object.defineProperty(event, "target", {
+    value: opts.target,
+    configurable: true,
+  });
+  return event;
+}
 
 afterEach(() => {
   cleanup();
@@ -194,69 +217,81 @@ afterEach(() => {
 describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
   test("maps Cmd/Ctrl+S to save, Cmd/Ctrl+D to duplicate, and Delete/Backspace to delete", () => {
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "s",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "s",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("save");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "S",
-        metaKey: false,
-        ctrlKey: true,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "S",
+          metaKey: false,
+          ctrlKey: true,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("save");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "d",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "d",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("duplicate");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "D",
-        metaKey: false,
-        ctrlKey: true,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "D",
+          metaKey: false,
+          ctrlKey: true,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("duplicate");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Delete",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Delete",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("delete");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Backspace",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Backspace",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("delete");
   });
 
@@ -271,25 +306,29 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
 
     for (const target of [input, textarea, editable]) {
       expect(
-        getDashboardHistoryShortcutAction({
-          key: "Backspace",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          target,
-        }),
+        getDashboardHistoryShortcutAction(
+          makeShortcutKeyEvent({
+            key: "Backspace",
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            target,
+          }),
+        ),
       ).toBeNull();
 
       expect(
-        getDashboardHistoryShortcutAction({
-          key: "d",
-          metaKey: true,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          target,
-        }),
+        getDashboardHistoryShortcutAction(
+          makeShortcutKeyEvent({
+            key: "d",
+            metaKey: true,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            target,
+          }),
+        ),
       ).toBeNull();
     }
 
@@ -300,38 +339,44 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
     document.body.appendChild(dialog);
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Delete",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: document.body,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Delete",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: document.body,
+        }),
+      ),
     ).toBeNull();
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "d",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: document.body,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "d",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: document.body,
+        }),
+      ),
     ).toBeNull();
 
     // Modified Delete/Backspace is also ignored.
     dialog.remove();
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Backspace",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: document.body,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Backspace",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: document.body,
+        }),
+      ),
     ).toBeNull();
 
     input.remove();
@@ -340,8 +385,10 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
   });
 
   test("returns platform-appropriate save and duplicate shortcut labels", () => {
-    const spy: jest.SpiedFunction<typeof PlatformUtil.isApplePlatform> =
-      jest.spyOn(PlatformUtil, "isApplePlatform");
+    const spy: SpyInstance<typeof PlatformUtil.isApplePlatform> = jest.spyOn(
+      PlatformUtil,
+      "isApplePlatform",
+    );
 
     spy.mockReturnValue(true);
     expect(getDashboardHistoryShortcutLabels()).toEqual({
@@ -365,11 +412,11 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
 
 describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", () => {
   test("renders Duplicate and Delete buttons beside Edit in edit mode and stops drag propagation", () => {
-    const onSelect: jest.Mock = jest.fn();
-    const onEdit: jest.Mock = jest.fn();
-    const onDuplicate: jest.Mock = jest.fn();
-    const onDelete: jest.Mock = jest.fn();
-    const onParentPointerDown: jest.Mock = jest.fn();
+    const onSelect: Mock = jest.fn();
+    const onEdit: Mock = jest.fn();
+    const onDuplicate: Mock = jest.fn();
+    const onDelete: Mock = jest.fn();
+    const onParentPointerDown: Mock = jest.fn();
 
     const widget: ReturnType<
       typeof DashboardTextComponentUtil.getDefaultComponent
@@ -382,10 +429,22 @@ describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", (
     render(
       <div onPointerDown={onParentPointerDown}>
         <DashboardBaseComponentElement
+          key={widget.componentId.toString()}
           componentId={widget.componentId}
           dashboardViewConfig={config}
           isEditMode={true}
           isSelected={true}
+          onComponentUpdate={() => {}}
+          totalCurrentDashboardWidthInPx={1200}
+          dashboardCanvasTopInPx={0}
+          dashboardCanvasLeftInPx={0}
+          dashboardCanvasWidthInPx={1200}
+          dashboardCanvasHeightInPx={800}
+          metricTypes={[]}
+          dndActiveMode={null}
+          isAnyGestureActive={false}
+          onMovePointerDown={() => {}}
+          onResizePointerDown={() => {}}
           onClick={onSelect}
           onEditWidgetClick={onEdit}
           onDuplicateWidgetClick={onDuplicate}
@@ -393,7 +452,6 @@ describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", (
           dashboardStartAndEndDate={RANGE}
           dashboardComponentWidthInPx={400}
           dashboardComponentHeightInPx={200}
-          metrics={{ metricTypes: [], telemetryAttributes: [] }}
           refreshTick={0}
         />
       </div>,
@@ -435,17 +493,28 @@ describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", (
 
     render(
       <DashboardBaseComponentElement
+        key={widget.componentId.toString()}
         componentId={widget.componentId}
         dashboardViewConfig={config}
         isEditMode={false}
         isSelected={false}
+        onComponentUpdate={() => {}}
+        totalCurrentDashboardWidthInPx={1200}
+        dashboardCanvasTopInPx={0}
+        dashboardCanvasLeftInPx={0}
+        dashboardCanvasWidthInPx={1200}
+        dashboardCanvasHeightInPx={800}
+        metricTypes={[]}
+        dndActiveMode={null}
+        isAnyGestureActive={false}
+        onMovePointerDown={() => {}}
+        onResizePointerDown={() => {}}
         onClick={() => {}}
         onDuplicateWidgetClick={() => {}}
         onDeleteWidgetClick={() => {}}
         dashboardStartAndEndDate={RANGE}
         dashboardComponentWidthInPx={400}
         dashboardComponentHeightInPx={200}
-        metrics={{ metricTypes: [], telemetryAttributes: [] }}
         refreshTick={0}
       />,
     );
@@ -486,8 +555,8 @@ describe("AddWidgetModal miniature SVG visual previews", () => {
 
 describe("BlankCanvas starter presets and Start from a template", () => {
   test("renders 5 one-click starter cards and Start from a template for editors", () => {
-    const onQuickAddWidget: jest.Mock = jest.fn();
-    const onStartFromTemplateClick: jest.Mock = jest.fn();
+    const onQuickAddWidget: Mock = jest.fn();
+    const onStartFromTemplateClick: Mock = jest.fn();
 
     render(
       <BlankCanvasElement
@@ -533,7 +602,7 @@ describe("BlankCanvas starter presets and Start from a template", () => {
 
 describe("DashboardToolbar inline time range, manual refresh & CountdownCircle", () => {
   test("renders inline TimeRangePickerDropdown with step buttons, Refresh now button, and Save shortcut hint", () => {
-    const onRefreshClick: jest.Mock = jest.fn();
+    const onRefreshClick: Mock = jest.fn();
     const config: DashboardViewConfig = makeConfig([
       makeTextWidget("22222222-2222-4222-8222-222222222222", "Status"),
     ]);
@@ -626,8 +695,10 @@ describe("DashboardToolbar inline time range, manual refresh & CountdownCircle",
 
   test("CountdownCircle uses a visibility-aware 1s tick with zero requestAnimationFrame calls", () => {
     jest.useFakeTimers();
-    const rafSpy: jest.SpiedFunction<typeof window.requestAnimationFrame> =
-      jest.spyOn(window, "requestAnimationFrame");
+    const rafSpy: SpyInstance<typeof window.requestAnimationFrame> = jest.spyOn(
+      window,
+      "requestAnimationFrame",
+    );
 
     let visibility: DocumentVisibilityState = "visible";
     Object.defineProperty(document, "visibilityState", {

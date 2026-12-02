@@ -162,7 +162,7 @@
       "ecoCliTitle": "OneUptime CLI",
       "ecoCliBody": "直接从终端查询、创建并脚本化管理 OneUptime 资源。",
       "ecoTerraformTitle": "Terraform Provider",
-      "ecoTerraformBody": "以代码形式声明式管理监控、告警、值班策略和状态页。",
+      "ecoTerraformBody": "以代码形式声明式管理监控、警报、值班策略和状态页。",
       "ecoMcpTitle": "AI 专用 MCP 服务器",
       "ecoMcpBody": "将 Claude、Cursor 及 AI 编程代理直接连接到您的 OneUptime 项目。",
       "directoryTitle": "按分类浏览全部资源",

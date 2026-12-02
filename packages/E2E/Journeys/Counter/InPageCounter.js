@@ -537,7 +537,8 @@
       const root = document.getElementById("root");
       if (
         document.readyState !== "complete" ||
-        (root && root.childElementCount === 0)
+        (root && root.childElementCount === 0) ||
+        isVisible(document.querySelector('[data-testid="page-skeleton"]'))
       ) {
         return -1;
       }

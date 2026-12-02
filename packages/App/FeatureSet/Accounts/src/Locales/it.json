@@ -719,6 +719,11 @@
   "Dismiss": "Nascondi",
   "Show password": "Mostra password",
   "Hide password": "Nascondi password",
+  "Video": "Video",
+  "Unable to play video.": "Impossibile riprodurre il video.",
+  "Open video": "Apri video",
+  "[video: {{alt}}]": "[video: {{alt}}]",
+  "[video]": "[video]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "Questo modulo non è disponibile. Potrebbe essere stato disattivato oppure il link potrebbe non essere più valido.",
   "This form can only be opened from an allowed network.": "Questo modulo può essere aperto solo da una rete consentita.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "Troppe segnalazioni dalla tua rete. Attendi qualche minuto e riprova.",
@@ -809,10 +814,5 @@
     "note": "Nota",
     "tip": "Suggerimento",
     "warning": "Avviso"
-  },
-  "Video": "Video",
-  "Unable to play video.": "Impossibile riprodurre il video.",
-  "Open video": "Apri video",
-  "[video: {{alt}}]": "[video: {{alt}}]",
-  "[video]": "[video]"
+  }
 }

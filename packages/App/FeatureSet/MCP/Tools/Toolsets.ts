@@ -253,7 +253,9 @@ const DOMAIN_TOOLSET_RULES: Record<
       "IncidentInternalNote",
       "IncidentAlert",
       "IncidentPostmortemActionItem",
+      "IncidentPostmortemComment",
       "IncidentPostmortemStatus",
+      "IncidentPostmortemVersion",
       "Label",
     ]),
     tools: new Set([

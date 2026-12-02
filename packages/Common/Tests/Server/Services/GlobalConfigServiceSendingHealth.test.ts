@@ -5,6 +5,7 @@ import GlobalConfigService, {
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import { OnCreate, OnUpdate } from "../../../Server/Types/Database/Hooks";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
+import GlobalCache from "../../../Server/Infrastructure/GlobalCache";
 import logger from "../../../Server/Utils/Logger";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
 import NotAuthorizedException from "../../../Types/Exception/NotAuthorizedException";
@@ -299,5 +300,25 @@ describe("saving a channel's settings", () => {
       sms: REMEMBERED.sms,
       whatsapp: withExtended.whatsapp,
     });
+  });
+
+  test("rotating only the inbound Telegram webhook secret keeps outbound Telegram sending health", async () => {
+    jest.spyOn(GlobalCache, "setString").mockResolvedValue(undefined);
+
+    await hooks.onUpdateSuccess(
+      {
+        updateBy: makeUpdateBy(
+          {
+            telegramWebhookSecretToken: "oneuptime_telegram_secret_99999999",
+          },
+          MASTER_ADMIN_PROPS,
+        ),
+        carryForward: undefined,
+      } as unknown as OnUpdate<GlobalConfig>,
+      [ObjectID.getZeroObjectID()],
+    );
+
+    expect(findOneById).not.toHaveBeenCalled();
+    expect(updateColumns).not.toHaveBeenCalled();
   });
 });

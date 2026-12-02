@@ -349,10 +349,12 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | 1 つのモニターをチェックする期限。過ぎるとチェックは打ち切られ、次のサイクルで再試行されます。合成スクリプトのタイムアウトを上げるとデフォルトも伸びるので、スクリプトが途中で切られることはありません。 |
 | `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | 合成モニターのスクリプトのタイムアウト (ミリ秒)。 |
 | `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | `true` にすると、合成モニターの Chromium を専用のサンドボックス内で実行します。プローブのコンテナーが、Playwright のものなど、サンドボックスを許可する seccomp プロファイルで動いている場合にだけオンにしてください。そのようなプロファイルがないと Chromium は起動できません。オフの間は、プローブが起動時に警告をログに出します。 |
+| `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | このプローブが新しい取得を止めるまでにブラウザー枠を待機できる合成モニター実行の最大数。最小値は 1。デフォルトはプローブの合成モニター同時実行数の 4 倍（最小 4）です。 |
 | `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Custom Code モニターのスクリプトのタイムアウト (ミリ秒)。 |
 | `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | `true` にすると、このプローブの Website、API、外部ステータスページ、Custom Code のモニターがプライベートアドレスに届けるようになります。 [プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。 |
 | `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | このプローブの SSL 証明書、Website、API のモニターは、ブラウザーと同じように、証明書の発行者にその証明書を失効させたかどうかを問い合わせます。`false` にすると問い合わせをやめます。インターネットにアクセスできないプローブなどで使います。プローブが到達できない発行者が失効と見なされることはありません。プローブは到達できないレスポンダーごとに数秒待ちますが、それはおよそ 5 分に 1 回です。[SSL 証明書モニター](/docs/monitor/ssl-certificate-monitor) を参照してください。 |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | プローブが同時にポーリングするネットワークデバイスの数。多くのデバイスをポーリングするプローブでは値を上げてください。 |
+| `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | ネットワークモニターのチェック失敗後にプローブが同時に実行するトレースルートの最大数、1 から 64 まで。 |
 
 合成モニターが動作する上限 (同時に動く数、メモリ、ディスク) は [合成モニター](/docs/monitor/synthetic-monitor) のページにあります。
 

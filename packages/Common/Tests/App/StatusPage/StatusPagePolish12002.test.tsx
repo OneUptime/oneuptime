@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import {
   act,
   cleanup,
@@ -96,7 +97,7 @@ describe("Status Page polish (#12002)", () => {
   test("StatusHeroBanner renders an interactive jump link badge when badgeHref is set and smooth-scrolls to the anchor", () => {
     const target: HTMLDivElement = document.createElement("div");
     target.id = "incidents-list";
-    const scrollIntoViewMock: jest.Mock = jest.fn();
+    const scrollIntoViewMock: Mock = jest.fn();
     target.scrollIntoView = scrollIntoViewMock;
     document.body.appendChild(target);
 
@@ -152,7 +153,7 @@ describe("Status Page polish (#12002)", () => {
       .mockImplementation(() => {});
     jest.spyOn(StatusPageUtil, "isPreviewPage").mockReturnValue(false);
 
-    const fetchSpy: jest.SpiedFunction<
+    const fetchSpy: SpyInstance<
       typeof SubscriberUtil.getCategoryCheckboxPropsBasedOnResources
     > = jest
       .spyOn(SubscriberUtil, "getCategoryCheckboxPropsBasedOnResources")

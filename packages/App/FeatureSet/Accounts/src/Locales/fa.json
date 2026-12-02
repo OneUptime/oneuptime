@@ -719,6 +719,11 @@
   "Dismiss": "پنهان کردن",
   "Show password": "نمایش گذرواژه",
   "Hide password": "پنهان کردن گذرواژه",
+  "Video": "ویدیو",
+  "Unable to play video.": "پخش ویدیو امکان‌پذیر نیست.",
+  "Open video": "باز کردن ویدیو",
+  "[video: {{alt}}]": "[ویدیو: {{alt}}]",
+  "[video]": "[ویدیو]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "این فرم در دسترس نیست. ممکن است غیرفعال شده باشد یا پیوند آن قدیمی باشد.",
   "This form can only be opened from an allowed network.": "این فرم فقط از یک شبکه مجاز باز می‌شود.",
   "Too many submissions from your network. Please wait a few minutes and try again.": "ارسال‌های بیش از حد از شبکه شما انجام شده است. لطفاً چند دقیقه صبر کنید و دوباره تلاش کنید.",
@@ -809,10 +814,5 @@
     "note": "نکته",
     "tip": "نکته کاربردی",
     "warning": "هشدار"
-  },
-  "Video": "ویدیو",
-  "Unable to play video.": "پخش ویدیو امکان‌پذیر نیست.",
-  "Open video": "باز کردن ویدیو",
-  "[video: {{alt}}]": "[ویدیو: {{alt}}]",
-  "[video]": "[ویدیو]"
+  }
 }

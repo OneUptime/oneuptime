@@ -20,6 +20,7 @@ import Project from "../../../Models/DatabaseModels/Project";
 import { CREATE_FORM_QUERY_STRING } from "../../../Types/CreateFormAddress";
 import ObjectID from "../../../Types/ObjectID";
 import ProductKey from "../../../Types/Product/ProductKey";
+import { ServerProductOffReason } from "../../../Types/Product/ServerProducts";
 import { getEmptyProjectProductsAnswer } from "../../../Types/Product/ProjectProductsAnswer";
 import { PaletteCreateActionGates } from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPaletteHelpers";
 import QuickCreate, {
@@ -151,7 +152,7 @@ describe("Header + Quick Create menu (#11990)", () => {
           canCreateMonitor: true,
           canInviteUser: true,
         },
-        { [ProductKey.Monitors]: true },
+        { [ProductKey.Monitors]: ServerProductOffReason.SwitchedOff },
         [ProductKey.Incidents],
       ).map((a: HeaderQuickCreateAction) => {
         return a.id;

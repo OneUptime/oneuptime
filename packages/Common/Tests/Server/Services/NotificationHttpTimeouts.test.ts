@@ -46,6 +46,7 @@ describe("Explicit HTTP timeouts on internal notification services and SlackUtil
       toEmail: new Email("user@example.com"),
       subject: "Hello",
       body: "Body",
+      vars: {},
     });
 
     expect(postSpy).toHaveBeenLastCalledWith(
@@ -62,6 +63,7 @@ describe("Explicit HTTP timeouts on internal notification services and SlackUtil
         toEmail: new Email("user@example.com"),
         subject: "Hello",
         body: "Body",
+        vars: {},
       },
       { timeoutInMs: 12_000 },
     );

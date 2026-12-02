@@ -70,7 +70,7 @@ Una modifica di queste impostazioni vale entro un minuto.
 | **Attore** | Chi ha fatto la modifica: una persona, una chiave API, un flusso di lavoro, oppure `System` per una modifica che OneUptime ha fatto da solo. La modifica di una persona fatta tramite un client MCP indica quale. La modifica di un flusso di lavoro dice come è stato eseguito e con i permessi di chi. |
 | **Modifiche** | Quanti campi sono cambiati, o sono stati acquisiti in una creazione o un'eliminazione. Per un accesso o una sessione, come è stato fatto l'accesso, perché non è riuscito o perché la sessione è finita. Fai clic per vedere ogni campo. |
 
-Filtra per **Tipo di risorsa**, **Nome della risorsa**, **Azione**, **Email utente**, **Flusso di lavoro eseguito come**, **Autorizzazioni del flusso di lavoro concesse da** o **Ora**. Una modifica elenca solo i campi cambiati, prima e dopo, e un salvataggio che non cambia nulla non aggiunge alcuna voce.
+Filtra per **Tipo di risorsa**, **Nome della risorsa**, **Azione**, **Email utente**, **User Type**, **Flusso di lavoro eseguito come**, **Autorizzazioni del flusso di lavoro concesse da** o **Ora**. Una modifica elenca solo i campi cambiati, prima e dopo, e un salvataggio che non cambia nulla non aggiunge alcuna voce.
 
 Un campo che rimanda a un'altra risorsa, come lo stato di un monitor, mostra il nome attuale di quella risorsa, con il suo ID sotto. Una risorsa che non puoi leggere mostra **Nome nascosto**, e una eliminata nel frattempo mostra **Eliminato**.
 

@@ -70,6 +70,10 @@ const ALLOWED_FLAG_READS: Record<string, string> = {
    */
   "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenanceStateTimeline/SendNotificationToSubscribers.ts":
     "the creation row's subscribers were told already",
+
+  // The app's own copy of the rule: it is built without Common's runtime code.
+  "packages/MobileApp/src/utils/scheduledMaintenancePhase.ts":
+    "the mobile app's copy of Common/Utils/ScheduledMaintenanceStart",
 };
 
 // Where scheduled maintenance states are read.
@@ -154,15 +158,13 @@ describe("one rule decides where a scheduled maintenance event is in its life", 
     expect(staleIn(orderComparisons, ALLOWED_ORDER_COMPARISONS)).toEqual([]);
   });
 
-  test("the helper itself is where the rule is read", () => {
-    expect(
-      fs.existsSync(
-        path.join(
-          REPOSITORY_ROOT,
-          "packages/Common/Utils/ScheduledMaintenanceStart.ts",
-        ),
-      ),
-    ).toBe(true);
+  test("the helpers themselves are where the rule is read", () => {
+    for (const file of [
+      "packages/Common/Utils/ScheduledMaintenanceStart.ts",
+      "packages/MobileApp/src/utils/scheduledMaintenancePhase.ts",
+    ]) {
+      expect(fs.existsSync(path.join(REPOSITORY_ROOT, file))).toBe(true);
+    }
   });
 
   /*
@@ -180,6 +182,8 @@ describe("one rule decides where a scheduled maintenance event is in its life", 
     "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenance/ChangeStateToOngoing.ts",
     "packages/App/FeatureSet/Workers/Jobs/ScheduledMaintenance/ChangeStateToEnded.ts",
     "packages/Common/Server/Services/ScheduledMaintenanceMeasurementValueService.ts",
+    "packages/MobileApp/src/api/scheduledMaintenance.ts",
+    "packages/MobileApp/src/screens/ScheduledMaintenanceDetailScreen.tsx",
   ])("%s decides no phase by a flag of its own", (file: string) => {
     const text: string = fs.readFileSync(
       path.join(REPOSITORY_ROOT, file),

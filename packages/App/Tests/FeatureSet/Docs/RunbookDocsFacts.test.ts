@@ -270,6 +270,9 @@ const RUNNER_CHOICE: string = readSource("Common/Types/Runner/RunnerChoice.ts");
 const EXECUTION_VIEW: string = readDashboard(
   "Pages/Runbook/View/ExecutionView.tsx",
 );
+const RUNBOOK_DURATION: string = readDashboard(
+  "Components/Runbook/RunbookDuration.ts",
+);
 const SIDE_MENU: string = readDashboard("Pages/Runbook/SideMenu.tsx");
 const RUNNER_FORM_FIELDS: string = readDashboard(
   "Pages/Runbook/Runners/RunnerFormFields.tsx",
@@ -1617,10 +1620,19 @@ describe("running a runbook", () => {
   });
 
   it("refreshes the execution page at the interval the page says", () => {
-    const interval: number = declaredNumber(EXECUTION_VIEW, "POLL_INTERVAL_MS");
+    expect(EXECUTION_VIEW).toContain("getExecutionPollIntervalMs(");
+
+    const activeInterval: number = declaredNumber(
+      RUNBOOK_DURATION,
+      "RUNBOOK_ACTIVE_POLL_INTERVAL_MS",
+    );
+    const waitingInterval: number = declaredNumber(
+      RUNBOOK_DURATION,
+      "RUNBOOK_WAITING_POLL_INTERVAL_MS",
+    );
 
     expect(RUNNING).toContain(
-      `the page refreshes itself every ${interval / 1000} seconds. Click **Refresh**`,
+      `the page refreshes itself every ${activeInterval / 1000} seconds while steps are running, and every ${waitingInterval / 1000} seconds while waiting on a manual step or approval. Click **Refresh**`,
     );
   });
 

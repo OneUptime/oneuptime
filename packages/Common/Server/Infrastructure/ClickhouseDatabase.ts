@@ -68,7 +68,7 @@ export default class ClickhouseDatabase {
   private static readonly CLUSTER_NOT_FOUND_PATTERN: RegExp =
     /Requested cluster .* not found/i;
   private static readonly NO_KEEPER_DDL_PATTERN: RegExp =
-    /NO_ZOOKEEPER|ZooKeeper.*not configured|Distributed DDL.*not configured|DDLWorker.*not/i;
+    /NO_ZOOKEEPER|no\s+zookeeper\s+configuration|ZooKeeper.*not configured|Distributed DDL.*not configured|DDLWorker.*not/i;
 
   private static isStandaloneClusterFallbackError(error: unknown): boolean {
     if (!error || typeof error !== "object") {
@@ -77,6 +77,9 @@ export default class ClickhouseDatabase {
 
     const code: string = String(
       (error as { code?: string | number | undefined }).code ?? "",
+    );
+    const type: string = String(
+      (error as { type?: string | undefined }).type ?? "",
     );
     const message: string = String(
       (error as { message?: string | undefined }).message ?? "",
@@ -90,9 +93,15 @@ export default class ClickhouseDatabase {
       return true;
     }
 
-    // ClickHouse NO_ZOOKEEPER (225) / standalone node without Keeper DDLWorker
+    /*
+     * ClickHouse NO_ZOOKEEPER (225) or NO_ELEMENTS_IN_CONFIG (139) with
+     * "There is no Zookeeper configuration in server config." when a
+     * standalone node defines the cluster (e.g. built-in 'default') without
+     * Keeper / DDLWorker.
+     */
     if (
       code === "225" ||
+      type === "NO_ZOOKEEPER" ||
       ClickhouseDatabase.NO_KEEPER_DDL_PATTERN.test(message)
     ) {
       return true;

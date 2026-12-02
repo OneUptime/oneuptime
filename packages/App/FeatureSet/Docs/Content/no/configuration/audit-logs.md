@@ -70,7 +70,7 @@ En endring av disse innstillingene trer i kraft innen ett minutt.
 | **Aktør** | Hvem som gjorde endringen: en person, en API-nøkkel, en arbeidsflyt eller `System` for en endring OneUptime selv gjorde. En persons endring via en MCP-klient nevner hvilken. En arbeidsflyts endring sier hva den kjørte som og med hvems tillatelser. |
 | **Endringer** | Hvor mange felt som ble endret, eller registrert ved en opprettelse eller sletting. For en pålogging eller en økt: hvordan det ble logget på, hvorfor det mislyktes, eller hvorfor økten sluttet. Klikk for å se hvert felt. |
 
-Filtrer etter **Ressurstype**, **Ressursnavn**, **Handling**, **Bruker-e-post**, **Arbeidsflyt kjørt som**, **Arbeidsflytens tillatelser gitt av** eller **Tid**. En endring viser bare feltene som ble endret, før og etter, og en lagring som ikke endrer noe, legger ikke til noen oppføring.
+Filtrer etter **Ressurstype**, **Ressursnavn**, **Handling**, **Bruker-e-post**, **User Type**, **Arbeidsflyt kjørt som**, **Arbeidsflytens tillatelser gitt av** eller **Tid**. En endring viser bare feltene som ble endret, før og etter, og en lagring som ikke endrer noe, legger ikke til noen oppføring.
 
 Et felt som peker til en annen ressurs, for eksempel statusen til en monitor, viser ressursens nåværende navn med ID-en under. En ressurs du ikke kan lese, viser **Navn skjult**, og en som er slettet siden, viser **Slettet**.
 

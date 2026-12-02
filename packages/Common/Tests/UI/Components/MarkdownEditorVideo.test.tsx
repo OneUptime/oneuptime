@@ -15,6 +15,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import fs from "fs";
 import path from "path";
 import React from "react";
@@ -71,7 +72,7 @@ const videoFile: (
   type: string = "video/mp4",
   sizeInBytes: number = 2048,
 ): File => {
-  const bytes: Uint8Array = new Uint8Array([
+  const bytes: Uint8Array<ArrayBuffer> = new Uint8Array([
     0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70,
   ]);
   const file: File = new File([bytes], name, { type: type });
@@ -87,7 +88,9 @@ const videoFile: (
 const imageFile: (name?: string) => File = (
   name: string = "shot.png",
 ): File => {
-  const bytes: Uint8Array = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+  const bytes: Uint8Array<ArrayBuffer> = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47,
+  ]);
   const file: File = new File([bytes], name, { type: "image/png" });
   Object.defineProperty(file, "arrayBuffer", {
     value: async (): Promise<ArrayBuffer> => {
@@ -105,9 +108,7 @@ const flushUploads: () => Promise<void> = async (): Promise<void> => {
   });
 };
 
-const lastChange: (onChange: jest.Mock) => string = (
-  onChange: jest.Mock,
-): string => {
+const lastChange: (onChange: Mock) => string = (onChange: Mock): string => {
   const calls: Array<Array<unknown>> = onChange.mock.calls;
   return (calls[calls.length - 1]?.[0] as string) || "";
 };
@@ -167,7 +168,7 @@ describe("MarkdownEditor video uploads", () => {
     ) as HTMLInputElement;
     expect(videoInput.accept).toBe(VIDEO_ACCEPT_ATTRIBUTE);
 
-    const clickSpy: jest.SpyInstance = jest
+    const clickSpy: SpyInstance<() => void> = jest
       .spyOn(videoInput, "click")
       .mockImplementation(() => {});
     fireEvent.click(videoButton);
@@ -184,7 +185,7 @@ describe("MarkdownEditor video uploads", () => {
   });
 
   test("uploads a picked video with live progress and swaps the uploading card for a playable video", async () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
     let resolveUpload: ((value: unknown) => void) | null = null;
     let capturedProgress: ((event: AxiosProgressEvent) => void) | undefined;
     let capturedFileModel: FileModel | undefined;
@@ -263,7 +264,7 @@ describe("MarkdownEditor video uploads", () => {
   });
 
   test("uploads dropped images and videos together, appending #video only to videos", async () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
     let counter: number = 0;
 
     jest.spyOn(ModelAPI, "create").mockImplementation((async () => {
@@ -296,7 +297,7 @@ describe("MarkdownEditor video uploads", () => {
   });
 
   test("pastes a video file from clipboard in both visual and markdown modes", async () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
     jest.spyOn(ModelAPI, "create").mockImplementation((async () => {
       const saved: FileModel = new FileModel();
       saved.imageAccessToken = "pasted-vid";
@@ -332,8 +333,12 @@ describe("MarkdownEditor video uploads", () => {
   });
 
   test("refuses oversized and unsupported video formats cleanly without modifying markdown", async () => {
-    const onChange: jest.Mock = jest.fn();
-    const create: jest.SpyInstance = jest.spyOn(ModelAPI, "create");
+    const onChange: Mock = jest.fn();
+    const create: SpyInstance<
+      (
+        ...args: Parameters<typeof ModelAPI.create>
+      ) => ReturnType<typeof ModelAPI.create>
+    > = jest.spyOn(ModelAPI, "create");
 
     render(<MarkdownEditor initialValue="Notes" onChange={onChange} />);
 
@@ -358,7 +363,7 @@ describe("MarkdownEditor video uploads", () => {
   });
 
   test("removes uploading video card cleanly and reports error when upload fails", async () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
     jest
       .spyOn(ModelAPI, "create")
       .mockRejectedValue(new Error("Storage unavailable"));
@@ -388,7 +393,7 @@ describe("MarkdownEditor visual video selection, resizing, and removal", () => {
     "https://oneuptime.example/file/image/access-token/vid123#video";
 
   test("clicking the video element leaves native playback alone, while clicking its bar opens video resize controls", () => {
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
     render(
       <MarkdownEditor
         initialValue={`![demo.mp4](${VIDEO_URL})`}

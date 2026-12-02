@@ -98,10 +98,10 @@ Nell'app, apri **Settings** e attiva **Critical On-Call Alerts** sotto **Notific
 Quando iOS chiede se OneUptime On-Call può inviare avvisi critici, tocca **Consenti**. iOS aggiunge allora un interruttore **Avvisi critici** per l'app in **Impostazioni → Notifiche → OneUptime On-Call**, dove potrai cambiare idea in seguito. La riga sotto l'interruttore dell'app dice se gli avvisi suoneranno.
 
 ### Scegliere un suono di allarme e il suo volume
-Tocca **Alarm sound** sotto l'interruttore. Oltre al suono di avviso critico del dispositivo, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Poi scegli il volume a cui suona un avviso: 25%, 50%, 75% o 100%, il valore predefinito.
+Tocca **Alarm Sound** sotto l'interruttore. Oltre al suono di avviso critico del dispositivo, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Poi scegli il volume a cui suona un avviso: 25%, 50%, 75% o 100%, il valore predefinito.
 :::
 
-Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del dispositivo qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il dispositivo in silenzioso per sentire cosa farà un avviso. L'anteprima della schermata **Alarm sound** suona al volume della suoneria, e per niente in silenzioso; un avviso vero suona nonostante la modalità silenziosa al volume che hai scelto.
+Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del dispositivo qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il dispositivo in silenzioso per sentire cosa farà un avviso. L'anteprima della schermata **Alarm Sound** suona al volume della suoneria, e per niente in silenzioso; un avviso vero suona nonostante la modalità silenziosa al volume che hai scelto.
 
 > [!NOTE]
 > Gli avvisi critici richiedono OneUptime On-Call 1.5.0 o successivo dall'App Store. Le versioni precedenti sono state compilate senza il permesso di Apple per gli avvisi critici, quindi iOS non ha mai offerto loro l'interruttore.
@@ -143,7 +143,7 @@ Attiva prima **Critical On-Call Alerts** nell'app: iOS aggiunge il suo interrutt
 :::
 
 :::details Gli avvisi critici restano muti
-Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca. Controlla che **Avvisi critici** sia attivo in **Impostazioni → Notifiche → OneUptime On-Call**, e che il volume nella schermata **Alarm sound** dell'app non sia basso.
+Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca. Controlla che **Avvisi critici** sia attivo in **Impostazioni → Notifiche → OneUptime On-Call**, e che il volume nella schermata **Alarm Sound** dell'app non sia basso.
 :::
 
 :::details Manca l'interruttore Biometric Unlock

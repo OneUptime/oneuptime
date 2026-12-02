@@ -674,6 +674,10 @@ function flowProps(): MockFlowProps {
   return latest;
 }
 
+function miniMapProps(): MockMiniMapProps | null {
+  return mockMiniMapProps;
+}
+
 /* The props the viewport guard was last rendered with. */
 function guardProps(): FlowViewportGuardProps {
   if (!mockGuardProps) {
@@ -2481,7 +2485,8 @@ describe("ServiceMapGraph MiniMap, interactive Need attention tile & blast-radiu
 
     const miniMap: HTMLElement = screen.getByTestId("reactflow-minimap");
     expect(miniMap).toHaveAttribute("data-position", "bottom-right");
-    expect(mockMiniMapProps?.nodeColor).toBeDefined();
+    const currentMiniMap: MockMiniMapProps | null = miniMapProps();
+    expect(currentMiniMap?.nodeColor).toBeDefined();
 
     // Node color reflects node health status
     const renderedNodes: Array<Node> = flowProps().nodes;
@@ -2493,8 +2498,8 @@ describe("ServiceMapGraph MiniMap, interactive Need attention tile & blast-radiu
     });
     expect(criticalNode).toBeDefined();
     expect(healthyNode).toBeDefined();
-    expect(mockMiniMapProps!.nodeColor!(criticalNode!)).not.toBe(
-      mockMiniMapProps!.nodeColor!(healthyNode!),
+    expect(currentMiniMap!.nodeColor!(criticalNode!)).not.toBe(
+      currentMiniMap!.nodeColor!(healthyNode!),
     );
 
     // Collapsible toggle hides and restores the MiniMap

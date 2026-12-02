@@ -270,10 +270,12 @@ import Permission from "../../../Types/Permission";
 import { PostmortemDocumentRefusal } from "../../../Types/Realtime/PostmortemDocumentMessages";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import IncidentPostmortemPublication from "../../../Types/StatusPage/IncidentPostmortemPublication";
+import ToastRegion from "../../../UI/Components/Toast/ToastRegion";
 import Clipboard from "../../../UI/Utils/Clipboard";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProjectUtil from "../../../UI/Utils/Project";
+import Toast from "../../../UI/Utils/Toast";
 
 const WAIT: { timeout: number } = { timeout: 20000 };
 
@@ -809,6 +811,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  Toast.dismissAll();
   jest.restoreAllMocks();
 });
 
@@ -827,7 +830,12 @@ async function renderPage(options: DocumentOptions = {}): Promise<void> {
   documentServer.joinRefusal = options.refusal || null;
 
   await act(async () => {
-    render(<IncidentPostmortem {...PAGE_PROPS} />);
+    render(
+      <>
+        <IncidentPostmortem {...PAGE_PROPS} />
+        <ToastRegion />
+      </>,
+    );
   });
 
   // The Publishing card has read the incident, and the templates have answered.

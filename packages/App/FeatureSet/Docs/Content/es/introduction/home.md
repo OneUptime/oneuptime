@@ -207,6 +207,7 @@ Pulsa `g` y luego una letra para ir directamente a un producto. Pulsa la letra e
 | `g` luego `d` | Paneles |
 | `g` luego `l` | Registros |
 | `g` luego `t` | Trazas |
+| `g` luego `p` | Ajustes del proyecto |
 
 Los atajos no te estorban. `?`, `/` y `g` no hacen nada mientras escribes en un campo, y nada te saca de la página mientras hay un cuadro de diálogo abierto, así que una tecla pulsada sin querer no puede hacerte perder un formulario a medio rellenar. Cualquier otro producto está a una búsqueda de distancia con `Mod` + `K`.
 

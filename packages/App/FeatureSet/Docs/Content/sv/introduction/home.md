@@ -207,6 +207,7 @@ Tryck på `g` och sedan en bokstav för att gå direkt till en produkt. Tryck p�
 | `g` sedan `d` | Instrumentpaneler |
 | `g` sedan `l` | Loggar |
 | `g` sedan `t` | Spår |
+| `g` sedan `p` | Projektinställningar |
 
 Kortkommandona står inte i vägen. `?`, `/` och `g` gör ingenting medan du skriver i ett fält, och inget navigerar bort medan en dialogruta är öppen, så en felaktig tangent kan inte kosta dig ett halvifyllt formulär. Alla andra produkter är en sökning bort med `Mod` + `K`.
 

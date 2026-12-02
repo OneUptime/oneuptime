@@ -929,7 +929,7 @@ const MarkdownTable: FunctionComponent<Record<string, unknown>> = (
           onClick={handleCopyTable}
           data-testid="markdown-table-copy"
           data-copy-state={clipboard.status}
-          aria-label={translator.translateText("Copy table") || "Copy table"}
+          aria-label={translator.translateText("Copy table")}
           className={`pointer-events-auto inline-flex items-center gap-1 rounded border px-2 py-0.5 text-xs font-medium shadow-sm transition-colors cursor-pointer ${
             clipboard.isCopied
               ? "border-emerald-200 bg-emerald-50 text-emerald-700"

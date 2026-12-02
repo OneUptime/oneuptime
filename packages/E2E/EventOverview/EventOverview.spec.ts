@@ -6124,10 +6124,12 @@ test.describe("one AI card: the investigation and the conversation", () => {
         answer.getByRole("group", { name: "Actions waiting for approval" }),
       ).toHaveCount(0);
 
-      await answer.getByRole("button", { name: "Copy" }).click();
-      await expect(
-        answer.getByRole("button", { name: "Copied" }),
-      ).toBeVisible();
+      const copyAnswer: Locator = answer.getByTestId(
+        "investigation-conversation-copy-answer",
+      );
+      await expect(copyAnswer).toHaveText("Copy");
+      await copyAnswer.click();
+      await expect(copyAnswer).toHaveText("Copied");
       expect(
         await page.evaluate((): string => {
           return (
@@ -10151,22 +10153,24 @@ const HEADER_KINDS: ReadonlyArray<HeaderKind> = [
     screenshot: "incident-episode",
     eventPage: INCIDENT_EPISODE_PAGE,
     query: "state=created",
-    buttonCount: 2,
+    // Acknowledge, Resolve, and Post Update.
+    buttonCount: 3,
   },
   {
     name: "a new alert episode's",
     screenshot: "alert-episode",
     eventPage: ALERT_EPISODE_PAGE,
     query: "state=created",
-    buttonCount: 2,
+    // Acknowledge, Resolve, and Add Note.
+    buttonCount: 3,
   },
   {
     name: "a scheduled maintenance event's",
     screenshot: "scheduled-maintenance",
     eventPage: SCHEDULED_MAINTENANCE_PAGE,
     query: "",
-    // Mark as Ongoing, Mark as Ended and the ⋯.
-    buttonCount: 3,
+    // Mark as Ongoing, Mark as Ended, Post Update, and the ⋯.
+    buttonCount: 4,
   },
 ];
 
@@ -11135,7 +11139,12 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
     sm: "scheduled",
     state: "Scheduled",
     duration: `Starts in ${withUnit(2, "hours")}`,
-    actions: ["Mark as Ongoing", "Mark as Ended", "More actions"],
+    actions: [
+      "Mark as Ongoing",
+      "Mark as Ended",
+      "Post Update",
+      "More actions",
+    ],
     starts: {
       label: "Starts",
       value: "Sep 14, 2026, 8:20 PM UTC",
@@ -11152,7 +11161,7 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
     sm: "ongoing",
     state: "Ongoing",
     duration: `In progress for ${withUnit(15, "minutes")}`,
-    actions: ["Mark as Ended", "More actions"],
+    actions: ["Mark as Ended", "Post Update", "More actions"],
     starts: {
       label: "Starts",
       value: "Sep 14, 2026, 6:05 PM UTC",
@@ -11169,7 +11178,7 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
     sm: "ended",
     state: "Ended",
     duration: `Completed in ${withUnit(1, "hour")}, ${withUnit(2, "minutes")}`,
-    actions: ["More actions"],
+    actions: ["Post Update", "More actions"],
     starts: {
       label: "Starts",
       value: "Sep 14, 2026, 4:00 PM UTC",
@@ -11186,7 +11195,12 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
     sm: "overdue",
     state: "Scheduled",
     duration: `Start overdue by ${withUnit(20, "minutes")}`,
-    actions: ["Mark as Ongoing", "Mark as Ended", "More actions"],
+    actions: [
+      "Mark as Ongoing",
+      "Mark as Ended",
+      "Post Update",
+      "More actions",
+    ],
     starts: {
       label: "Starts",
       value: "Sep 14, 2026, 6:00 PM UTC",
@@ -11204,7 +11218,7 @@ const MAINTENANCE_PHASES: ReadonlyArray<MaintenancePhase> = [
     sm: "overrun",
     state: "Ongoing",
     duration: `Overrunning by ${withUnit(30, "minutes")}`,
-    actions: ["Mark as Ended", "More actions"],
+    actions: ["Mark as Ended", "Post Update", "More actions"],
     starts: {
       label: "Starts",
       value: "Sep 14, 2026, 4:50 PM UTC",
@@ -12284,6 +12298,8 @@ test.describe("episode overviews", () => {
     const eventPage: EventPage = episode.page;
     const noun: string =
       eventPage === INCIDENT_EPISODE_PAGE ? "incident" : "alert";
+    const postUpdateAction: string =
+      eventPage === INCIDENT_EPISODE_PAGE ? "Post Update" : "Add Note";
 
     test(`${eventPage.name} hero and stat bar`, async ({
       page,
@@ -12294,7 +12310,7 @@ test.describe("episode overviews", () => {
       await expectHero(page, eventPage);
       await expect(
         page.getByRole("group", { name: "Event actions" }).getByRole("button"),
-      ).toHaveCount(0);
+      ).toHaveText([postUpdateAction]);
       expect(await statCells(page, eventPage.statBar)).toEqual(eventPage.stats);
       await expectAbove(
         hero(page),
@@ -12455,7 +12471,10 @@ test.describe("episode overviews", () => {
       const actions: Locator = page.getByRole("group", {
         name: "Event actions",
       });
-      await expect(actions.getByRole("button")).toHaveText(["Resolve"]);
+      await expect(actions.getByRole("button")).toHaveText([
+        "Resolve",
+        postUpdateAction,
+      ]);
       await expect(page.locator("#episode-resolve-btn")).toBeVisible();
       await expectRenderedText(
         heroChips(page),
@@ -12474,7 +12493,7 @@ test.describe("episode overviews", () => {
         .click();
       await expect(dialog).toHaveCount(0);
 
-      await expect(actions.getByRole("button")).toHaveCount(0);
+      await expect(actions.getByRole("button")).toHaveText([postUpdateAction]);
       await expectRenderedText(
         heroChips(page),
         `Resolved ${eventPage.severity || ""}`,
@@ -12488,7 +12507,7 @@ test.describe("episode overviews", () => {
     });
   }
 
-  test("?state=created episode offers Acknowledge and Resolve", async ({
+  test("?state=created episode offers Acknowledge, Resolve and Post Update, and acknowledges in one click", async ({
     page,
   }: {
     page: Page;
@@ -12498,16 +12517,28 @@ test.describe("episode overviews", () => {
     await expect(actions.getByRole("button")).toHaveText([
       "Acknowledge",
       "Resolve",
+      "Post Update",
     ]);
     await expect(page.locator("#episode-acknowledge-btn")).toBeVisible();
     await actions.getByRole("button", { name: "Acknowledge" }).click();
-    const dialog: Locator = page.getByRole("dialog", {
-      name: "Acknowledge Episode",
-    });
-    await expect(dialog).toBeVisible();
-    await dialog.getByTestId("close-button").click();
-    await expect(dialog).toHaveCount(0);
-    expect((await fixture(page)).creates).toEqual([]);
+
+    // 1-click Acknowledge: no confirmation dialog, toast offers "Add note".
+    await expect(
+      page.getByRole("dialog", { name: "Acknowledge Episode" }),
+    ).toHaveCount(0);
+    await expect(page.getByText("Episode acknowledged")).toBeVisible();
+    await expect(
+      page.getByRole("button", { name: "Add note", exact: true }),
+    ).toBeVisible();
+    await expect(actions.getByRole("button")).toHaveText([
+      "Resolve",
+      "Post Update",
+    ]);
+    expect(
+      (await fixture(page)).creates.filter((entry: RecordedWrite) => {
+        return entry.modelName === "IncidentEpisodeStateTimeline";
+      }),
+    ).toHaveLength(1);
   });
 
   test("the incident episode roles card lists its assignments", async ({
@@ -17197,9 +17228,16 @@ async function openFeedActions(page: Page, feed: string): Promise<Locator> {
   return menu;
 }
 
-// The tooltip a locked menu item shows on hover, saying why it is locked.
+/*
+ * The tooltip a locked menu item shows on hover, saying why it is locked.
+ * Exclude `.layered-popover` roots: MoreMenu itself opens on LayeredPopover
+ * (which also carries `[data-tippy-root]`) and holds the same reason in an
+ * `sr-only` description beside the disabled item.
+ */
 function tooltipSaying(page: Page, text: string): Locator {
-  return page.locator("[data-tippy-root]").filter({ hasText: text });
+  return page
+    .locator("[data-tippy-root]:not(.layered-popover)")
+    .filter({ hasText: text });
 }
 
 test.describe("a private incident or episode (?private=1)", () => {

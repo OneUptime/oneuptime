@@ -300,7 +300,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
         ProjectProducts.setHiddenProducts(projectId, previousHidden)
           .then(() => {
             Toast.success(
-              translator.translateText(ProductsSettingsCopy.undoRestoredToast),
+              translator.translateText(
+                ProductsSettingsCopy.undoRestoredToast,
+              ) || ProductsSettingsCopy.undoRestoredToast,
             );
           })
           .catch((err: unknown) => {
@@ -324,7 +326,9 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
       });
       if (hiddenCount > 0) {
         Toast.success(
-          translator.translateText(ProductsSettingsCopy.allProductsShownToast),
+          translator.translateText(
+            ProductsSettingsCopy.allProductsShownToast,
+          ) || ProductsSettingsCopy.allProductsShownToast,
           {
             action: createUndoAction(previousHidden),
           },
@@ -792,9 +796,7 @@ const ProductsSettings: FunctionComponent<ComponentProps> = (
                 <button
                   type="button"
                   data-testid="products-settings-search-clear"
-                  aria-label={
-                    translator.translateText("Clear search") || "Clear search"
-                  }
+                  aria-label={translator.translateText("Clear search")}
                   onClick={() => {
                     setSearchQuery("");
                   }}

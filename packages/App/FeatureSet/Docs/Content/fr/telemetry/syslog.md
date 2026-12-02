@@ -74,7 +74,7 @@ Envoyez une charge utile JSON avec un tableau `messages`. Les formats RFC 5424 e
 | Un objet JSON avec un seul `message` | `Content-Type: application/json`. Une valeur sur plusieurs lignes est lue comme plusieurs messages. |
 | Des messages séparés par des sauts de ligne | Compressés avec gzip, et envoyés avec `Content-Encoding: gzip`. |
 
-Un corps en texte brut qui n'est pas compressé avec gzip n'est pas lu, et la requête est refusée avec `400`. Un corps compressé avec gzip est toujours lu comme des messages séparés par des sauts de ligne : ne compressez donc pas un corps JSON. Gardez chaque requête sous 1 Mo : l'ingress de OneUptime ne relève pas la limite par défaut de nginx sur la taille du corps pour ce point de terminaison.
+Un corps en texte brut qui n'est pas compressé avec gzip n'est pas lu, et la requête est refusée avec `400`. Un corps compressé avec gzip est toujours lu comme des messages séparés par des sauts de ligne : ne compressez donc pas un corps JSON. Gardez chaque requête sous 50 Mo, le maximum qu'accepte OneUptime sur ce point de terminaison.
 
 ## Envoyer un message de test
 

@@ -274,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example is set up",
+      "Setup complete",
+      "Everything you configured below is live and ready to use.",
       "Checked",
       "Every 5 minutes, from 2 locations.",
       "When it goes down",
@@ -291,6 +293,7 @@
     ],
     "outline": [
       "heading: acme-commerce.example is set up",
+      "button: Dismiss",
       "heading: What next",
       "link: Show it on a status page",
       "link: Get paged by SMS or phone call",
@@ -299,7 +302,7 @@
       "link: Back to setup"
     ],
     "width": 784,
-    "height": 566
+    "height": 654
   },
   "paging-reach-you": {
     "text": [
@@ -437,6 +440,8 @@
   "paging-summary": {
     "text": [
       "Paging is set up",
+      "Setup complete",
+      "Everything you configured below is live and ready to use.",
       "Who is paged",
       "Any new incident or alert runs \"Default on-call policy\", which pages Ada Lovelace (email, SMS and phone call at once).",
       "If nobody answers",
@@ -454,6 +459,7 @@
     ],
     "outline": [
       "heading: Paging is set up",
+      "button: Dismiss",
       "heading: What next",
       "link: Take turns with an on-call schedule",
       "link: Connect Slack or Microsoft Teams",
@@ -464,7 +470,7 @@
       "link: Back to setup"
     ],
     "width": 784,
-    "height": 551
+    "height": 639
   },
   "status-page-pick": {
     "text": [
@@ -519,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "\"Acme Commerce Status\" is live",
+      "Setup complete",
+      "Everything you configured below is live and ready to use.",
       "Address",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "Shows",
@@ -542,6 +550,7 @@
     ],
     "outline": [
       "heading: \"Acme Commerce Status\" is live",
+      "button: Dismiss",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: Make it yours (optional)",
       "link: Your own domain",
@@ -557,7 +566,7 @@
       "link: Back to setup"
     ],
     "width": 784,
-    "height": 724
+    "height": 812
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -771,6 +780,7 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: Change severity: SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: Resolve",
       "button: Post Update",

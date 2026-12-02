@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -99,7 +100,7 @@ describe("Shared Common/UI popups migrated onto LayeredPopover", () => {
       isMultiSelect: true,
       selectedValues: [],
     };
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
 
     render(
       <div data-testid="clipped" style={{ overflow: "hidden" }}>
@@ -142,7 +143,7 @@ describe("Shared Common/UI popups migrated onto LayeredPopover", () => {
   });
 
   test("HeaderIconDropdownButton + IconDropdownMenu opens on the tooltip layer and does not close an enclosing Modal on Escape", () => {
-    const onModalClose: jest.Mock = jest.fn();
+    const onModalClose: Mock = jest.fn();
 
     render(
       <Modal title="Header Demo" onClose={onModalClose}>
@@ -194,7 +195,7 @@ describe("Shared Common/UI popups migrated onto LayeredPopover", () => {
   });
 
   test("MoreMenu default mode opens on the tooltip layer and consumes outside clicks so an enclosing Modal survives", () => {
-    const onModalClose: jest.Mock = jest.fn();
+    const onModalClose: Mock = jest.fn();
 
     render(
       <Modal title="Actions" onClose={onModalClose}>

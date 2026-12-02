@@ -73,6 +73,9 @@ export interface ComponentProps {
   leftFooterElement?: ReactElement | undefined;
   // Cancel, the X, Escape and a press outside wait (Modal's own prop).
   isCloseDisabled?: boolean | undefined;
+  // Wrapper attributes inside Modal's portal (Modal's own props).
+  portalWrapperTestId?: string | undefined;
+  portalWrapperClassName?: string | undefined;
 }
 
 /*
@@ -167,6 +170,8 @@ const ConfirmModal: FunctionComponent<ComponentProps> = (
       leftFooterElement={props.leftFooterElement}
       isCloseDisabled={props.isCloseDisabled}
       describedById={descriptionId}
+      portalWrapperTestId={props.portalWrapperTestId}
+      portalWrapperClassName={props.portalWrapperClassName}
     >
       {/*
        * The modal body is already the scroll container. A second one here gave

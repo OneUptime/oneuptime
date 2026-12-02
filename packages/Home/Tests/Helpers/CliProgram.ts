@@ -272,7 +272,7 @@ function optionOf(
 
 /*
  * The string values of an enum in Types/CLITypes.ts:
- * OutputFormat { JSON = "json", Table = "table", Wide = "wide" }.
+ * OutputFormat { JSON = "json", Table = "table", Wide = "wide", YAML = "yaml" }.
  */
 export const enumValues: (enumName: string) => Array<string> = (
   enumName: string,
@@ -364,6 +364,11 @@ export const jsonOption: () => CliOption = (): CliOption => {
   return builtOption("createJsonOption");
 };
 
+// The -q/--quiet global option the program adds with .addOption(createQuietOption()).
+export const quietOption: () => CliOption = (): CliOption => {
+  return builtOption("createQuietOption");
+};
+
 /*
  * The calls a `new Option(...)` may have chained onto it, here: what each
  * adds is not one more thing Commander refuses on a page command. --all's
@@ -373,8 +378,8 @@ export const jsonOption: () => CliOption = (): CliOption => {
 const KNOWN_NEW_OPTION_CALLS: ReadonlyArray<string> = ["conflicts"];
 
 /*
- * The option an .addOption() adds: the output option, the --json option, or
- * a `new Option("--all", ...)` with calls chained onto it.
+ * The option an .addOption() adds: the output option, the --json option, the
+ * -q/--quiet option, or a `new Option("--all", ...)` with calls chained onto it.
  */
 function addedOption(
   added: ts.Expression | undefined,
@@ -391,6 +396,10 @@ function addedOption(
 
     if (added.expression.text === "createJsonOption") {
       return { ...jsonOption(), onlySome: onlySome };
+    }
+
+    if (added.expression.text === "createQuietOption") {
+      return { ...quietOption(), onlySome: onlySome };
     }
   }
 

@@ -2922,7 +2922,7 @@ describe("Incident Linked Alerts docs", () => {
         /<Link\s+className="font-medium underline"\s+openInNewTab=\{true\}/,
       );
       expect(readSource(LINK_COMPONENT_FILE)).toMatch(
-        /if \(props\.openInNewTab\) \{\s*linkProps\["target"\] = "_blank";\s*\}/,
+        /if \(props\.openInNewTab\) \{\s*linkProps\["target"\] = "_blank";\s*linkProps\["rel"\] = "noopener noreferrer";\s*\}/,
       );
 
       const marker: string = `(already linked to Incident ${EXAMPLE_INCIDENT_NUMBER})`;

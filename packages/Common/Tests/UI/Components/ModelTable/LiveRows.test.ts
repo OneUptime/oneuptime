@@ -146,6 +146,10 @@ describe("which lists keep themselves current", () => {
         "Incident",
         "IncidentEpisode",
         "IncidentPostmortemActionItem",
+        // A reply or resolve on a collaborative postmortem shows for every reader at once (#12110).
+        "IncidentPostmortemComment",
+        // A version saved by a colleague or editing session shows in the postmortem history at once (#12110).
+        "IncidentPostmortemVersion",
         "Monitor",
         "ScheduledMaintenance",
         "SecurityCase",

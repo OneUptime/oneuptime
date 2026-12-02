@@ -101,7 +101,7 @@ För mer byter du listan från **Spans** till **Analyser**. Välj en tidsserie, 
 
 ## Följ, spara och dela
 
-- Klicka på **Pausad** ovanför listan för att slå på liveuppdateringar. Knappen visar då **Live**, och listan letar efter nya spans var tionde sekund. Klicka igen för att pausa.
+- Klicka på **Live** ovanför listan för att slå på liveuppdateringar. Listan letar efter nya spans var tionde sekund, pausar automatiskt (och visar **Pausad**) medan du granskar en span eller skrollar nedåt, och stängs av när du klickar på knappen igen.
 - **Sparade vyer** behåller en sökning, dess filter och tidsintervallet under ett namn, för alla i projektet. Sparade vyer fungerar som i [Loggutforskare](/docs/telemetry/logs-explorer#spara-en-vy).
 - Knapparna **Loggar** och **Mätvärden** öppnar de utforskarna för samma tidsfönster, med så mycket av din filtrering som de kan använda. Peka på en knapp för att se vad den inte kan ta med sig.
 

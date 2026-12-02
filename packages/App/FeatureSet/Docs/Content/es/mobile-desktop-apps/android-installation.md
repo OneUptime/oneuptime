@@ -108,7 +108,7 @@ En la aplicación, abra **Settings** y active **Critical On-Call Alerts** en **N
 Android abre su lista **Acceso a No molestar**. Active el acceso para OneUptime On-Call y vuelva a la aplicación: comprueba el acceso e indica bajo el interruptor si los avisos sonarán.
 
 ### Elegir un sonido de alarma
-Toque **Alarm sound** bajo el interruptor. Además del sonido propio del teléfono, ofrece Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y va subiendo. Toque reproducir junto a un sonido para escucharlo. Un aviso crítico suena con el volumen de alarma del teléfono, así que manténgalo alto.
+Toque **Alarm Sound** bajo el interruptor. Además del sonido propio del teléfono, ofrece Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y va subiendo. Toque reproducir junto a un sonido para escucharlo. Un aviso crítico suena con el volumen de alarma del teléfono, así que manténgalo alto.
 :::
 
 Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado para oír lo que hará un aviso.

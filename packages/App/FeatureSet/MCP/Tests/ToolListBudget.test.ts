@@ -162,9 +162,14 @@ import ModelType from "../Types/ModelType";
  * joined the catalog as a strictly read-only cross-domain dispatcher for
  * agents on the default `core` profile (and `oneuptime_help` gained a one-line
  * mention of it), taking the full ?toolsets=all catalog (449 tools) from
- * 371,497 to 372,513 bytes.
+ * 371,497 to 372,513 bytes. 381,000 on 2026-12-02 (#12110): collaborative
+ * postmortems added IncidentPostmortemComment (6 CRUD tools, #12073) and
+ * IncidentPostmortemVersion (5 tools, #12076) to the `incidents` toolset
+ * (11 generated tools, 7,340 bytes), taking the full ?toolsets=all catalog
+ * (460 tools) from 372,513 to 379,853 bytes while the default `core` profile
+ * stayed unchanged.
  */
-const MAX_TOOLS_LIST_BYTES: number = 373_500;
+const MAX_TOOLS_LIST_BYTES: number = 381_000;
 
 /*
  * The budget for the default curated `core` profile served at `/mcp`. 60,000

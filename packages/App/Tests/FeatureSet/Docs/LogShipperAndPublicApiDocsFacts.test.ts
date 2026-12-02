@@ -499,6 +499,8 @@ function serverLevelText(at: number): string {
  * applies wherever the configuration sets none.
  */
 const NGINX_DEFAULT_BODY_LIMIT_BYTES: number = 1024 * 1024;
+const CLIENT_MAX_BODY_SIZE: RegExp =
+  /\bclient_max_body_size\s+(\d+)([kKmMgG])?;/;
 
 // The body limit the ingress applies to one location, in bytes.
 function ingressBodyLimit(location: string): number {
@@ -510,19 +512,34 @@ function ingressBodyLimit(location: string): number {
 
   expect({
     location,
-    setsItsOwnLimit: block.includes("client_max_body_size"),
     serverSetsALimit: serverLevelText(
       NGINX_TEMPLATE.indexOf(`location ${location} {`),
     ).includes("client_max_body_size"),
     httpSetsALimit: NGINX_CONF.includes("client_max_body_size"),
   }).toEqual({
     location,
-    setsItsOwnLimit: false,
     serverSetsALimit: false,
     httpSetsALimit: false,
   });
 
-  return NGINX_DEFAULT_BODY_LIMIT_BYTES;
+  const match: RegExpMatchArray | null = block.match(CLIENT_MAX_BODY_SIZE);
+
+  if (!match) {
+    return NGINX_DEFAULT_BODY_LIMIT_BYTES;
+  }
+
+  const amount: number = parseInt(match[1] as string, 10);
+  const unit: string = (match[2] || "").toLowerCase();
+  const multiplier: number =
+    unit === "k"
+      ? 1024
+      : unit === "m"
+        ? 1024 * 1024
+        : unit === "g"
+          ? 1024 * 1024 * 1024
+          : 1;
+
+  return amount * multiplier;
 }
 
 // A request as the ingest guard reads it: headers only.
@@ -2043,7 +2060,7 @@ describe("the Fluentd page", () => {
     );
   });
 
-  it("keeps each request under the 1 MB the ingress accepts on this endpoint", () => {
+  it("keeps each request under the 50 MB the ingress accepts on this endpoint", () => {
     const limit: number = ingressBodyLimit("/fluentd/logs");
     const CHUNK_LIMIT: RegExp = /^ {4}chunk_limit_size (\d+)k$/m;
 
@@ -2062,12 +2079,12 @@ describe("the Fluentd page", () => {
       expect(chunkBytes + 2).toBeLessThan(limit);
     }
 
-    expect(limit).toBe(1024 * 1024);
+    expect(limit).toBe(50 * 1024 * 1024);
     expect(englishPage(FLUENTD)).toContain(
-      "`chunk_limit_size 900k` keeps each request under 1 MB, the most OneUptime accepts on this endpoint.",
+      "`chunk_limit_size 900k` keeps each request well under 50 MB, the most OneUptime accepts on this endpoint.",
     );
     expect(detailsAnswer(FLUENTD, "Fluentd logs `413`")).toContain(
-      "The request is over 1 MB, the most OneUptime accepts on this endpoint. Set `chunk_limit_size 900k` in the `<buffer>` section",
+      "The request is over 50 MB, the most OneUptime accepts on this endpoint. Set `chunk_limit_size 900k` in the `<buffer>` section",
     );
   });
 
@@ -2277,10 +2294,10 @@ describe("the Syslog page", () => {
     );
   });
 
-  it("keeps each request under the ingress's 1 MB", () => {
-    expect(ingressBodyLimit("/syslog/v1/logs")).toBe(1024 * 1024);
+  it("keeps each request under the ingress's 50 MB", () => {
+    expect(ingressBodyLimit("/syslog/v1/logs")).toBe(50 * 1024 * 1024);
     expect(englishPage(SYSLOG)).toContain(
-      "Keep each request under 1 MB: OneUptime's ingress does not raise nginx's default request-body limit for this endpoint.",
+      "Keep each request under 50 MB, the most OneUptime accepts on this endpoint.",
     );
   });
 

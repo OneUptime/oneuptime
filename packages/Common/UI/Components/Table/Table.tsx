@@ -665,19 +665,32 @@ const Table: TableFunction = <T extends GenericObject>(
     }
   }, [props.bulkSelectedItems]);
 
+  const activeRowIndexRef: React.MutableRefObject<number | null> = useRef<
+    number | null
+  >(activeRowIndex);
+  activeRowIndexRef.current = activeRowIndex;
+
   useEffect(() => {
     lastBulkAnchorIndexRef.current = null;
-    setActiveRowIndex((current: number | null): number | null => {
-      if (current === null || props.data.length === 0) {
-        return null;
-      }
 
-      return Math.min(current, props.data.length - 1);
-    });
+    const current: number | null = activeRowIndexRef.current;
+
+    if (current === null) {
+      return;
+    }
+
+    const next: number | null =
+      props.data.length === 0 ? null : Math.min(current, props.data.length - 1);
+
+    if (next !== current) {
+      setActiveRowIndex(next);
+    }
   }, [props.data]);
 
   useEffect(() => {
-    setActiveRowIndex(null);
+    if (activeRowIndexRef.current !== null) {
+      setActiveRowIndex(null);
+    }
   }, [props.currentPageNumber]);
 
   useEffect(() => {

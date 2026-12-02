@@ -53,6 +53,8 @@ const GENERATION_CACHES: ReadonlyArray<string> = [
   "Server/Utils/Monitor/MonitorEvaluationConfigCache.ts",
   // Active scheduled maintenance windows per project for monitor suppression checks (#11746).
   "Server/Utils/Monitor/MonitorMaintenanceSuppression.ts",
+  // Cached GlobalConfig notification provider credentials (SMTP, SendGrid, SES, Mailgun, Postmark, Resend, Twilio, Meta WhatsApp, Telegram) (#12031).
+  "Server/Utils/Notification/NotificationGlobalConfigCacheGeneration.ts",
 ];
 
 /*

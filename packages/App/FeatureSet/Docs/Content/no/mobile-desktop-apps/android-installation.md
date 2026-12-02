@@ -108,7 +108,7 @@ flowchart TB
 Android åpner listen **Tilgang til Ikke forstyrr**. Slå på tilgangen for OneUptime On-Call, og gå tilbake til appen: den sjekker tilgangen og sier under bryteren om varsler vil ringe gjennom.
 
 ### Velg en alarmlyd
-Trykk på **Alarm sound** under bryteren. I tillegg til telefonens egen lyd tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Et kritisk varsel spilles med telefonens alarmvolum, så hold det skrudd opp.
+Trykk på **Alarm Sound** under bryteren. I tillegg til telefonens egen lyd tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Et kritisk varsel spilles med telefonens alarmvolum, så hold det skrudd opp.
 :::
 
 Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen på lydløs for å høre hva et varsel vil gjøre.

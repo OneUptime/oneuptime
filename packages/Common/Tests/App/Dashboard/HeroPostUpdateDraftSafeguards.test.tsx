@@ -20,6 +20,7 @@ import {
 import React, { ReactElement } from "react";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 import FileModel from "../../../../Common/Models/DatabaseModels/File";
+import MimeType from "../../../../Common/Types/File/MimeType";
 import IncidentInternalNote from "../../../../Common/Models/DatabaseModels/IncidentInternalNote";
 import IncidentPublicNote from "../../../../Common/Models/DatabaseModels/IncidentPublicNote";
 import ObjectID from "../../../../Common/Types/ObjectID";
@@ -242,7 +243,7 @@ describe("EventNoteDraftStorage (#11992)", () => {
     file._id = "00000000-0000-4000-8000-000000000901";
     file.id = new ObjectID("00000000-0000-4000-8000-000000000901");
     file.name = "trace.png";
-    file.fileType = "image/png";
+    file.fileType = MimeType.png;
 
     const key: EventNoteDraftKey = {
       recordType: "incidentId",

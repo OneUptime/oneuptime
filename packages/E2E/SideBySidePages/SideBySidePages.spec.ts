@@ -388,7 +388,7 @@ test.describe("Status pages open side by side", () => {
     await expectToShowStatusPage(second, ACME, [INITECH]);
 
     await first.bringToFront();
-    await first.getByLabel("Password").fill(PASSWORD);
+    await first.getByLabel("Password", { exact: true }).fill(PASSWORD);
     await first.getByRole("button", { name: "Unlock Status Page" }).click();
 
     // The private page itself, not its password prompt again.
@@ -499,7 +499,7 @@ const unlock: (page: Page) => Promise<void> = async (
   page: Page,
 ): Promise<void> => {
   await page.bringToFront();
-  await page.getByLabel("Password").fill(PASSWORD);
+  await page.getByLabel("Password", { exact: true }).fill(PASSWORD);
   await page.getByRole("button", { name: "Unlock Dashboard" }).click();
 };
 

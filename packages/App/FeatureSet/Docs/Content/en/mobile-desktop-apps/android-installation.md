@@ -108,7 +108,7 @@ In the app, open **Settings** and turn on **Critical On-Call Alerts** under **No
 Android opens its **Do Not Disturb access** list. Turn the access on for OneUptime On-Call, then go back to the app: it checks the access and says under the switch whether pages will ring through.
 
 ### Choose an alarm sound
-Tap **Alarm sound** under the switch. Besides the phone's own sound, it offers Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and gets louder. Press play beside a sound to hear it. A critical page plays at the phone's alarm volume, so keep that turned up.
+Tap **Alarm Sound** under the switch. Besides the phone's own sound, it offers Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and gets louder. Press play beside a sound to hear it. A critical page plays at the phone's alarm volume, so keep that turned up.
 :::
 
 Only on-call pages ring through, and only from steps of How to Reach Me set to **Critical alert**, the default. A step set to **Standard** follows the phone's settings whatever the switch says, so you can be woken for a critical incident and paged quietly for a minor one. Send a **Test Notification** with the phone muted to hear what a page will do.

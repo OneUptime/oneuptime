@@ -64011,14 +64011,14 @@
     "groups": {
       "general": "일반",
       "goTo": "이동",
-      "triage": "인시던트 및 알림 분류"
+      "triage": "인시던트 및 경고 분류"
     },
     "searchList": "이 페이지의 목록 검색",
     "showShortcuts": "키보드 단축키 보기",
     "then": "다음",
     "title": "키보드 단축키",
-    "triageAcknowledge": "인시던트 또는 알림 확인",
-    "triageResolve": "인시던트 또는 알림 해결",
+    "triageAcknowledge": "인시던트 또는 경고 확인",
+    "triageResolve": "인시던트 또는 경고 해결",
     "triagePostUpdate": "업데이트 게시 또는 메모 추가"
   },
   "keys": "키",
@@ -70966,8 +70966,8 @@
   "Filling coverage gap on {{schedule}}": "{{schedule}}의 커버리지 공백 채우기",
   "Highlight all shifts": "모든 교대 근무 강조 표시",
   "Immediate": "즉시",
-  "Maintenance event details": "유지보수 이벤트 세부 정보",
-  "Maintenance window progress": "유지보수 기간 진행률",
+  "Maintenance event details": "유지 관리 이벤트 세부 정보",
+  "Maintenance window progress": "유지 관리 기간 진행률",
   "Marked as {{state}}.": "{{state}}(으)로 표시되었습니다.",
   "Not on a status page": "상태 페이지에 표시되지 않음",
   "Open event": "이벤트 열기",
@@ -71275,7 +71275,7 @@
   "No audit log entries to download": "다운로드할 감사 로그 항목이 없습니다",
   "No other active sessions to sign out.": "로그아웃할 다른 활성 세션이 없습니다.",
   "No permissions": "권한 없음",
-  "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.": "이 OneUptime 릴리스에 맞는 최신 OneUptime Probe 컨테이너 이미지 또는 Helm 차트를 가져오세요.",
+  "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.": "이 OneUptime 릴리스에 맞는 최신 OneUptime 프로브 컨테이너 이미지 또는 Helm 차트를 가져오세요.",
   "Restart the probe keeping your existing PROBE_ID and PROBE_KEY environment variables.": "기존 PROBE_ID 및 PROBE_KEY 환경 변수를 유지한 채 프로브를 다시 시작하세요.",
   "Revoke Session": "세션 취소",
   "Revoke session on {{device}}?": "{{device}}의 세션을 취소하시겠습니까?",

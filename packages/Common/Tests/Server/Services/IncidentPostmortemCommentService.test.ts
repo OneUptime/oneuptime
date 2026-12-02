@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentPostmortemComment from "../../../Models/DatabaseModels/IncidentPostmortemComment";
 import User from "../../../Models/DatabaseModels/User";
 import IncidentPostmortemCommentService, {
@@ -17,6 +18,7 @@ import IncidentPostmortemCommentService, {
   readMentionedUserIds,
 } from "../../../Server/Services/IncidentPostmortemCommentService";
 import TeamMemberService from "../../../Server/Services/TeamMemberService";
+import DatabaseRequestType from "../../../Server/Types/BaseDatabase/DatabaseRequestType";
 import CreateBy from "../../../Server/Types/Database/CreateBy";
 import DeleteBy from "../../../Server/Types/Database/DeleteBy";
 import FindBy from "../../../Server/Types/Database/FindBy";
@@ -26,6 +28,7 @@ import {
   OnFind,
   OnUpdate,
 } from "../../../Server/Types/Database/Hooks";
+import ColumnPermissions from "../../../Server/Types/Database/Permissions/ColumnPermission";
 import UpdateBy from "../../../Server/Types/Database/UpdateBy";
 import ProjectReferenceCheck from "../../../Server/Utils/Database/ProjectReferenceCheck";
 import DatabaseCommonInteractionProps from "../../../Types/BaseDatabase/DatabaseCommonInteractionProps";
@@ -84,6 +87,9 @@ type Hooks = {
   onBeforeUpdate: (
     updateBy: UpdateBy<IncidentPostmortemComment>,
   ) => Promise<OnUpdate<IncidentPostmortemComment>>;
+  onUpdatePermitted: (
+    updateBy: UpdateBy<IncidentPostmortemComment>,
+  ) => Promise<void>;
   onBeforeDelete: (
     deleteBy: DeleteBy<IncidentPostmortemComment>,
   ) => Promise<OnDelete<IncidentPostmortemComment>>;
@@ -456,7 +462,7 @@ describe("a comment, as it is posted", () => {
       ]);
     });
 
-    test("may name its thread as the comment itself, by its _id", async () => {
+    test("may name its thread as the comment itself, by its _id, and clears the relation", async () => {
       const posted: IncidentPostmortemComment = await post(
         comment({
           thread: { _id: THREAD_ID.toString() } as IncidentPostmortemComment,
@@ -464,6 +470,42 @@ describe("a comment, as it is posted", () => {
       );
 
       expect(posted.threadId?.toString()).toBe(THREAD_ID.toString());
+      expect(posted.thread).toBeUndefined();
+    });
+
+    test("may name its incident as the relation itself, by its _id", async () => {
+      const data: IncidentPostmortemComment = comment({
+        threadId: THREAD_ID,
+        incident: { _id: INCIDENT_ID.toString() } as Incident,
+      });
+      delete data.incidentId;
+
+      const posted: IncidentPostmortemComment = await post(data);
+
+      expect(posted.incidentId?.toString()).toBe(INCIDENT_ID.toString());
+    });
+
+    test("with conflicting threadId and thread is refused", async () => {
+      await expect(
+        post(
+          comment({
+            threadId: THREAD_ID,
+            thread: { _id: REPLY_ID.toString() } as IncidentPostmortemComment,
+          }),
+        ),
+      ).rejects.toThrow("Conflicting Thread references were provided.");
+    });
+
+    test("with conflicting incidentId and incident is refused", async () => {
+      await expect(
+        post(
+          comment({
+            threadId: THREAD_ID,
+            incidentId: INCIDENT_ID,
+            incident: { _id: OTHER_INCIDENT_ID.toString() } as Incident,
+          }),
+        ),
+      ).rejects.toThrow("Conflicting Incident references were provided.");
     });
 
     test("to a comment that is not there is refused", async () => {
@@ -523,6 +565,7 @@ describe("changing a comment", () => {
     };
 
     await hooks.onBeforeUpdate(updateBy);
+    await hooks.onUpdatePermitted(updateBy);
     return updateBy;
   };
 
@@ -668,7 +711,10 @@ describe("changing a comment", () => {
 
   describe("whether it is resolved", () => {
     test("resolved: who resolved it and when, written by OneUptime", async () => {
-      const data: JSONObject = { isResolved: true };
+      const data: JSONObject = {
+        isResolved: true,
+        resolvedByUser: { _id: LEO },
+      };
 
       // Anyone who may change comments resolves a thread, not only its writer.
       await change(data, propsOf(ANA));
@@ -676,6 +722,7 @@ describe("changing a comment", () => {
       expect(data["isResolved"]).toBe(true);
       expect(data["resolvedAt"]).toEqual(NOW);
       expect(data["resolvedByUserId"]).toEqual(new ObjectID(ANA));
+      expect(data["resolvedByUser"]).toBeUndefined();
     });
 
     test("reopened: who resolved it and when are cleared", async () => {
@@ -683,6 +730,7 @@ describe("changing a comment", () => {
         isResolved: false,
         resolvedAt: new Date("2026-01-01T00:00:00.000Z"),
         resolvedByUserId: new ObjectID(LEO),
+        resolvedByUser: { _id: LEO },
       };
 
       await change(data, propsOf(ANA));
@@ -690,6 +738,7 @@ describe("changing a comment", () => {
       expect(data["isResolved"]).toBe(false);
       expect(data["resolvedAt"]).toBeNull();
       expect(data["resolvedByUserId"]).toBeNull();
+      expect(data["resolvedByUser"]).toBeUndefined();
     });
 
     test("anything but true reopens it", async () => {
@@ -753,6 +802,55 @@ describe("changing a comment", () => {
       (asOneUptime.query as Record<string, unknown>)["incidentId"],
     ).toBeUndefined();
   });
+
+  test("server-owned bookkeeping columns are stamped in onUpdatePermitted so column permission checks accept member updates", async () => {
+    const memberProps: DatabaseCommonInteractionProps = propsOf(MAYA, [
+      Permission.ProjectMember,
+    ]);
+    const allowedColumns: Array<string> =
+      ColumnPermissions.getModelColumnsByPermissions(
+        IncidentPostmortemComment,
+        ColumnPermissions.getColumnCheckRows(memberProps),
+        DatabaseRequestType.Update,
+      ).columns;
+
+    for (const payload of [
+      { note: "  Updated note  " },
+      { mentionedUserIds: [ANA, LEO] },
+      { isResolved: true },
+    ] as Array<JSONObject>) {
+      const updateBy: UpdateBy<IncidentPostmortemComment> = {
+        query: { _id: THREAD_ID },
+        data: { ...payload } as never,
+        props: memberProps,
+        limit: 1,
+        skip: 0,
+      };
+
+      await hooks.onBeforeUpdate(updateBy);
+
+      const dataAfterBefore: Record<string, unknown> =
+        updateBy.data as unknown as Record<string, unknown>;
+
+      // Nothing left in updateBy.data after onBeforeUpdate is forbidden to the caller.
+      for (const key of Object.keys(dataAfterBefore)) {
+        expect(allowedColumns).toContain(key);
+      }
+
+      await hooks.onUpdatePermitted(updateBy);
+
+      if (payload["note"] !== undefined) {
+        expect(dataAfterBefore["editedAt"]).toEqual(NOW);
+      }
+      if (payload["mentionedUserIds"] !== undefined) {
+        expect(dataAfterBefore["isMentionNotificationPending"]).toBe(true);
+      }
+      if (payload["isResolved"] !== undefined) {
+        expect(dataAfterBefore["resolvedAt"]).toEqual(NOW);
+        expect(dataAfterBefore["resolvedByUserId"]).toEqual(new ObjectID(MAYA));
+      }
+    }
+  });
 });
 
 describe("deleting a comment", () => {
@@ -802,6 +900,33 @@ describe("deleting a comment", () => {
     }
 
     expect(heldReads).toBe(0);
+  });
+
+  test("a blocked project admin is not treated as a moderator", async () => {
+    const blockedAdminProps: DatabaseCommonInteractionProps = {
+      userId: new ObjectID(ANA),
+      tenantId: PROJECT_ID,
+      userTenantAccessPermission: {
+        [PROJECT_ID.toString()]: {
+          _type: "UserTenantAccessPermission",
+          projectId: PROJECT_ID,
+          permissions: [
+            permissionRow(Permission.ProjectAdmin),
+            {
+              _type: "UserPermission",
+              permission: Permission.ProjectAdmin,
+              labelIds: [],
+              isBlockPermission: true,
+            },
+          ],
+          isBlockPermission: false,
+        },
+      },
+    } as unknown as DatabaseCommonInteractionProps;
+
+    await expect(remove(blockedAdminProps)).rejects.toThrow(
+      NotAuthorizedException,
+    );
   });
 
   test("OneUptime deletes anyone's", async () => {

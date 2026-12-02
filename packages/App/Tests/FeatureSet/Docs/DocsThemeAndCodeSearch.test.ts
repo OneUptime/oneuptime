@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { markupAsSpaces } from "Common/Tests/Helpers/HtmlText";
 import {
   AIDocsLanguageIndex,
   extractDocsCodeIdentifiers,
@@ -43,8 +44,7 @@ function linkMarkedWith(
 
   return {
     href: openingTag.match(/\shref="([^"]*)"/)?.[1] ?? "",
-    text: (link[1] ?? "")
-      .replace(/<[^>]*>/g, " ")
+    text: markupAsSpaces(link[1] ?? "")
       .replace(/\s+/g, " ")
       .trim(),
   };

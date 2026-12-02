@@ -346,6 +346,7 @@ const DataTableWidget: FunctionComponent<ComponentProps> = (
               </span>
               <button
                 type="button"
+                aria-expanded={isExpanded}
                 data-testid="ai-chat-table-toggle-rows"
                 onClick={() => {
                   setIsExpanded((prev: boolean): boolean => {

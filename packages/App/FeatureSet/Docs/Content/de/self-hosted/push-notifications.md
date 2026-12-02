@@ -199,7 +199,7 @@ Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Be
 
 ### Den Alarmton wählen
 
-Ein kritischer Alarm spielt den eigenen Ton des Telefons für kritische Warnungen, es sei denn, die Person wählt einen anderen. In der App bietet **Settings > Notifications > Alarm sound**, sichtbar, sobald Critical On-Call Alerts eingeschaltet ist, fünf lautere Alarmtöne, die zum Wecken gemacht sind: Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Jeder lässt sich vor der Auswahl anhören. Die Wahl gehört zum Gerät und wird in `UserPush.criticalAlertSound` gespeichert, und auch die Testbenachrichtigung spielt sie ab.
+Ein kritischer Alarm spielt den eigenen Ton des Telefons für kritische Warnungen, es sei denn, die Person wählt einen anderen. In der App bietet **Settings > Notifications > Alarm Sound**, sichtbar, sobald Critical On-Call Alerts eingeschaltet ist, fünf lautere Alarmtöne, die zum Wecken gemacht sind: Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Jeder lässt sich vor der Auswahl anhören. Die Wahl gehört zum Gerät und wird in `UserPush.criticalAlertSound` gespeichert, und auch die Testbenachrichtigung spielt sie ab.
 
 - **iOS**: Der Alarm nennt den Ton, und iOS spielt ihn aus der App trotz Stummmodus ab, in der Lautstärke, die auf demselben Bildschirm gewählt ist: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung. Die Lautstärke wird in `UserPush.criticalAlertVolume` gespeichert.
 - **Android**: Jeder Alarmton hat einen eigenen Benachrichtigungskanal (`oncall_critical_klaxon`, `oncall_critical_siren` und so weiter), weil Android den Ton eines Kanals festlegt, wenn der Kanal angelegt wird. Der Server sendet den Alarm auf dem Kanal des gewählten Alarmtons, und er erklingt in der Weckerlautstärke des Telefons.
@@ -232,7 +232,7 @@ Eine Push-Regel kann ihre Warnung erneut senden, bis jemand ihn bestätigt. Unte
 - Prüfen Sie die Bereitschaftsregel für diesen Schweregrad unter **Benutzereinstellungen > Wie ich erreichbar bin**: Eine Push-Regel auf „Normal“ folgt den Toneinstellungen des Telefons, egal was der Schalter des Geräts sagt
 - **iOS**: Bestätigen Sie, dass der Build Apples Entitlement für kritische Warnungen trägt (siehe oben) und dass Critical Alerts unter iOS Settings > Notifications > OneUptime On-Call erlaubt ist
 - **Android**: Bestätigen Sie, dass die App unter Settings > Notifications > Do Not Disturb access Zugriff auf „Nicht stören“ hat
-- **Android**: Wenn Sie einen Alarmton gewählt haben, muss auch dessen eigener Benachrichtigungskanal „Nicht stören“ übersteuern dürfen; der Bildschirm Alarm sound der App sagt, wenn das nicht so ist
+- **Android**: Wenn Sie einen Alarmton gewählt haben, muss auch dessen eigener Benachrichtigungskanal „Nicht stören“ übersteuern dürfen; der Bildschirm Alarm Sound der App sagt, wenn das nicht so ist
 - Der Einstellungsbildschirm sagt, was davon fehlt; er liest den aktuellen Zustand vom Betriebssystem zurück, statt dem zu vertrauen, was die App zuletzt angefordert hat, und teilt dem Server mit, was er vorfindet
 
 ### Pushes als „nicht zugestellt“ markiert

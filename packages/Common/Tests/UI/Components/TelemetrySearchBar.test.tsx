@@ -13,6 +13,7 @@ import {
 } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 
 function suggestionButtons(): Array<HTMLElement> {
   return within(screen.getByTestId(SEARCH_SUGGESTIONS_TEST_ID)).getAllByRole(
@@ -173,11 +174,11 @@ describe("TelemetrySearchBar", () => {
   });
 
   test("preserves leading negation when selecting negated attribute and routes negated values to exclude", () => {
-    const onChange: (value: string) => void = jest.fn();
-    const onSubmit: () => void = jest.fn();
-    const onFieldValueSelect: (fieldKey: string, value: string) => void =
+    const onChange: Mock<(value: string) => void> = jest.fn();
+    const onSubmit: Mock<() => void> = jest.fn();
+    const onFieldValueSelect: Mock<(fieldKey: string, value: string) => void> =
       jest.fn();
-    const onFieldValueExclude: (fieldKey: string, value: string) => void =
+    const onFieldValueExclude: Mock<(fieldKey: string, value: string) => void> =
       jest.fn();
 
     const { rerender } = render(
@@ -295,5 +296,43 @@ describe("TelemetrySearchBar", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(input, { key: "Enter", metaKey: true });
     expect(onSubmit).toHaveBeenCalledTimes(2);
+  });
+
+  test("highlighted and negated suggestions keep unbroken accessible names", () => {
+    const { rerender } = render(
+      <TelemetrySearchBar
+        value="se"
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        suggestions={["service", "severity"]}
+      />,
+    );
+
+    const input: HTMLElement = screen.getByRole("textbox");
+    fireEvent.focus(input);
+
+    const popup: HTMLElement = screen.getByTestId(SEARCH_SUGGESTIONS_TEST_ID);
+    expect(
+      within(popup).getByRole("button", { name: /^service$/ }),
+    ).toBeInTheDocument();
+    expect(
+      within(popup).getByRole("button", { name: /^severity$/ }),
+    ).toBeInTheDocument();
+
+    rerender(
+      <TelemetrySearchBar
+        value="-se"
+        onChange={jest.fn()}
+        onSubmit={jest.fn()}
+        suggestions={["service", "severity"]}
+      />,
+    );
+
+    expect(
+      within(screen.getByTestId(SEARCH_SUGGESTIONS_TEST_ID)).getByRole(
+        "button",
+        { name: /^-service$/ },
+      ),
+    ).toBeInTheDocument();
   });
 });

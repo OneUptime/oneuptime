@@ -3,6 +3,7 @@ import LicenseArea, {
   licensing,
 } from "../../../Server/License/Index";
 import LicenseStore from "../../../Server/License/LicenseStore";
+import { LICENSE_SERVER_REQUEST_TIMEOUT_MS } from "../../../Server/License/LicenseClient";
 import { describeIgnoredLicenseServerUrl } from "../../../Server/License/LicenseServerUrl";
 import licenseProvider from "../../../Server/License/LicenseProvider";
 import { setTrustedLicenseKeysForTests } from "../../../Server/License/TrustedLicenseKeys";
@@ -436,14 +437,17 @@ describe("License area - init(): refreshing an unverified license at boot", () =
     expect(store.row!["enterpriseLicenseToken"]).toBe(signed);
     expect(licensing.getCachedSnapshot()?.verification).toBe("verified");
 
-    // The licence key it carries goes to the licence server alone.
+    // The licence key it carries goes to the licence server alone, with an explicit timeout.
     expect(
       (
         (API.post as unknown as jest.Mock).mock.calls[0]![0] as {
           options?: unknown;
         }
       ).options,
-    ).toEqual({ sameServerRedirectsOnly: true });
+    ).toEqual({
+      sameServerRedirectsOnly: true,
+      timeout: LICENSE_SERVER_REQUEST_TIMEOUT_MS,
+    });
   });
 
   /*

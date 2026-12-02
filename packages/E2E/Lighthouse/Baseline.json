@@ -59,12 +59,10 @@
     },
     "/compare/datadog": {
       "mobile": [
-        "color-contrast",
-        "heading-order"
+        "color-contrast"
       ],
       "desktop": [
-        "color-contrast",
-        "heading-order"
+        "color-contrast"
       ]
     },
     "/integrations": {

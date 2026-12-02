@@ -199,7 +199,7 @@ Pour vérifier que cela fonctionne, envoyez une notification de test à l'appare
 
 ### Choisir le son d'alarme
 
-Une alerte critique joue le son d'alerte critique propre au téléphone, sauf si la personne en choisit un autre. Dans l'application, **Settings > Notifications > Alarm sound**, affiché dès que Critical On-Call Alerts est activé, propose cinq alarmes plus fortes, faites pour réveiller : Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement puis devient de plus en plus fort. Chacune peut être écoutée avant d'être choisie. Le choix appartient à l'appareil et est enregistré dans `UserPush.criticalAlertSound`, et la notification de test le joue aussi.
+Une alerte critique joue le son d'alerte critique propre au téléphone, sauf si la personne en choisit un autre. Dans l'application, **Settings > Notifications > Alarm Sound**, affiché dès que Critical On-Call Alerts est activé, propose cinq alarmes plus fortes, faites pour réveiller : Klaxon, Siren, Digital alarm, Smoke alarm et Rising alarm, qui commence doucement puis devient de plus en plus fort. Chacune peut être écoutée avant d'être choisie. Le choix appartient à l'appareil et est enregistré dans `UserPush.criticalAlertSound`, et la notification de test le joue aussi.
 
 - **iOS** : l'alerte nomme le son, et iOS le joue depuis l'application malgré le mode silencieux, au volume choisi sur le même écran : 25 %, 50 %, 75 % ou 100 %, la valeur par défaut. Le volume est enregistré dans `UserPush.criticalAlertVolume`.
 - **Android** : chaque alarme a son propre canal de notification (`oncall_critical_klaxon`, `oncall_critical_siren`, etc.), car Android fixe le son d'un canal à sa création. Le serveur envoie l'alerte sur le canal de l'alarme choisie, et elle sonne au volume d'alarme du téléphone.
@@ -232,7 +232,7 @@ Une règle push peut renvoyer son alerte jusqu'à ce que quelqu'un la prenne en 
 - Vérifiez la règle d'astreinte de cette gravité sous **Paramètres utilisateur > Comment me joindre** : une règle push réglée sur « Standard » suit les réglages sonores du téléphone, quel que soit l'interrupteur de l'appareil
 - **iOS** : confirmez que la compilation porte l'entitlement d'alertes critiques d'Apple (voir ci-dessus), et que Critical Alerts est autorisé sous iOS Settings > Notifications > OneUptime On-Call
 - **Android** : confirmez que l'application a l'accès à Ne pas déranger sous Settings > Notifications > Do Not Disturb access
-- **Android** : si vous avez choisi un son d'alarme, le canal de notification propre à ce son doit lui aussi être autorisé à outrepasser Ne pas déranger ; l'écran Alarm sound de l'application indique quand ce n'est pas le cas
+- **Android** : si vous avez choisi un son d'alarme, le canal de notification propre à ce son doit lui aussi être autorisé à outrepasser Ne pas déranger ; l'écran Alarm Sound de l'application indique quand ce n'est pas le cas
 - L'écran de réglages indique lequel de ces éléments manque ; il relit l'état actuel auprès du système plutôt que de se fier à ce que l'application a demandé en dernier, et indique au serveur ce qu'il trouve
 
 ### Push marqués « non livrés »

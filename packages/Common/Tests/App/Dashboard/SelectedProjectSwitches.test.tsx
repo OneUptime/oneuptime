@@ -512,6 +512,7 @@ describe("zero-reload project rename in Settings > Project (#11991)", () => {
         <ProjectSettingsPage
           pageRoute={new Route("/dashboard/settings")}
           currentProject={initialProject}
+          hasPaymentMethod={true}
         />,
       );
 

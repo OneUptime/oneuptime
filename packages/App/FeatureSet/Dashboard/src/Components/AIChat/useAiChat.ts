@@ -1038,7 +1038,11 @@ export function useAiChat(options: {
         setConversations((current: Array<AIConversation>) => {
           return current.map((item: AIConversation) => {
             if (item.id?.toString() === conversationId) {
-              item.title = previousTitle;
+              if (previousTitle !== undefined) {
+                item.title = previousTitle;
+              } else {
+                delete item.title;
+              }
             }
             return item;
           });

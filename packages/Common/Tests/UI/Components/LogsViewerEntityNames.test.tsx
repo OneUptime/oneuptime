@@ -665,6 +665,22 @@ describe("LogsViewer names polymorphic telemetry entities", () => {
     ).toBe(true);
   });
 
+  const findSuggestionOption: (text: string) => Promise<HTMLElement> = async (
+    text: string,
+  ): Promise<HTMLElement> => {
+    return screen.findByText(
+      (_content: string, element: Element | null): boolean => {
+        return Boolean(
+          element?.tagName === "SPAN" &&
+            element.textContent === text &&
+            element.closest("button"),
+        );
+      },
+      {},
+      SETTLE,
+    );
+  };
+
   test("regression: a RUM application named like a preloaded Service filters by its own id when picked", async () => {
     const onFieldValueSelect: MockFunction = getJestMockFunction();
 
@@ -686,12 +702,8 @@ describe("LogsViewer names polymorphic telemetry entities", () => {
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "service:checkout" } });
 
-    // The dropdown shows the resolver's name once it lands.
-    const option: HTMLElement = await screen.findByText(
-      "checkout-api",
-      {},
-      SETTLE,
-    );
+    // The dropdown shows the resolver's name once it lands (with <mark> highlight).
+    const option: HTMLElement = await findSuggestionOption("checkout-api");
     expect(option.closest("button")).not.toBeNull();
 
     fireEvent.change(input, { target: { value: "service:checkout-api" } });
@@ -726,10 +738,8 @@ describe("LogsViewer names polymorphic telemetry entities", () => {
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "service:checkout" } });
 
-    const rumOption: HTMLElement = await screen.findByText(
+    const rumOption: HTMLElement = await findSuggestionOption(
       "checkout-api (RUM Application)",
-      {},
-      SETTLE,
     );
     fireEvent.mouseDown(rumOption);
     expect(onFieldValueSelect).toHaveBeenLastCalledWith(
@@ -739,10 +749,8 @@ describe("LogsViewer names polymorphic telemetry entities", () => {
 
     fireEvent.focus(input);
     fireEvent.change(input, { target: { value: "service:checkout" } });
-    const serviceOption: HTMLElement = await screen.findByText(
+    const serviceOption: HTMLElement = await findSuggestionOption(
       "checkout-api (Service)",
-      {},
-      SETTLE,
     );
     fireEvent.mouseDown(serviceOption);
     expect(onFieldValueSelect).toHaveBeenLastCalledWith("service", SERVICE_ID);

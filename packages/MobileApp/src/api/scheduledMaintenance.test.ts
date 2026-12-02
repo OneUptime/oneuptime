@@ -169,6 +169,72 @@ describe("scheduledMaintenance helpers", () => {
     ).toBe("ended");
   });
 
+  test("getScheduledMaintenancePhase classifies custom states by their place in the project list", () => {
+    const confirmed: ScheduledMaintenanceStateItem = {
+      _id: "state-confirmed",
+      name: "Confirmed",
+      color: { r: 245, g: 158, b: 11 },
+      order: 1.5,
+    };
+    const verifying: ScheduledMaintenanceStateItem = {
+      _id: "state-verifying",
+      name: "Verifying",
+      color: { r: 59, g: 130, b: 246 },
+      order: 2.5,
+    };
+    const reviewing: ScheduledMaintenanceStateItem = {
+      _id: "state-reviewing",
+      name: "Reviewing",
+      color: { r: 16, g: 185, b: 129 },
+      order: 3.5,
+    };
+    const customStates: ScheduledMaintenanceStateItem[] = [
+      COMPLETED_STATE,
+      reviewing,
+      ENDED_STATE,
+      verifying,
+      ONGOING_STATE,
+      confirmed,
+      SCHEDULED_STATE,
+    ];
+
+    // Confirmed sits before Ongoing, so it stays "scheduled" even after startsAt.
+    expect(
+      getScheduledMaintenancePhase(
+        makeEvent({
+          currentScheduledMaintenanceState: confirmed,
+          currentScheduledMaintenanceStateId: confirmed._id,
+        }),
+        customStates,
+        now,
+      ),
+    ).toBe("scheduled");
+
+    // Verifying sits between Ongoing and Ended -> "ongoing".
+    expect(
+      getScheduledMaintenancePhase(
+        makeEvent({
+          currentScheduledMaintenanceState: verifying,
+          currentScheduledMaintenanceStateId: verifying._id,
+        }),
+        customStates,
+        now,
+      ),
+    ).toBe("ongoing");
+
+    // Reviewing sits between Ended and Completed -> "ended".
+    expect(
+      getScheduledMaintenancePhase(
+        makeEvent({
+          currentScheduledMaintenanceState: reviewing,
+          currentScheduledMaintenanceStateId: reviewing._id,
+        }),
+        customStates,
+        now,
+      ),
+    ).toBe("ended");
+  });
+
   test("getScheduledMaintenancePhase falls back to startsAt/endsAt when state is absent", () => {
     expect(
       getScheduledMaintenancePhase(

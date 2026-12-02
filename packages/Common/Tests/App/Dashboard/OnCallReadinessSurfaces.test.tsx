@@ -2046,13 +2046,15 @@ describe("On-call readiness page", () => {
     test("an unreported pair renders as not-reported, not as a gap", async () => {
       respondWith(summaryJson([PARTIAL_USER]));
 
-      const container: HTMLElement = await renderProjectPage();
+      await renderProjectPage();
 
       await screen.findByText("Jane Partial");
 
       openCoverage("Jane Partial");
 
-      expect(container.querySelector('[title="Not reported"]')).not.toBeNull();
+      expect(
+        screen.getByRole("dialog").querySelector('[title="Not reported"]'),
+      ).not.toBeNull();
     });
 
     test("the columns are the four severity rule types, in a fixed order", async () => {
@@ -3768,17 +3770,19 @@ describe("no unmasked identifier reaches the DOM", () => {
   test("the readiness page renders masked identifiers only", async () => {
     respondWith(summaryJson(ALL_THREE_USERS));
 
-    const container: HTMLElement = await renderProjectPage();
+    await renderProjectPage();
 
     await screen.findByText("Zed Unreachable");
 
     openCoverage("Jane Partial");
 
-    expect(container.textContent).toContain(MASKED_EMAIL);
-    expect(container.textContent).toContain(MASKED_PHONE);
-    expect(container.textContent).toContain(MASKED_TELEGRAM);
+    // Modal portals into document.body; assert both the dialog and full page.
+    const dialog: HTMLElement = screen.getByRole("dialog");
+    expect(dialog.textContent).toContain(MASKED_EMAIL);
+    expect(dialog.textContent).toContain(MASKED_PHONE);
+    expect(dialog.textContent).toContain(MASKED_TELEGRAM);
 
-    assertNoRawIdentifiers(container);
+    assertNoRawIdentifiers(document.body);
   });
 
   /*
@@ -3788,14 +3792,14 @@ describe("no unmasked identifier reaches the DOM", () => {
   test("an unverified method is labelled, still masked", async () => {
     respondWith(summaryJson([PARTIAL_USER]));
 
-    const container: HTMLElement = await renderProjectPage();
+    await renderProjectPage();
 
     await screen.findByText("Jane Partial");
 
     openCoverage("Jane Partial");
 
     expect(screen.getByText("Unverified")).toBeInTheDocument();
-    assertNoRawIdentifiers(container);
+    assertNoRawIdentifiers(document.body);
   });
 
   /*
@@ -3832,7 +3836,7 @@ describe("no unmasked identifier reaches the DOM", () => {
     test("is labelled not receiving notifications, not unverified, and says how to bring it back", async () => {
       respondWith(summaryJson([PUSH_GONE_USER]));
 
-      const container: HTMLElement = await renderProjectPage();
+      await renderProjectPage();
 
       await screen.findByText("Pia Pushgone");
 
@@ -3851,7 +3855,7 @@ describe("no unmasked identifier reaches the DOM", () => {
           "A push device no longer receives notifications - register it again from the mobile app or browser it belongs to",
         ),
       ).toBeInTheDocument();
-      expect(container.textContent).not.toContain("ExponentPushToken");
+      expect(document.body.textContent).not.toContain("ExponentPushToken");
     });
 
     test("the channel meter's tooltip says the same", async () => {

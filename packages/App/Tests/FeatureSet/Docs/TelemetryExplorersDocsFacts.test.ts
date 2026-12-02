@@ -1004,10 +1004,10 @@ describe("Logs Explorer (telemetry/logs-explorer)", () => {
     expect(button).toContain("title={COPY_LOG_LINE_LINK}");
     expect(panel).toContain("<CopyLogLineLinkButton link={logLink} />");
     /*
-     * The row's details, the opened line's and the list's rows (#9944)
-     * are all handed the one link.
+     * The pinned log's details, the expanded row's details, the opened line's
+     * and the list's rows (#9944, #12052) are all handed the one link.
      */
-    expect(commonViewer.split("getLogLink={props.getLogLink}")).toHaveLength(4);
+    expect(commonViewer.split("getLogLink={props.getLogLink}")).toHaveLength(5);
     expect(dashboardViewer).toContain("getLogLink={getLogLink}");
     expect(dashboardViewer).toContain("buildLogLineLink({");
   });
@@ -1399,17 +1399,23 @@ describe("Traces Explorer (telemetry/traces-explorer)", () => {
     const telemetryViewer: string = readCommonSource(
       "UI/Components/TelemetryViewer/TelemetryViewer.tsx",
     );
+    const liveToggle: string = readCommonSource(
+      "UI/Components/TelemetryViewer/components/TelemetryLiveToggle.tsx",
+    );
 
     expect(numberConstant(viewer, "DEFAULT_PAGE_SIZE")).toBe(50);
     expect(numberConstant(viewer, "LIVE_POLL_INTERVAL_MS")).toBe(10000);
-    expect(telemetryViewer).toContain(
-      'translateString(props.live.isLive ? "Live" : "Paused")',
+    expect(telemetryViewer).toContain("<TelemetryLiveToggle");
+    expect(liveToggle).toContain(
+      'translator.translateTemplate("Live · {{interval}}",',
     );
+    expect(liveToggle).toContain('translator.translateText("Paused")');
+    expect(liveToggle).toContain('translator.translateText("Live")');
     expect(page).toContain(
       "It opens on the past hour, newest first, 50 spans per page.",
     );
     expect(page).toContain(
-      "Click **Paused** above the list to turn on live updates. The button then reads **Live**, and the list checks for new spans every 10 seconds.",
+      "Click **Live** above the list to turn on live updates. The list checks for new spans every 10 seconds, pauses automatically (reading **Paused**) while you inspect a span or scroll down, and turns off when you click the button again.",
     );
   });
 

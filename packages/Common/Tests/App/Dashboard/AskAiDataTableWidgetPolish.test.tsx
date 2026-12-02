@@ -76,17 +76,20 @@ describe("DataTableWidget expand toggle & Copy CSV", () => {
 
     const toggle: HTMLElement = screen.getByTestId("ai-chat-table-toggle-rows");
     expect(toggle).toHaveTextContent("Show all 30 rows");
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
 
     fireEvent.click(toggle);
 
     expect(screen.getAllByRole("row")).toHaveLength(31);
     expect(screen.getByText("Showing all 30 rows.")).toBeInTheDocument();
     expect(toggle).toHaveTextContent("Show fewer");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
     expect(screen.getByText("service-30")).toBeInTheDocument();
 
     fireEvent.click(toggle);
 
     expect(screen.getAllByRole("row")).toHaveLength(INITIAL_VISIBLE_ROWS + 1);
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
     expect(screen.queryByText("service-30")).not.toBeInTheDocument();
   });
 

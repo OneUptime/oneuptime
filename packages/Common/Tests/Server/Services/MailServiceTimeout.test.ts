@@ -1,4 +1,6 @@
-import MailService from "../../../Server/Services/MailService";
+import MailService, {
+  DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
+} from "../../../Server/Services/MailService";
 import EmptyResponseData from "../../../Types/API/EmptyResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Email from "../../../Types/Email";
@@ -9,11 +11,11 @@ import { getJestSpyOn } from "../../Spy";
 import { afterEach, describe, expect, test } from "@jest/globals";
 
 /*
- * MailService.sendMail hands an email to the notification service. A caller
- * that waits for each email in turn - the one-time owner notice, in the
- * migrate Job (ProjectService.sendEmailToOwnersAndWait) - gives it a
- * timeout, so a mail service that hangs never holds the run for longer than
- * that. Every other caller leaves it unbounded, as before.
+ * MailService.sendMail hands an email to the notification service. Every
+ * request is bounded by DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS by default so a
+ * hung mail service never wedges a worker; a caller that needs a different
+ * bound (such as ProjectService.sendEmailToOwnersAndWait) overrides it with
+ * timeoutInMs.
  */
 describe("MailService.sendMail's timeout", () => {
   const mail: Record<string, unknown> = {
@@ -67,7 +69,7 @@ describe("MailService.sendMail's timeout", () => {
     expect(request.data["toEmail"]).toBe("owner@acme.example");
   });
 
-  test("no timeout given, none set: as every other email, still kept to its own server", async () => {
+  test("no timeout given, defaults to DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS and stays kept to its own server", async () => {
     const post: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
       API,
       "post",
@@ -85,7 +87,10 @@ describe("MailService.sendMail's timeout", () => {
       headers?: Record<string, unknown>;
     };
 
-    expect(request.options).toEqual({ sameServerRedirectsOnly: true });
+    expect(request.options).toEqual({
+      timeout: DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
+      sameServerRedirectsOnly: true,
+    });
     // What the redirect rule protects: the cluster key in the request's headers.
     expect(Object.keys(request.headers || {})).toContain("clusterkey");
   });

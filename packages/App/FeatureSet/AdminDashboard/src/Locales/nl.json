@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "Tip: plak, sleep of klik op de videoknop om video's in de tekst te uploaden.",
   "Click any image or video in the visual editor to resize it.": "Klik op een afbeelding of video in de visuele editor om het formaat te wijzigen.",
   "Blocked": "Geblokkeerd",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "om in een nieuw tabblad te openen",
+  "{{count}} email addresses ready to invite": "{{count}} e-mailadressen klaar om uit te nodigen",
+  "{{count}} email addresses ready to invite_one": "{{count}} e-mailadres klaar om uit te nodigen",
+  "Copy table": "Tabel kopiëren",
+  "Live": "Live",
+  "Automatically refreshes while this tab is active.": "Wordt automatisch vernieuwd terwijl dit tabblad actief is.",
+  "Unpinned {{product}}": "{{product}} losgemaakt",
+  "Pinned {{product}}": "{{product}} vastgezet",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} vastgezet",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "Je hebt dit geheim nog niet gekopieerd. Zodra je dit dialoogvenster sluit, kan het niet opnieuw worden weergegeven.",
+  "Done anyway": "Toch gereed",
+  "Show quick-copy snippets": "Snelle kopieerfragmenten weergeven",
+  "Hide quick-copy snippets": "Snelle kopieerfragmenten verbergen",
+  "HTTP header": "HTTP-header",
+  "Shell environment variable": "Shell-omgevingsvariabele",
+  "Clear filter": "Filter wissen",
+  "No matching items": "Geen overeenkomende items"
 }

@@ -176,8 +176,8 @@ describe("every message builder adds the buttons it builds", () => {
   );
 
   const BUTTON_PUSH: RegExp = /\bbuttons\.push\(/;
-  const BLOCK_PUSH: RegExp =
-    /blockSlack\.push\(\s*workspacePayloadButtons\s*\)/;
+  const BLOCK_ADDED: RegExp =
+    /(?:blockSlack\.push\(\s*workspacePayloadButtons\s*\)|return\s+\[[^\]]*\bworkspacePayloadButtons\b[^\]]*\])/;
 
   const builders: Array<string> = fs
     .readdirSync(MESSAGES_DIRECTORY)
@@ -199,6 +199,24 @@ describe("every message builder adds the buttons it builds", () => {
     );
   });
 
+  test("the guard accepts pushed or returned button blocks and rejects forgotten ones", () => {
+    expect(
+      BLOCK_ADDED.test(
+        "buttons.push(btn); blockSlack.push(workspacePayloadButtons); return blockSlack;",
+      ),
+    ).toBe(true);
+    expect(
+      BLOCK_ADDED.test(
+        "buttons.push(btn); return [dividerBlock, workspacePayloadButtons];",
+      ),
+    ).toBe(true);
+    expect(
+      BLOCK_ADDED.test(
+        "buttons.push(btn); const workspacePayloadButtons = { buttons }; return blockSlack;",
+      ),
+    ).toBe(false);
+  });
+
   test.each(builders)(
     "%s: buttons built are added to the message",
     (file: string) => {
@@ -208,7 +226,7 @@ describe("every message builder adds the buttons it builds", () => {
       );
 
       if (BUTTON_PUSH.test(source)) {
-        expect({ file: file, addsButtons: BLOCK_PUSH.test(source) }).toEqual({
+        expect({ file: file, addsButtons: BLOCK_ADDED.test(source) }).toEqual({
           file: file,
           addsButtons: true,
         });

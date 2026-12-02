@@ -199,7 +199,7 @@ Android는 채널을 처음 만들 때 그 설정을 고정하므로, 앱 업데
 
 ### 알람 소리 선택하기
 
-중요 호출은 담당자가 다른 소리를 고르지 않는 한 휴대폰 자체의 중요 알림 소리를 냅니다. 앱의 **Settings > Notifications > Alarm sound**는 Critical On-Call Alerts를 켜면 나타나며, 사람을 깨우도록 만든 더 큰 알람 다섯 가지를 제공합니다. Klaxon, Siren, Digital alarm, Smoke alarm, 그리고 작게 시작해 점점 커지는 Rising alarm입니다. 각 알람은 고르기 전에 재생해 볼 수 있습니다. 선택은 기기에 속하며 `UserPush.criticalAlertSound`에 저장되고, 테스트 알림도 그 소리를 냅니다.
+중요 호출은 담당자가 다른 소리를 고르지 않는 한 휴대폰 자체의 중요 알림 소리를 냅니다. 앱의 **Settings > Notifications > Alarm Sound**는 Critical On-Call Alerts를 켜면 나타나며, 사람을 깨우도록 만든 더 큰 알람 다섯 가지를 제공합니다. Klaxon, Siren, Digital alarm, Smoke alarm, 그리고 작게 시작해 점점 커지는 Rising alarm입니다. 각 알람은 고르기 전에 재생해 볼 수 있습니다. 선택은 기기에 속하며 `UserPush.criticalAlertSound`에 저장되고, 테스트 알림도 그 소리를 냅니다.
 
 - **iOS**: 호출이 소리를 지정하고, iOS는 같은 화면에서 고른 음량으로 무음 모드를 뚫고 앱의 소리를 재생합니다. 음량은 25%, 50%, 75%, 100% 중에서 고르며 기본값은 100%입니다. 음량은 `UserPush.criticalAlertVolume`에 저장됩니다.
 - **Android**: Android는 채널을 만들 때 채널의 소리를 고정하므로 알람마다 전용 알림 채널이 있습니다(`oncall_critical_klaxon`, `oncall_critical_siren` 등). 서버는 선택한 알람의 채널로 호출을 보내고, 소리는 휴대폰의 알람 음량으로 재생됩니다.
@@ -232,7 +232,7 @@ Android는 채널을 처음 만들 때 그 설정을 고정하므로, 앱 업데
 - **사용자 설정 > 나에게 연락하는 방법**에서 그 심각도의 온콜 규칙을 확인하세요. '일반'으로 설정된 푸시 규칙은 기기 스위치와 상관없이 휴대폰의 소리 설정을 따릅니다
 - **iOS**: 빌드에 Apple의 중요 알림 권한이 있는지(위 참고), 그리고 iOS Settings > Notifications > OneUptime On-Call에서 Critical Alerts가 허용되어 있는지 확인하세요
 - **Android**: Settings > Notifications > Do Not Disturb access에서 앱에 방해 금지 모드 접근 권한이 있는지 확인하세요
-- **Android**: 알람 소리를 골랐다면 그 소리 전용 알림 채널도 방해 금지 모드를 무시하도록 허용되어야 합니다. 허용되지 않았다면 앱의 Alarm sound 화면이 알려 줍니다
+- **Android**: 알람 소리를 골랐다면 그 소리 전용 알림 채널도 방해 금지 모드를 무시하도록 허용되어야 합니다. 허용되지 않았다면 앱의 Alarm Sound 화면이 알려 줍니다
 - 설정 화면은 이 중 무엇이 빠졌는지 알려 줍니다. 앱이 마지막으로 요청한 것을 믿지 않고 OS에서 현재 상태를 다시 읽어 옵니다. 읽어 온 상태는 서버에도 알립니다
 
 ### "배달되지 않음"으로 표시된 푸시

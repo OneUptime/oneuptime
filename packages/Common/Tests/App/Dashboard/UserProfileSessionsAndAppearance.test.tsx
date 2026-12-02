@@ -21,6 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 import ActiveSessions from "../../../../App/FeatureSet/Dashboard/src/Pages/Global/UserProfile/ActiveSessions";
 import UserProfileOverview from "../../../../App/FeatureSet/Dashboard/src/Pages/Global/UserProfile/Index";
 import Route from "../../../Types/API/Route";
+import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import API from "../../../UI/Utils/API/API";
@@ -31,8 +32,8 @@ import Toast from "../../../UI/Utils/Toast";
 
 const USER_ID: ObjectID = new ObjectID("12003000-0000-4000-8000-000000000010");
 
-function okResponse<T>(data: T): HTTPResponse<T> {
-  return new HTTPResponse<T>(200, data, {});
+function okResponse(data: JSONObject): HTTPResponse<JSONObject> {
+  return new HTTPResponse<JSONObject>(200, data, {});
 }
 
 describe("User Profile Active Sessions UI & Appearance setting (#12003)", () => {

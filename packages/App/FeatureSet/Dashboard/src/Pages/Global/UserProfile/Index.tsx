@@ -422,7 +422,7 @@ const Home: FunctionComponent<PageComponentProps> = (): ReactElement => {
         >
           <div
             role="radiogroup"
-            aria-label={translator.translateText("Appearance") || "Appearance"}
+            aria-label={translator.translateText("Appearance")}
             data-testid="user-profile-appearance-control"
             data-theme-preference={themePreference}
             className={`${VIEW_SWITCH_CLASS_NAME} flex-wrap`}

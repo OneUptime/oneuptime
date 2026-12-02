@@ -33,7 +33,7 @@ Under **Kom i gang med din runbook** vælger du typen af det første trin; under
 
 ### Sæt trinnene i rækkefølge
 
-Trin kører **i rækkefølge**. Du ændrer rækkefølgen ved at trække et trin i grebet til venstre i dets overskrift; med tastaturet sætter du fokus på grebet, trykker på mellemrum, flytter trinnet med piletasterne og trykker på mellemrum igen.
+Trin kører **i rækkefølge**. Du ændrer rækkefølgen med knapperne **Flyt op** og **Flyt ned** i et trins overskrift eller ved at trække et trin i grebet til venstre i dets overskrift; med tastaturet sætter du fokus på grebet, trykker på mellemrum, flytter trinnet med piletasterne og trykker på mellemrum igen.
 
 ### Gem trinnene
 

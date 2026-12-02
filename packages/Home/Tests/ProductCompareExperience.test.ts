@@ -515,6 +515,27 @@ describe("the comparison page, as rendered", () => {
   });
 
   test.each(slugs)(
+    "%s: no span or div uses aria-label or aria-labelledby without an explicit role",
+    (slug: string) => {
+      const offenders: Array<string> = Array.from(
+        pages
+          .get(slug)!
+          .querySelectorAll(
+            "span[aria-label], span[aria-labelledby], div[aria-label], div[aria-labelledby]",
+          ),
+      )
+        .filter((element: Element): boolean => {
+          return !element.getAttribute("role");
+        })
+        .map((element: Element): string => {
+          return element.outerHTML.slice(0, 120);
+        });
+
+      expect(offenders).toEqual([]);
+    },
+  );
+
+  test.each(slugs)(
     "%s: every section link in the sticky bar, and the hero's switch line, lands on a section of the page",
     (slug: string) => {
       const document: Document = pages.get(slug)!;

@@ -109,7 +109,7 @@ const GuidedSetupSummaryCard: FunctionComponent<ComponentProps> = (
             <button
               type="button"
               data-testid="guided-setup-celebration-dismiss"
-              aria-label={translator.translateText("Dismiss") || "Dismiss"}
+              aria-label={translator.translateText("Dismiss")}
               onClick={() => {
                 setIsCelebrationDismissed(true);
               }}

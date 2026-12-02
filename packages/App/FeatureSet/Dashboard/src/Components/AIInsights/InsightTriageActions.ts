@@ -52,7 +52,9 @@ export function canDismissInsight(insight: AIInsight): boolean {
 }
 
 export function canResolveInsight(insight: AIInsight): boolean {
-  return !AIInsightStatusHelper.isTerminalStatus(insight.status);
+  return (
+    !insight.status || !AIInsightStatusHelper.isTerminalStatus(insight.status)
+  );
 }
 
 /*
@@ -102,8 +104,16 @@ export function cloneInsightWithState(
     Object.create(Object.getPrototypeOf(insight)),
     insight,
   );
-  cloned.status = state.status;
-  cloned.humanVerdict = state.humanVerdict;
+  if (state.status !== undefined) {
+    cloned.status = state.status;
+  } else {
+    delete cloned.status;
+  }
+  if (state.humanVerdict !== undefined) {
+    cloned.humanVerdict = state.humanVerdict;
+  } else {
+    delete cloned.humanVerdict;
+  }
   return cloned;
 }
 

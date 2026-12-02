@@ -74,7 +74,7 @@ Send a JSON payload with a `messages` array. Both RFC 5424 and RFC 3164 (BSD) fo
 | A JSON object with one `message` | `Content-Type: application/json`. A value with several lines is read as several messages. |
 | Newline-separated messages | Compressed with gzip, and sent with `Content-Encoding: gzip`. |
 
-A plain-text body that is not gzip-compressed is not read, and the request is rejected with `400`. A gzip-compressed body is always read as newline-separated messages, so do not compress a JSON body. Keep each request under 1 MB: OneUptime's ingress does not raise nginx's default request-body limit for this endpoint.
+A plain-text body that is not gzip-compressed is not read, and the request is rejected with `400`. A gzip-compressed body is always read as newline-separated messages, so do not compress a JSON body. Keep each request under 50 MB, the most OneUptime accepts on this endpoint.
 
 ## Send a test message
 

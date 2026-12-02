@@ -1011,7 +1011,12 @@ const DashboardCommandPalette: FunctionComponent<ComponentProps> = (
 
   const heldPermissions: HeldPermissions = isOpen
     ? PermissionGate.getHeldPermissions()
-    : { allowed: [], blocked: [] };
+    : {
+        allowed: [],
+        allowedProjectWide: [],
+        blocked: [],
+        blockedForSomeLabels: [],
+      };
   const isMasterAdmin: boolean = isOpen ? User.isMasterAdmin() : false;
 
   const currentProjectIdRef: React.MutableRefObject<string> =

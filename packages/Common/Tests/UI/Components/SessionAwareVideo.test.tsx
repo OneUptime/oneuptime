@@ -6,6 +6,7 @@ import {
   it,
   jest,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 
 jest.mock("../../../UI/Utils/User", () => {
   return {
@@ -59,8 +60,8 @@ const PRIVATE_SRC: string =
 const PUBLIC_SRC: string = "https://cdn.example.com/walkthrough.mp4";
 const NOW: number = 1767225600000;
 
-type RefreshMock = jest.Mock<Promise<boolean>, []>;
-type BooleanMock = jest.Mock<boolean, []>;
+type RefreshMock = Mock<() => Promise<boolean>>;
+type BooleanMock = Mock<() => boolean>;
 
 const flushPromises: () => Promise<void> = async (): Promise<void> => {
   await new Promise<void>((resolve: () => void) => {
@@ -71,12 +72,12 @@ const flushPromises: () => Promise<void> = async (): Promise<void> => {
 describe("SessionAwareVideo", () => {
   let refreshSession: RefreshMock;
   let isSignedIn: BooleanMock;
-  let dateNowSpy: jest.SpyInstance<number, []>;
+  let dateNowSpy: SpyInstance<typeof Date.now>;
 
   beforeEach(() => {
     jest.clearAllMocks();
-    refreshSession = jest.fn<Promise<boolean>, []>().mockResolvedValue(true);
-    isSignedIn = jest.fn<boolean, []>().mockReturnValue(true);
+    refreshSession = jest.fn<() => Promise<boolean>>().mockResolvedValue(true);
+    isSignedIn = jest.fn<() => boolean>().mockReturnValue(true);
     dateNowSpy = jest.spyOn(Date, "now").mockReturnValue(NOW);
   });
 
@@ -142,7 +143,7 @@ describe("SessionAwareVideo", () => {
   it("refreshes the session once via app registration and reloads with a cache-buster", async () => {
     (UserUtil.isLoggedIn as unknown as BooleanMock).mockReturnValue(true);
     const appRefresh: RefreshMock = jest
-      .fn<Promise<boolean>, []>()
+      .fn<() => Promise<boolean>>()
       .mockResolvedValue(true);
     enablePrivateImageSessionRefresh(appRefresh);
 

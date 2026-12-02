@@ -4715,7 +4715,12 @@ describe("Topology (telemetry/topology)", () => {
         return unbold(row[0] as string);
       }),
     ).toEqual(["Service Map", "Infrastructure", "Network"]);
-    expect(topologyPage).toContain("range: TimeRange.PAST_ONE_DAY,");
+    expect(topologyPage).toContain(
+      "return readTimeRangeFromUrlParams(params, TimeRange.PAST_ONE_DAY).timeRange;",
+    );
+    expect(topologyPage).toContain(
+      "useState<RangeStartAndEndDateTime>(readInitialTimeRange);",
+    );
     expect(TimeRange.PAST_ONE_DAY).toBe("Past 1 Day");
     expect(page).toContain(
       "It opens on the **Service Map**, for the **Past 1 Day**.",

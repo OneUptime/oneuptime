@@ -1,5 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import fs from "fs";
 import path from "path";
@@ -210,7 +211,7 @@ describe("Chart legends have valid HTML semantics and no stray invisible Tab sto
 
 describe("ChartGroup header icon buttons", () => {
   test("Metric Details and Open in Metric Explorer use shared Tooltip, aria-label, focus-visible ring and touch target instead of native title=", () => {
-    const onOpenInExplorer: jest.Mock = jest.fn();
+    const onOpenInExplorer: Mock = jest.fn();
 
     render(
       <ChartGroup

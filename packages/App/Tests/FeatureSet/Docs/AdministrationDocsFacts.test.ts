@@ -762,7 +762,10 @@ describe("Inviting People", () => {
     );
 
     // The subject says who invited them, or what it always said (#7471).
-    expect(service).toContain("subject: InvitationInviterUtil.getSubject({");
+    expect(service).toContain(
+      "const invitationSubject: string = InvitationInviterUtil.getSubject({",
+    );
+    expect(service).toContain("subject: invitationSubject,");
     expect(inviter).toContain(
       "return getInvitationSubject(getServerTranslator(data.language), {",
     );
@@ -1200,12 +1203,12 @@ describe("Inviting People", () => {
       );
     });
 
-    it("hands a master admin the invitation link dialog after Invite, and opens the person's page on Done", () => {
-      // After Invite: a master admin gets the dialog; anyone else stays on the Users list with a toast.
+    it("hands a master admin the invitation link dialog after Invite, and stays on the Users list on Done", () => {
+      // After Invite: a master admin gets the dialog for a single invite; anyone else stays on the Users list with a toast.
       expect(usersPage).toContain(
-        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: new Route(viewPageRoute), isEmailNotSent: false, }); return; }",
+        "if ( cannotSendEmail(serverEmail) && serverEmail.isMasterAdmin && teamMember.id && emails.length <= 1 ) { setInvitationLinkFor({ teamMemberId: teamMember.id, viewPageRoute: null, isEmailNotSent: false, }); }",
       );
-      // Done closes the dialog and goes on to the person's page.
+      // Done closes the dialog and opens the route if one was supplied.
       expect(usersPage).toContain(
         "const viewPageRoute: Route | null = invitationLinkFor.viewPageRoute; setInvitationLinkFor(null); if (viewPageRoute) { Navigation.navigate(viewPageRoute); }",
       );

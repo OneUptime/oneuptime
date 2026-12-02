@@ -431,8 +431,9 @@ describe("BasicForm step navigation", () => {
     expect(screen.getByRole("button", { name: "Save" })).toBeVisible();
   });
 
-  test("renders an interactive compact horizontal stepper below lg with progress bar and tappable completed pills", async () => {
-    const { user, handleSubmit }: RenderWizardResult = renderWizard();
+  test("renders a single responsive stepper (compact horizontal pills + progress bar below lg, vertical sidebar at lg+) with unique DOM step labels and aria-current", async () => {
+    const { user, handleSubmit, container }: RenderWizardResult =
+      renderWizard();
     await screen.findByRole("textbox", { name: "Name" });
 
     const compact: HTMLElement = screen.getByTestId("form-compact-steps");
@@ -445,15 +446,20 @@ describe("BasicForm step navigation", () => {
       "50%",
     );
 
-    // On Step 1: Details is active (aria-current="step"), Confirmation is not a button.
-    const activePill: HTMLElement = screen.getByTestId(
-      "compact-form-step-details",
+    // Only one [aria-current="step"] and one exact label per step (active or inactive) exist in the DOM.
+    expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(screen.getAllByText("Details", { exact: true })).toHaveLength(1);
+    expect(screen.getAllByText("Confirmation", { exact: true })).toHaveLength(
+      1,
     );
+
+    // On Step 1: Details is active (aria-current="step"), Confirmation is not a button.
+    const activePill: HTMLElement = screen.getByTestId("form-step-details");
     expect(activePill.tagName).toBe("SPAN");
     expect(activePill).toHaveAttribute("aria-current", "step");
 
     const unreachedPill: HTMLElement = screen.getByTestId(
-      "compact-form-step-confirmation",
+      "form-step-confirmation",
     );
     expect(unreachedPill.tagName).toBe("SPAN");
 
@@ -462,6 +468,9 @@ describe("BasicForm step navigation", () => {
     await goNext(user);
     await screen.findByRole("textbox", { name: "Confirmation Text" });
 
+    expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
+    expect(screen.getAllByText("Details")).toHaveLength(1);
+
     expect(
       (
         screen.getByTestId("form-compact-steps-progress")
@@ -469,10 +478,8 @@ describe("BasicForm step navigation", () => {
       ).style.width,
     ).toBe("100%");
 
-    // Completed Step 1 is now a touch-friendly <button type="button"> pill.
-    const completedPill: HTMLElement = screen.getByTestId(
-      "compact-form-step-details",
-    );
+    // Completed Step 1 is now a touch-friendly <button type="button"> step.
+    const completedPill: HTMLElement = screen.getByTestId("form-step-details");
     expect(completedPill.tagName).toBe("BUTTON");
     expect(completedPill).toHaveAttribute("type", "button");
     expect(completedPill).toHaveClass("[@media(pointer:coarse)]:min-h-11");
@@ -481,16 +488,16 @@ describe("BasicForm step navigation", () => {
       screen.queryByRole("button", { name: "Back" }),
     ).not.toBeInTheDocument();
 
-    // Tapping the completed compact pill returns to Step 1 and preserves edits.
+    // Tapping the completed step returns to Step 1 and preserves edits.
     await user.click(completedPill);
     await expectInputValue("Name", "Production");
     expect(handleSubmit).not.toHaveBeenCalled();
   });
 
-  test("compact stepper lets users jump to any step when allowAnyStepNavigation is enabled", async () => {
+  test("stepper lets users jump to any step by label when allowAnyStepNavigation is enabled", async () => {
     const user: UserEvent = userEvent.setup({ delay: null });
 
-    render(
+    const { container } = render(
       <BasicForm
         id="compact-any-step"
         fields={FIELDS}
@@ -505,13 +512,15 @@ describe("BasicForm step navigation", () => {
 
     await screen.findByRole("textbox", { name: "Name" });
 
+    expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
     const futurePill: HTMLElement = screen.getByTestId(
-      "compact-form-step-confirmation",
+      "form-step-confirmation",
     );
     expect(futurePill.tagName).toBe("BUTTON");
     expect(futurePill).toHaveAttribute("type", "button");
 
-    await user.click(futurePill);
+    // Clicking by visible step text resolves unambiguously to the single step.
+    await user.click(screen.getByText("Confirmation"));
     expect(
       await screen.findByRole("textbox", { name: "Confirmation Text" }),
     ).toBeVisible();

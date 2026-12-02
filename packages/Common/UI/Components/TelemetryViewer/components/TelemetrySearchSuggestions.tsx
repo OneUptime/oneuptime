@@ -126,7 +126,15 @@ const TelemetrySearchSuggestions: FunctionComponent<
     return (
       <>
         {parts.before}
-        <mark className="rounded-sm bg-amber-100 font-semibold text-inherit">
+        {/*
+         * Explicit inline display keeps accessible-name calculation from
+         * inserting a word separator around <mark> in environments without
+         * a browser UA stylesheet (such as jsdom / dom-accessibility-api).
+         */}
+        <mark
+          className="rounded-sm bg-amber-100 font-semibold text-inherit"
+          style={{ display: "inline" }}
+        >
           {parts.match}
         </mark>
         {parts.after}
@@ -226,7 +234,12 @@ const TelemetrySearchSuggestions: FunctionComponent<
                 <>
                   <span className="font-mono text-xs text-gray-500">
                     {props.isNegated ? (
-                      <span className="font-semibold text-red-600">-</span>
+                      <span
+                        className="font-semibold text-red-600"
+                        style={{ display: "inline" }}
+                      >
+                        -
+                      </span>
                     ) : null}
                     {props.isAttributeMode ? "@" : ""}
                     {props.fieldContext}:
@@ -239,7 +252,12 @@ const TelemetrySearchSuggestions: FunctionComponent<
                 <>
                   <span className="font-mono text-xs text-indigo-500">
                     {props.isNegated ? (
-                      <span className="font-semibold text-red-600">-</span>
+                      <span
+                        className="font-semibold text-red-600"
+                        style={{ display: "inline" }}
+                      >
+                        -
+                      </span>
                     ) : null}
                     @
                   </span>
@@ -250,7 +268,12 @@ const TelemetrySearchSuggestions: FunctionComponent<
               ) : (
                 <span className="font-mono">
                   {props.isNegated ? (
-                    <span className="font-semibold text-red-600">-</span>
+                    <span
+                      className="font-semibold text-red-600"
+                      style={{ display: "inline" }}
+                    >
+                      -
+                    </span>
                   ) : null}
                   {renderHighlightedSuggestion(suggestion)}
                 </span>

@@ -176,7 +176,7 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
         </div>
 
         {props.uptimeLabel ? (
-          <div className="status-hero-stat flex w-full flex-none items-center justify-between gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:w-auto sm:flex-col sm:items-end sm:justify-center sm:gap-0.5 sm:px-0 sm:py-0">
+          <div className="status-hero-stat flex w-full flex-none items-center justify-between gap-3 self-end rounded-xl border border-gray-200 bg-white px-4 py-2.5 sm:w-auto sm:flex-col sm:items-end sm:justify-center sm:gap-0.5 sm:self-auto sm:px-0 sm:py-0">
             {props.uptimeCaption ? (
               <span className="status-hero-stat-label text-xs font-medium text-gray-500">
                 {props.uptimeCaption}
@@ -217,7 +217,7 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
                   }
                 }
               }}
-              className="status-hero-badge group inline-flex flex-none items-center gap-2 self-start rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 transition-colors duration-150 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:self-center sm:text-sm"
+              className="status-hero-badge group inline-flex flex-none items-center gap-2 self-end rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 transition-colors duration-150 hover:bg-gray-50 focus:outline-none focus-visible:ring-2 focus-visible:ring-gray-500 focus-visible:ring-offset-2 sm:self-center sm:text-sm"
             >
               <span
                 aria-hidden="true"
@@ -233,7 +233,7 @@ const StatusHeroBanner: FunctionComponent<ComponentProps> = (
           ) : (
             <div
               data-testid="status-hero-badge"
-              className="status-hero-badge inline-flex flex-none items-center gap-2 self-start rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 sm:self-center sm:text-sm"
+              className="status-hero-badge inline-flex flex-none items-center gap-2 self-end rounded-full border border-gray-200 bg-white px-3.5 py-1.5 text-xs font-medium tabular-nums text-gray-900 sm:self-center sm:text-sm"
             >
               <span
                 aria-hidden="true"

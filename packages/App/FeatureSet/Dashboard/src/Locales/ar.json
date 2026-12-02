@@ -71179,7 +71179,7 @@
   "Select insight: {{title}}": "تحديد الرؤية: {{title}}",
   "Show all {{count}} rows": "عرض جميع الصفوف ({{count}})",
   "Show all {{count}} rows_one": "عرض {{count}} صف",
-  "Show related errors, latency spikes, or metric anomalies on this service in the last 24 hours.": "اعرض الأخطاء أو ارتفاعات زمن الاستجابة أو شذوذ المقاييس المرتبطة بهذه الخدمة خلال آخر 24 ساعة.",
+  "Show related errors, latency spikes, or metric anomalies on this service in the last 24 hours.": "اعرض الأخطاء أو ارتفاعات زمن الانتقال أو شذوذ المقاييس المرتبطة بهذه الخدمة خلال آخر 24 ساعة.",
   "Showing all {{count}} rows.": "يتم عرض جميع الصفوف ({{count}}).",
   "Showing all {{count}} rows._one": "يتم عرض {{count}} صف.",
   "Summarize the open AI insights and recommend which ones to fix or dismiss.": "لخّص رؤى الذكاء الاصطناعي المفتوحة وأوصِ بما ينبغي إصلاحه أو إخفاؤه.",

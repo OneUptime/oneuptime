@@ -159,7 +159,7 @@ const SCREENSHOT_NOTE: string =
  * readers because the logo's alt text says the name already.
  */
 const NAME_ALONE_CELL: string =
-  "<td style=\"font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 18px; line-height: 24px; font-weight: 700; letter-spacing: -0.5px; color: #0f172a;\">OneUptime</td>";
+  "<td style=\"font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif; font-size: 18px; line-height: 24px; font-weight: 700; letter-spacing: -0.5px; color: #0f172a;\" class=\"st-Wordmark\">OneUptime</td>";
 const NAME_BESIDE_LOGO_CELL_START: string =
   '<td aria-hidden="true" style="padding-left: 10px; font-family:';
 

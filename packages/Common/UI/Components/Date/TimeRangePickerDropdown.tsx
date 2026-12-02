@@ -673,13 +673,15 @@ const TimeRangePickerDropdown: FunctionComponent<ComponentProps> = (
             ref={dropdownRef}
             data-testid={`${props.dataTestIdPrefix}-dropdown`}
             data-align={alignment}
-            className="w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white shadow-lg"
+            className={`${
+              (props.dropdownWidthInPx ?? 288) >= 320 ? "w-80" : "w-72"
+            } max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white shadow-lg`}
           >
             {/* Quick relative input & preset filter */}
             <div className="border-b border-gray-100 p-2">
               <div className="relative">
                 <span
-                  className="pointer-events-none absolute inset-y-0 left-0 flex items-center pl-2.5 text-gray-400"
+                  className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 text-gray-400"
                   aria-hidden="true"
                 >
                   <Icon icon={IconProp.Search} className="h-3.5 w-3.5" />
@@ -702,23 +704,30 @@ const TimeRangePickerDropdown: FunctionComponent<ComponentProps> = (
                     setHighlightedIndex(nextValue.trim().length > 0 ? 0 : -1);
                   }}
                   onKeyDown={handleQuickInputKeyDown}
-                  className="block w-full rounded-md border border-gray-200 bg-white py-1.5 pl-8 pr-2.5 text-xs text-gray-700 placeholder-gray-400 focus:border-indigo-300 focus:outline-none focus:ring-1 focus:ring-indigo-300"
+                  className="block w-full rounded-md border border-gray-200 bg-white py-1.5 ps-8 pe-2.5 text-xs text-gray-700 placeholder-gray-400 focus:border-indigo-300 focus:outline-none focus:ring-1 focus:ring-indigo-300"
                 />
               </div>
             </div>
 
-            {/* Preset options */}
+            {/*
+             * Preset options: two to a row when showing the standard preset
+             * list (without page-anchored moments or a filter query) so every
+             * preset, Default and Custom Range stay visible at once without
+             * hiding longer ranges behind an internal scrollbar (issue #5080).
+             */}
             <div
               role="radiogroup"
               aria-label={translator.translateText("Time range")}
-              className={`${moments ? "max-h-80" : "max-h-64"} overflow-y-auto py-1`}
+              className={moments ? "max-h-80 overflow-y-auto py-1" : "py-1"}
             >
               {showQuickApplyCustom && parsedShorthand ? (
                 <div className="mb-1 border-b border-gray-100 pb-1">
                   <button
                     type="button"
+                    role="radio"
+                    aria-checked={false}
                     data-testid={`${props.dataTestIdPrefix}-quick-apply`}
-                    className={`flex w-full flex-col items-start px-3 py-1.5 text-left text-sm transition-colors ${optionStateClassName(
+                    className={`flex w-full flex-col items-start px-3 py-1.5 text-start text-sm transition-colors ${optionStateClassName(
                       false,
                       "quick-apply",
                     )}`}
@@ -743,8 +752,12 @@ const TimeRangePickerDropdown: FunctionComponent<ComponentProps> = (
                 <div className="mb-1 border-b border-gray-100 pb-1">
                   <button
                     type="button"
+                    role="radio"
+                    aria-checked={
+                      Boolean(props.isOnDefaultRange) && !selectedMoment
+                    }
                     data-testid={`${props.dataTestIdPrefix}-default-option`}
-                    className={`flex w-full items-center px-3 py-1.5 text-left text-sm transition-colors ${optionStateClassName(
+                    className={`flex w-full items-center px-3 py-1.5 text-start text-sm transition-colors ${optionStateClassName(
                       Boolean(props.isOnDefaultRange) && !selectedMoment,
                       "default",
                     )}`}
@@ -776,8 +789,10 @@ const TimeRangePickerDropdown: FunctionComponent<ComponentProps> = (
                         <button
                           key={`moment-${option.id}`}
                           type="button"
+                          role="radio"
+                          aria-checked={isActive}
                           data-testid={`${props.dataTestIdPrefix}-moment-${option.id}`}
-                          className={`flex w-full flex-col items-start px-3 py-1.5 text-left text-sm transition-colors ${optionStateClassName(
+                          className={`flex w-full flex-col items-start px-3 py-1.5 text-start text-sm transition-colors ${optionStateClassName(
                             isActive,
                             `moment-${option.id}`,
                           )}`}
@@ -810,44 +825,70 @@ const TimeRangePickerDropdown: FunctionComponent<ComponentProps> = (
                 </>
               ) : null}
 
-              {filteredPresets.map((option: TimeRangePickerPresetOption) => {
-                const isActive: boolean =
-                  !selectedMoment &&
-                  !(hasDefaultChoice && props.isOnDefaultRange) &&
-                  props.value.range === option.range;
+              <div
+                className={
+                  !moments && !normalizedQuery && filteredPresets.length > 1
+                    ? "grid grid-cols-2 gap-0.5 px-1"
+                    : ""
+                }
+              >
+                {filteredPresets.map((option: TimeRangePickerPresetOption) => {
+                  const isActive: boolean =
+                    !selectedMoment &&
+                    !(hasDefaultChoice && props.isOnDefaultRange) &&
+                    props.value.range === option.range;
+                  const isGridItem: boolean =
+                    !moments && !normalizedQuery && filteredPresets.length > 1;
 
-                return (
-                  <button
-                    key={option.range}
-                    type="button"
-                    className={`flex w-full items-center px-3 py-1.5 text-left text-sm transition-colors ${optionStateClassName(
-                      isActive,
-                      `preset-${option.range}`,
-                    )}`}
-                    onClick={() => {
-                      handlePresetSelect(option.range);
-                    }}
-                  >
-                    {translator.translateText(option.label)}
-                  </button>
-                );
-              })}
+                  return (
+                    <button
+                      key={option.range}
+                      type="button"
+                      role="radio"
+                      aria-checked={isActive}
+                      className={`flex w-full items-center text-start text-sm transition-colors ${
+                        isGridItem ? "rounded-md px-2 py-1.5" : "px-3 py-1.5"
+                      } ${optionStateClassName(
+                        isActive,
+                        `preset-${option.range}`,
+                      )}`}
+                      onClick={() => {
+                        handlePresetSelect(option.range);
+                      }}
+                    >
+                      {translator.translateText(option.label)}
+                    </button>
+                  );
+                })}
+              </div>
 
               {/* Custom option — opens the editor in a modal */}
               {showCustomOption ? (
-                <button
-                  type="button"
-                  data-testid={`${props.dataTestIdPrefix}-custom-option`}
-                  className={`flex w-full items-center px-3 py-1.5 text-left text-sm transition-colors ${optionStateClassName(
-                    !selectedMoment &&
-                      !(hasDefaultChoice && props.isOnDefaultRange) &&
-                      props.value.range === TimeRange.CUSTOM,
-                    "custom",
-                  )}`}
-                  onClick={openCustomModal}
+                <div
+                  className={
+                    moments ? "" : "mt-1 border-t border-gray-100 pt-1"
+                  }
                 >
-                  {translator.translateText(CUSTOM_RANGE_OPTION_LABEL)}
-                </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={
+                      !selectedMoment &&
+                      !(hasDefaultChoice && props.isOnDefaultRange) &&
+                      props.value.range === TimeRange.CUSTOM
+                    }
+                    data-testid={`${props.dataTestIdPrefix}-custom-option`}
+                    className={`flex w-full items-center px-3 py-1.5 text-start text-sm transition-colors ${optionStateClassName(
+                      !selectedMoment &&
+                        !(hasDefaultChoice && props.isOnDefaultRange) &&
+                        props.value.range === TimeRange.CUSTOM,
+                      "custom",
+                    )}`}
+                    onClick={openCustomModal}
+                  >
+                    {translator.translateText(CUSTOM_RANGE_OPTION_LABEL)}
+                  </button>
+                </div>
               ) : null}
             </div>
           </div>

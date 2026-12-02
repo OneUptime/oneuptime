@@ -1,6 +1,13 @@
 import "@testing-library/jest-dom";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import type { Mock } from "jest-mock";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import React from "react";
 import InBetween from "../../../Types/BaseDatabase/InBetween";
 import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTime";
@@ -171,12 +178,13 @@ describe("TimeRangeShorthand pure helpers", () => {
 describe("TimeRangePickerDropdown quick input, default range & step buttons", () => {
   test("parses shorthand relative input on Enter and supports preset filtering with arrow keys", () => {
     jest.useFakeTimers().setSystemTime(FIXED_NOW);
-    const onChange: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
 
     render(
       <TimeRangePickerDropdown
         value={{ range: TimeRange.PAST_ONE_HOUR }}
         onChange={onChange}
+        dropdownWidthInPx={288}
         dataTestIdPrefix="craft-time-range"
       />,
     );
@@ -229,13 +237,14 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
 
   test("renders Default (...) choice first and supports backward/forward step panning", () => {
     jest.useFakeTimers().setSystemTime(FIXED_NOW);
-    const onChange: jest.Mock = jest.fn();
-    const onDefaultSelect: jest.Mock = jest.fn();
+    const onChange: Mock = jest.fn();
+    const onDefaultSelect: Mock = jest.fn();
 
     const { rerender } = render(
       <TimeRangePickerDropdown
         value={{ range: TimeRange.PAST_ONE_HOUR }}
         onChange={onChange}
+        dropdownWidthInPx={288}
         dataTestIdPrefix="dash-time-range"
         defaultRange={TimeRange.PAST_ONE_DAY}
         isOnDefaultRange={false}
@@ -272,6 +281,7 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
       <TimeRangePickerDropdown
         value={pannedBack}
         onChange={onChange}
+        dropdownWidthInPx={288}
         dataTestIdPrefix="dash-time-range"
         defaultRange={TimeRange.PAST_ONE_DAY}
         isOnDefaultRange={false}
@@ -301,5 +311,62 @@ describe("TimeRangePickerDropdown quick input, default range & step buttons", ()
     expect(defaultOption).toHaveTextContent("Default (Past 1 Day)");
     fireEvent.click(defaultOption);
     expect(onDefaultSelect).toHaveBeenCalledTimes(1);
+  });
+
+  test("marks every option in the radiogroup as a radio with accurate aria-checked and shows all presets without an internal scrollbar", () => {
+    const { rerender } = render(
+      <TimeRangePickerDropdown
+        value={{ range: TimeRange.PAST_ONE_DAY }}
+        onChange={jest.fn()}
+        dataTestIdPrefix="aria-time-range"
+        dropdownWidthInPx={320}
+        defaultRange={TimeRange.PAST_ONE_DAY}
+        isOnDefaultRange={true}
+        onDefaultRangeSelect={jest.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByTestId("aria-time-range-button"));
+
+    const dropdown: HTMLElement = screen.getByTestId(
+      "aria-time-range-dropdown",
+    );
+    expect(dropdown).toHaveClass("w-80");
+
+    const group: HTMLElement = screen.getByRole("radiogroup", {
+      name: "Time range",
+    });
+    expect(group.className).not.toContain("max-h-64");
+
+    const radios: Array<HTMLElement> = within(group).getAllByRole("radio");
+    expect(radios).toHaveLength(14);
+    expect(radios[0]).toHaveTextContent("Default (Past 1 Day)");
+    expect(radios[0]).toHaveAttribute("aria-checked", "true");
+    expect(
+      within(group).getByRole("radio", { name: "Past 1 Day" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      within(group).getByRole("radio", { name: "Custom Range..." }),
+    ).toHaveAttribute("aria-checked", "false");
+
+    // Once the viewer explicitly picks a preset, that preset is checked instead of Default.
+    rerender(
+      <TimeRangePickerDropdown
+        value={{ range: TimeRange.PAST_TWO_DAYS }}
+        onChange={jest.fn()}
+        dataTestIdPrefix="aria-time-range"
+        dropdownWidthInPx={320}
+        defaultRange={TimeRange.PAST_ONE_DAY}
+        isOnDefaultRange={false}
+        onDefaultRangeSelect={jest.fn()}
+      />,
+    );
+
+    expect(
+      within(group).getByRole("radio", { name: "Default (Past 1 Day)" }),
+    ).toHaveAttribute("aria-checked", "false");
+    expect(
+      within(group).getByRole("radio", { name: "Past 2 Days" }),
+    ).toHaveAttribute("aria-checked", "true");
   });
 });

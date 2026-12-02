@@ -719,6 +719,11 @@
   "Dismiss": "非表示",
   "Show password": "パスワードを表示",
   "Hide password": "パスワードを非表示",
+  "Video": "動画",
+  "Unable to play video.": "動画を再生できません。",
+  "Open video": "動画を開く",
+  "[video: {{alt}}]": "[動画: {{alt}}]",
+  "[video]": "[動画]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "このフォームは利用できません。無効になっているか、リンクが古くなっている可能性があります。",
   "This form can only be opened from an allowed network.": "このフォームは許可されたネットワークからのみ開くことができます。",
   "Too many submissions from your network. Please wait a few minutes and try again.": "お使いのネットワークからの送信が多すぎます。数分待ってから再度お試しください。",
@@ -809,10 +814,5 @@
     "note": "注記",
     "tip": "ヒント",
     "warning": "警告"
-  },
-  "Video": "動画",
-  "Unable to play video.": "動画を再生できません。",
-  "Open video": "動画を開く",
-  "[video: {{alt}}]": "[動画: {{alt}}]",
-  "[video]": "[動画]"
+  }
 }

@@ -15,8 +15,9 @@
 #                  makes no update check against GitHub (upgrades come
 #                  through the marketplace); no subchart, archive or helm
 #                  test hook is shipped;
-#   aws            every image written out in values.yaml; the app and worker
-#                  run as the IRSA service account; at most 50 images;
+#   aws            every image written out in values.yaml; the app, worker
+#                  and migrate Job run as the IRSA service account (and
+#                  nothing else); at most 50 images;
 #   azure          the CNAB manifest, UI definition and ARM template agree;
 #                  every image is a global.azure.images entry; the app gets
 #                  the extension identity, plan and resource Azure fills in;
@@ -168,8 +169,48 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace aws --version "$VERSION" 
         fi
     done < <(rendered_images "${WORK_DIR}/aws.yaml")
 
-    SERVICE_ACCOUNTS="$(grep -oE 'serviceAccountName: "?[^" ]+"?' "${WORK_DIR}/aws.yaml" | sed -E 's/serviceAccountName: "?//; s/"$//' | sort | uniq -c | tr -s ' ')"
-    assert_present "aws: the app and the worker run as the IRSA service account" "$SERVICE_ACCOUNTS" "2 $(edition_value aws serviceAccountName)"
+    AWS_IRSA_ACCOUNT="$(edition_value aws serviceAccountName)"
+    # Check by workload (kind + name) rather than a bare grep count: the app, the worker
+    # and (since #12061) the migrate Job run as the IRSA service account, and no other
+    # workload (nginx, probes, global Runner, datastores) may carry that IAM role.
+    # Older released charts tested under MARKETPLACE_RELEASED_CHARTS predate #12061.
+    AWS_IRSA_WORKLOADS="$(python3 - "${WORK_DIR}/aws.yaml" "$AWS_IRSA_ACCOUNT" <<'PY'
+import re
+import sys
+
+path, account = sys.argv[1], sys.argv[2]
+workloads = []
+
+for doc in re.split(r"(?m)^---[ \t]*$", open(path, encoding="utf-8").read()):
+    kind = re.search(r"(?m)^kind:[ \t]*(\S+)", doc)
+    metadata = re.search(r"(?m)^metadata:[ \t]*\n((?:[ \t].*\n?|\n)*)", doc)
+
+    if not kind or not metadata:
+        continue
+
+    accounts = [
+        match.strip("\"'")
+        for match in re.findall(r"(?m)^[ \t]+serviceAccountName:[ \t]*([^\s#]+)", doc)
+    ]
+    if account not in accounts:
+        continue
+
+    name = re.search(r"(?m)^  name:[ \t]*(\S+)", metadata.group(1))
+    resource_name = name.group(1).strip("\"'") if name else "?"
+    workloads.append(f"{kind.group(1)} {resource_name}")
+
+print("\n".join(sorted(workloads)))
+PY
+)"
+    if [ -n "${MARKETPLACE_RELEASED_CHARTS:-}" ] && { [ ! -f "${AWS_CHART}/templates/migrate-job.yaml" ] || ! grep -qF 'oneuptime.serviceAccountName' "${AWS_CHART}/templates/migrate-job.yaml"; }; then
+        EXPECTED_IRSA_WORKLOADS="$(printf '%s\n' "Deployment oneuptime-app" "Deployment oneuptime-worker")"
+        assert_eq "aws: only the app and the worker run as the IRSA service account" \
+            "$EXPECTED_IRSA_WORKLOADS" "$AWS_IRSA_WORKLOADS"
+    else
+        EXPECTED_IRSA_WORKLOADS="$(printf '%s\n' "Deployment oneuptime-app" "Deployment oneuptime-worker" "Job oneuptime-migrate-1")"
+        assert_eq "aws: only the app, the worker and the migrate Job run as the IRSA service account" \
+            "$EXPECTED_IRSA_WORKLOADS" "$AWS_IRSA_WORKLOADS"
+    fi
 
     IMAGE_COUNT="$(rendered_images "${WORK_DIR}/aws.yaml" | wc -l | tr -d ' ')"
     if [ "$IMAGE_COUNT" -le 50 ]; then

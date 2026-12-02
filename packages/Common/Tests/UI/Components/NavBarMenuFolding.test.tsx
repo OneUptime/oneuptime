@@ -152,11 +152,11 @@ function plainHeading(category: string): HTMLElement {
   return screen.getByRole("heading", { level: 3, name: category });
 }
 
-function storedFolds(): unknown {
+function storedFolds(): Record<string, unknown> | null {
   const raw: string | null = window.localStorage.getItem(
     CATEGORY_FOLDS_STORAGE_KEY,
   );
-  return raw === null ? null : JSON.parse(raw);
+  return raw === null ? null : (JSON.parse(raw) as Record<string, unknown>);
 }
 
 function categoryButtons(): Array<HTMLElement> {

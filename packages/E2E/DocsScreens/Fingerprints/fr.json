@@ -274,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example est configuré",
+      "Configuration terminée",
+      "Tout ce que vous avez configuré ci-dessous est actif et prêt à l'emploi.",
       "Vérifié",
       "Toutes les 5 minutes, depuis 2 emplacements.",
       "En cas de panne",
@@ -291,6 +293,7 @@
     ],
     "outline": [
       "heading: acme-commerce.example est configuré",
+      "button: Masquer",
       "heading: Prochaines étapes",
       "link: L'afficher sur une page de statut",
       "link: Être alerté par SMS ou par appel téléphonique",
@@ -299,7 +302,7 @@
       "link: Retour à la configuration"
     ],
     "width": 784,
-    "height": 606
+    "height": 694
   },
   "paging-reach-you": {
     "text": [
@@ -437,6 +440,8 @@
   "paging-summary": {
     "text": [
       "L'alerte est configurée",
+      "Configuration terminée",
+      "Tout ce que vous avez configuré ci-dessous est actif et prêt à l'emploi.",
       "Qui est alerté",
       "Chaque nouvel incident ou nouvelle alerte exécute « Politique d'astreinte par défaut », qui alerte Ada Lovelace (e-mail, SMS et appel téléphonique immédiatement).",
       "Si personne ne répond",
@@ -454,6 +459,7 @@
     ],
     "outline": [
       "heading: L'alerte est configurée",
+      "button: Masquer",
       "heading: Prochaines étapes",
       "link: Se relayer avec un planning d'astreinte",
       "link: Connecter Slack ou Microsoft Teams",
@@ -464,7 +470,7 @@
       "link: Retour à la configuration"
     ],
     "width": 784,
-    "height": 571
+    "height": 659
   },
   "status-page-pick": {
     "text": [
@@ -519,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "« Statut Acme Commerce » est en ligne",
+      "Configuration terminée",
+      "Tout ce que vous avez configuré ci-dessous est actif et prêt à l'emploi.",
       "Adresse",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "Affiche",
@@ -542,6 +550,7 @@
     ],
     "outline": [
       "heading: « Statut Acme Commerce » est en ligne",
+      "button: Masquer",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: Personnalisez-la (facultatif)",
       "link: Votre propre domaine",
@@ -557,7 +566,7 @@
       "link: Retour à la configuration"
     ],
     "width": 784,
-    "height": 744
+    "height": 832
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -771,6 +780,7 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: Modifier la gravité : SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: Résoudre",
       "button: Publier une mise à jour",

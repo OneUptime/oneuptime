@@ -207,6 +207,7 @@ Pressione `g` e depois uma letra para ir direto a um produto. Pressione a letra 
 | `g` depois `d` | Painéis |
 | `g` depois `l` | Registros |
 | `g` depois `t` | Traços |
+| `g` depois `p` | Configurações do projeto |
 
 Os atalhos não atrapalham. `?`, `/` e `g` não fazem nada enquanto você digita em um campo, e nada tira você da página enquanto uma caixa de diálogo está aberta, então uma tecla sem querer não faz você perder um formulário preenchido pela metade. Qualquer outro produto está a uma pesquisa de distância com `Mod` + `K`.
 

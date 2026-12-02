@@ -13,6 +13,7 @@ import {
 } from "@testing-library/react";
 import React from "react";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
+import type { Mock } from "jest-mock";
 
 function suggestionButtons(): Array<HTMLElement> {
   return within(screen.getByTestId(SEARCH_SUGGESTIONS_TEST_ID)).getAllByRole(
@@ -90,11 +91,11 @@ describe("LogSearchBar", () => {
   });
 
   test("preserves negation on attribute pick and routes negated value pick to onFieldValueExclude", () => {
-    const onChange: (value: string) => void = jest.fn();
-    const onSubmit: () => void = jest.fn();
-    const onFieldValueSelect: (fieldKey: string, value: string) => void =
+    const onChange: Mock<(value: string) => void> = jest.fn();
+    const onSubmit: Mock<() => void> = jest.fn();
+    const onFieldValueSelect: Mock<(fieldKey: string, value: string) => void> =
       jest.fn();
-    const onFieldValueExclude: (fieldKey: string, value: string) => void =
+    const onFieldValueExclude: Mock<(fieldKey: string, value: string) => void> =
       jest.fn();
 
     const { rerender } = render(

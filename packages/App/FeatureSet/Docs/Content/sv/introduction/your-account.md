@@ -60,13 +60,14 @@ Välj **Profilbild**, klicka på **Update Profile Picture** och ladda upp en bil
 
 ## Logga in säkert
 
-Fäll ut **Säkerhet** i sidomenyn i **Användarprofil**. Avsnittet har tre sidor.
+Fäll ut **Säkerhet** i sidomenyn i **Användarprofil**. Avsnittet har fyra sidor.
 
 | Sida | Vad den används till |
 | --- | --- |
 | **Lösenordshantering** | Ange ett nytt lösenord. |
 | **Passnycklar** | Logga in utan lösenord, med ditt fingeravtryck, ditt ansikte, skärmlåset eller en säkerhetsnyckel. |
 | **Tvåfaktorsautentisering** | Kräv ett andra steg efter lösenordet eller en länk via e-post: en kod från en app, eller en säkerhetsnyckel. |
+| **Aktiva sessioner** | Granska webbläsare och enheter som är inloggade på ditt konto just nu, återkalla en enskild session eller logga ut alla andra sessioner. |
 
 ### Byt lösenord
 

@@ -1356,7 +1356,7 @@ describe("LogsViewer wiring (source-pinned)", () => {
 
   test("URL-hydrated facet filters are compiled into the initial list query", () => {
     expect(logsViewerCode).toMatch(
-      /return applyLogsFacetFiltersToQuery\(\s*base,\s*initialUrlState\?\.facetFilters \|\| new Map\(\),?\s*\)/,
+      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*base;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*initialUrlState\?\.facetFilters \|\| new Map\(\),?\s*\)/,
     );
   });
 
@@ -1368,7 +1368,7 @@ describe("LogsViewer wiring (source-pinned)", () => {
 
   test("the chip-interaction rebuild routes through the same shared compilation", () => {
     expect(logsViewerCode).toMatch(
-      /return applyLogsFacetFiltersToQuery\(\s*updatedFilter,\s*facets,?\s*\)/,
+      /const withTypedSearch: Query<Log> =[\s\S]*?:\s*updatedFilter;[\s\S]*?return applyLogsFacetFiltersToQuery\(\s*withTypedSearch,\s*facets,?\s*\)/,
     );
   });
 

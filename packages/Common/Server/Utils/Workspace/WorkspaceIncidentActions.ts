@@ -59,6 +59,7 @@ import WorkspaceActionAuthorization from "./WorkspaceActionAuthorization";
 import WorkspaceCommands, { WorkspaceCommandName } from "./WorkspaceCommands";
 import WorkspaceMemberActions, {
   WorkspaceEventRecord,
+  WorkspaceEventStanding,
   WorkspaceEventType,
 } from "./WorkspaceMemberActions";
 import WorkspaceMessageTime from "./WorkspaceMessageTime";
@@ -621,10 +622,9 @@ export default class WorkspaceIncidentActions {
           incidentNumberWithPrefix: true,
           declaredAt: true,
           createdAt: true,
+          currentIncidentStateId: true,
           currentIncidentState: {
             name: true,
-            isAcknowledgedState: true,
-            isResolvedState: true,
           },
           incidentSeverity: {
             name: true,
@@ -697,17 +697,36 @@ export default class WorkspaceIncidentActions {
       } as WorkspacePayloadMarkdown);
     }
 
+    const currentStateId: ObjectID | undefined =
+      incident.currentIncidentStateId ||
+      incident.currentIncidentState?.id ||
+      undefined;
+
+    let actionState: WorkspaceRecordActionState | undefined = undefined;
+
+    if (currentStateId) {
+      const standing: WorkspaceEventStanding =
+        await WorkspaceMemberActions.getStanding({
+          type: WorkspaceEventType.Incident,
+          id: incident.id,
+          projectId: data.projectId,
+          currentStateId: currentStateId,
+          number: incident.incidentNumber ?? null,
+          numberWithPrefix: incident.incidentNumberWithPrefix ?? null,
+        });
+
+      actionState = {
+        isAcknowledged: standing.isAcknowledged,
+        isResolved: standing.isResolved,
+      };
+    }
+
     messageBlocks.push(
       WorkspaceIncidentActions.getButtonsBlock({
         incidentId: incident.id,
         incidentLink: link,
         actions: data.actions,
-        state: {
-          isAcknowledged: Boolean(
-            incident.currentIncidentState?.isAcknowledgedState,
-          ),
-          isResolved: Boolean(incident.currentIncidentState?.isResolvedState),
-        },
+        state: actionState,
       }),
     );
 

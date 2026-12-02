@@ -84,7 +84,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Incidents/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/IncidentEpisode/ChangeState.tsx",
   },
   {
@@ -93,7 +93,7 @@ const PAGES: Array<RecordPage> = [
     page: "Pages/Alerts/EpisodeView/Index.tsx",
     firstEarlyReturn: "if (loadedModelId !== modelIdString) {",
     secondaryActions:
-      "secondaryActions={[ ...passOn.actions, ...getOpenInChatActions(channelLinks), ]}",
+      "secondaryActions={[ ...passOn.actions, ...heroPostUpdate.actions, ...getOpenInChatActions(channelLinks), ]}",
     header: "Components/AlertEpisode/ChangeState.tsx",
   },
   {

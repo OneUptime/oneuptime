@@ -536,8 +536,11 @@ describe("the Custom Probes page: every setting the probe reads", () => {
           continue;
         }
 
-        if (name === "PROBE_MONITOR_CHECK_TIMEOUT_IN_MS") {
-          // Computed: tested with the synthetic script timeout below.
+        if (
+          name === "PROBE_MONITOR_CHECK_TIMEOUT_IN_MS" ||
+          name === "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE"
+        ) {
+          // Computed defaults: tested individually below.
           continue;
         }
 
@@ -578,6 +581,48 @@ describe("the Custom Probes page: every setting the probe reads", () => {
     expect(row[1]).toBe(`\`${baseline}\``);
     expect(row[2]).toContain(
       "The default grows when the synthetic script timeout is raised",
+    );
+  });
+
+  it("bounds queued synthetic monitor runs and concurrent traceroutes", () => {
+    const config: string = readSource(PROBE_CONFIG);
+    const concurrency: number = numberDefault(
+      "PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY",
+    );
+    const queueSetting: NumberSetting = numberSetting(
+      "PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE",
+    );
+    const tracerouteSetting: NumberSetting = numberSetting(
+      "PROBE_MAX_CONCURRENT_TRACEROUTES",
+    );
+    const checking: Array<Array<string>> = tableRows(
+      section(page, "### Checking monitors"),
+    );
+    const queueRow: Array<string> = rowFor(
+      checking,
+      "`PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE`",
+    );
+    const tracerouteRow: Array<string> = rowFor(
+      checking,
+      "`PROBE_MAX_CONCURRENT_TRACEROUTES`",
+    );
+
+    expect(config).toMatch(
+      /PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE[\s\S]*?defaultValue:\s*Math\.max\(\s*4,\s*PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY \* 4,?\s*\)/,
+    );
+    expect(queueSetting.min).toBe(1);
+    expect(queueRow[1]).toBe(`\`${Math.max(4, concurrency * 4)}\``);
+    expect(queueRow[2]).toContain(`minimum ${queueSetting.min}`);
+    expect(queueRow[2]).toContain(
+      "four times the probe's synthetic concurrency",
+    );
+
+    expect(tracerouteSetting.defaultValue).toBe(8);
+    expect(tracerouteSetting.min).toBe(1);
+    expect(tracerouteSetting.max).toBe(64);
+    expect(tracerouteRow[1]).toBe(`\`${tracerouteSetting.defaultValue}\``);
+    expect(tracerouteRow[2]).toContain(
+      `from ${tracerouteSetting.min} to ${tracerouteSetting.max}.`,
     );
   });
 

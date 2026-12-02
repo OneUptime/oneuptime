@@ -87,6 +87,10 @@ jest.mock("../../../FeatureSet/Identity/API/SsoSignInLinks", () => {
 jest.mock("../../../FeatureSet/Identity/API/MobileSsoExchange", () => {
   return { __esModule: true, default: { coreRouter: "mobile-sso-exchange" } };
 });
+// Scoped self-service active session listing and revocation (#12003).
+jest.mock("../../../FeatureSet/Identity/API/UserSessions", () => {
+  return { __esModule: true, default: { coreRouter: "user-sessions" } };
+});
 jest.mock("../../../FeatureSet/Identity/API/StatusPageAuthentication", () => {
   return { __esModule: true, default: { coreRouter: "status-page" } };
 });
@@ -127,6 +131,7 @@ const ROUTERS_MOUNTED_BEFORE_SSO: Array<{ marker: string; module: string }> = [
   { marker: "sign-in-methods", module: "API/SignInMethods" },
   { marker: "sso-sign-in-links", module: "API/SsoSignInLinks" },
   { marker: "mobile-sso-exchange", module: "API/MobileSsoExchange" },
+  { marker: "user-sessions", module: "API/UserSessions" },
 ];
 
 type PinnedRoute = [method: string, path: string];
@@ -988,6 +993,10 @@ describe("the Identity feature set mounts the SSO routers", () => {
       paths: IDENTITY_PREFIXES,
       router: { coreRouter: "mobile-sso-exchange" },
     },
+    {
+      paths: IDENTITY_PREFIXES,
+      router: { coreRouter: "user-sessions" },
+    },
   ];
 
   test("the routers mounted ahead of the SSO routers are the ones checked to answer no SSO path", () => {
@@ -1011,7 +1020,7 @@ describe("the Identity feature set mounts the SSO routers", () => {
       },
     ),
   )(
-    "at /api/identity and /, after authentication, the first-account check, reseller, Sign in with Microsoft, Continue with Google, the sign-in methods, the sign-in links email and the mobile app's code exchange, before ee's routers and status page authentication (%s)",
+    "at /api/identity and /, after authentication, the first-account check, reseller, Sign in with Microsoft, Continue with Google, the sign-in methods, the sign-in links email, the mobile app's code exchange and active user sessions, before ee's routers and status page authentication (%s)",
     async (_label: string, state: EditionStateCase) => {
       const fake: FakeEnterpriseModule | null = state.apply();
 
@@ -1068,6 +1077,7 @@ describe("the Identity feature set mounts the SSO routers", () => {
       { coreRouter: "sign-in-methods" },
       { coreRouter: "sso-sign-in-links" },
       { coreRouter: "mobile-sso-exchange" },
+      { coreRouter: "user-sessions" },
       ...SSO_ROUTERS.map((entry: SsoRouterEntry): ExpressRouter => {
         return entry.router;
       }),

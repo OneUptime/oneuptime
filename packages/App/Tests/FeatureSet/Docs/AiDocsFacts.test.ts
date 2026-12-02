@@ -2453,10 +2453,12 @@ describe("MCP Server", () => {
      * Budget is; and Cloud's scheduled cost reports (Cloud Cost Report,
      * #11229), so an agent sets up who gets what the clouds cost, weekly or
      * monthly, as the Cost Reports page does; and the six missing core SRE
-     * models (Service Level Objective, On-Call Schedule, Workflow, Runbook,
-     * Service, Host, #11689).
+     * the six missing core SRE models (Service Level Objective, On-Call
+     * Schedule, Workflow, Runbook, Service, Host, #11689); and postmortem
+     * collaboration comments and version history (Postmortem Comment,
+     * Postmortem Version, #12110).
      */
-    expect(records()).toHaveLength(66);
+    expect(records()).toHaveLength(68);
     expect(namesIn(0)).toEqual(records());
     /*
      * Every database model with MCP on gets these tools, the update tool

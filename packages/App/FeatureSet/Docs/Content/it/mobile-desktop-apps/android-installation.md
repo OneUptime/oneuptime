@@ -108,7 +108,7 @@ Nell'app, apri **Settings** e attiva **Critical On-Call Alerts** sotto **Notific
 Android apre il suo elenco **Accesso Non disturbare**. Attiva l'accesso per OneUptime On-Call, poi torna all'app: controlla l'accesso e indica sotto l'interruttore se gli avvisi suoneranno.
 
 ### Scegliere un suono di allarme
-Tocca **Alarm sound** sotto l'interruttore. Oltre al suono del telefono, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Un avviso critico suona al volume della sveglia del telefono, quindi tienilo alto.
+Tocca **Alarm Sound** sotto l'interruttore. Oltre al suono del telefono, offre Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, che parte piano e cresce. Tocca riproduci accanto a un suono per ascoltarlo. Un avviso critico suona al volume della sveglia del telefono, quindi tienilo alto.
 :::
 
 Suonano comunque solo gli avvisi di reperibilità, e solo quelli delle regole di reperibilità impostate su **Avviso critico**, il valore predefinito. Una regola su **Standard** segue le impostazioni del telefono qualunque cosa dica l'interruttore, così puoi essere svegliato per un incidente critico e avvisato in silenzio per uno minore. Invia una **Notifica di test** con il telefono silenziato per sentire cosa farà un avviso.

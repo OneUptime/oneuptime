@@ -6,11 +6,13 @@ import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
 import { PublicNoteApprovalEventType } from "Common/Types/StatusPage/PublicNoteApproval";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import ModelSwitchesCard from "Common/UI/Components/ModelSwitch/ModelSwitchesCard";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { getOwnersFormField } from "Common/UI/Components/PeoplePicker/OwnersFormField";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import { drawsItsOwnLines } from "Common/UI/Components/Table/ColumnLineText";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -239,6 +241,8 @@ const PublicNoteApprovalSettings: FunctionComponent<ComponentProps> = (
             },
             title: "Name",
             type: FieldType.Text,
+            // Draws the step's name beside an optional warning pill: each reads its own way.
+            getLineText: drawsItsOwnLines,
             getElement: (item: PublicNoteApprovalStep): ReactElement => {
               const stepId: string = (item.id || item._id || "")
                 .toString()
@@ -249,12 +253,16 @@ const PublicNoteApprovalSettings: FunctionComponent<ComponentProps> = (
               const name: string = item.name?.trim() || "";
 
               if (!hasNone) {
-                return name ? <span>{name}</span> : <TableEmptyValue />;
+                return name ? (
+                  <IsolatedText text={name} />
+                ) : (
+                  <TableEmptyValue />
+                );
               }
 
               return (
                 <div className="flex flex-wrap items-center gap-2">
-                  {name ? <span>{name}</span> : <TableEmptyValue />}
+                  {name ? <IsolatedText text={name} /> : <TableEmptyValue />}
                   <span
                     data-testid={
                       PUBLIC_NOTE_APPROVAL_STEP_NO_ACTIVE_APPROVERS_TEST_ID

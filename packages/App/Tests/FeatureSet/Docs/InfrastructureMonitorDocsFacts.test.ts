@@ -3602,7 +3602,13 @@ describe(`${SERVER}`, () => {
     );
 
     expect(sweep).toContain("{ schedule: EVERY_MINUTE, runOnStartup: false }");
-    expect(sweep).toContain("OneUptimeDate.getSomeMinutesAgo(3)");
+    expect(sweep).toContain(
+      "const SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES: number = 3;",
+    );
+    expect(sweep).toContain("await ReceivingCoverage.getSilenceCutoff({");
+    expect(sweep).toContain(
+      "silenceInMinutes: SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES,",
+    );
     expect(sweep).toContain("if (filters.checkOn === CheckOn.IsOnline) {");
     expect(criteria).toContain("let offlineIfNotCheckedInMinutes: number = 3;");
     expect(criteria).toContain("await ReceivingSilence.measure({");

@@ -643,9 +643,10 @@ const FormField: <T extends GenericObject>(
               ariaLabelledby={fieldLabelId}
               ariaDescribedby={describedBy}
               autoFocus={
-                props.field.autoFocus !== undefined
+                !props.disableAutofocus &&
+                (props.field.autoFocus !== undefined
                   ? props.field.autoFocus
-                  : !props.disableAutofocus && index === 1
+                  : index === 1)
               }
               tabIndex={0}
               disabled={props.isDisabled || props.field.disabled}
@@ -1030,9 +1031,10 @@ const FormField: <T extends GenericObject>(
             withTemplateVariables(
               <TextArea
                 autoFocus={
-                  props.field.autoFocus !== undefined
+                  !props.disableAutofocus &&
+                  (props.field.autoFocus !== undefined
                     ? props.field.autoFocus
-                    : !props.disableAutofocus && index === 1
+                    : index === 1)
                 }
                 id={fieldId}
                 ariaDescribedby={describedBy}
@@ -1457,9 +1459,10 @@ const FormField: <T extends GenericObject>(
             withTemplateVariables(
               <Input
                 autoFocus={
-                  props.field.autoFocus !== undefined
+                  !props.disableAutofocus &&
+                  (props.field.autoFocus !== undefined
                     ? props.field.autoFocus
-                    : !props.disableAutofocus && index === 1
+                    : index === 1)
                 }
                 id={fieldId}
                 tabIndex={0}

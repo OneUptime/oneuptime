@@ -60,13 +60,14 @@ Kies **Profielfoto**, klik op **Update Profile Picture** en upload een afbeeldin
 
 ## Veilig inloggen
 
-Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie heeft drie pagina's.
+Klap **Beveiliging** open in het zijmenu van **Gebruikersprofiel**. De sectie heeft vier pagina's.
 
 | Pagina | Waarvoor ze dient |
 | --- | --- |
 | **Wachtwoordbeheer** | Een nieuw wachtwoord instellen. |
 | **Passkeys** | Zonder wachtwoord inloggen, met uw vingerafdruk, gezicht, schermvergrendeling of een beveiligingssleutel. |
 | **Tweefactorauthenticatie** | Na uw wachtwoord of een gemailde link om een tweede stap vragen: een code uit een app, of een beveiligingssleutel. |
+| **Actieve sessies** | De browsers en apparaten bekijken die op dit moment bij uw account zijn aangemeld, een afzonderlijke sessie intrekken of alle andere sessies afmelden. |
 
 ### Uw wachtwoord wijzigen
 

@@ -72,7 +72,7 @@ Apri un'esecuzione qualsiasi per vederne la checklist. In alto la pagina mostra 
 - **Approvato da** su un passaggio che ha atteso un'approvazione, una volta eseguito.
 - Mentre l'esecuzione è in pausa, **Salta** sui passaggi automatici successivi che non richiedono approvazione.
 
-Mentre l'esecuzione è in corso, la pagina si aggiorna da sola ogni 30 secondi. Fai clic su **Aggiorna** per vedere subito lo stato più recente.
+Mentre l'esecuzione è in corso, la pagina si aggiorna da sola ogni 2 secondi mentre i passaggi sono in esecuzione e ogni 15 secondi mentre attende un passaggio manuale o un'approvazione. Fai clic su **Aggiorna** per vedere subito lo stato più recente.
 
 ## Completare, approvare e saltare i passaggi
 

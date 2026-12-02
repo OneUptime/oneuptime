@@ -41,6 +41,7 @@ import {
   FacetOperatorMap,
   FacetSelectionMap,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FacetTileSelection";
+import { FilterOperator } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDropdownTypes";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorProbe, {
   MonitorStepProbeResponse,
@@ -236,11 +237,11 @@ describe("MonitorStatusSummaryTiles pure rules (#11993)", () => {
     const setFacetSelection: (
       key: string,
       values: Array<string>,
-      operator?: "is" | "is_not" | "is_empty" | "is_not_empty",
+      operator?: FilterOperator,
     ) => void = (
       key: string,
       values: Array<string>,
-      operator?: "is" | "is_not" | "is_empty" | "is_not_empty",
+      operator?: FilterOperator,
     ): void => {
       selections = { ...selections, [key]: values };
 

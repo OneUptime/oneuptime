@@ -129,6 +129,11 @@ const RAW_TRANSPORT_ALLOWLIST: Array<AllowlistEntry> = [
     reason:
       "Reads the docs' public search (DOCS_URL/search/<lang>.json, the docs' search route) for Search's Documentation group, not the API: the route needs no session, so there is nothing to refresh. A read that fails is no results, so it must never sign the person out or open the Forbidden page, as the API client does on a 401 or a 403, while they type in Search.",
   },
+  {
+    file: "App/FeatureSet/Dashboard/src/Components/Mcp/McpServerCard.tsx",
+    reason:
+      "Probes the public, unauthenticated /mcp/health and /mcp/tools endpoints when checking MCP server health, not the Dashboard API: no session is involved, so there is nothing to refresh, and a non-2xx answer (including a 401 or 403 from a reverse proxy or disabled endpoint) must show Unreachable in the card rather than signing the user out or navigating to the Forbidden page.",
+  },
 ];
 
 function toPackagesPath(filePath: string): string {

@@ -176,7 +176,8 @@ export default function ScheduledMaintenanceDetailScreen({
     maintenance?.currentScheduledMaintenanceStateId;
 
   const pickerStates: StatePickerItem[] = useMemo((): StatePickerItem[] => {
-    return (states ?? [])
+    const allStates: ScheduledMaintenanceStateItem[] = states ?? [];
+    return allStates
       .filter((s: ScheduledMaintenanceStateItem): boolean => {
         return !s.isArchived || s._id === currentStateId;
       })
@@ -186,9 +187,7 @@ export default function ScheduledMaintenanceDetailScreen({
           name: s.name,
           color: s.color,
           order: s.order,
-          isCreatedState: s.isScheduledState,
-          isAcknowledgedState: s.isOngoingState,
-          isResolvedState: isScheduledMaintenanceCompletedState(s),
+          isResolvedState: isScheduledMaintenanceCompletedState(s, allStates),
         };
       });
   }, [states, currentStateId]);

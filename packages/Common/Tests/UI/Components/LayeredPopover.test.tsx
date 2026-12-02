@@ -485,11 +485,11 @@ describe("LayeredPopover - placed against the window", () => {
   }
 
   async function openAt(
-    control: { left: number; top: number },
+    control: { left: number; top: number; width?: number; height?: number },
     props: MenuProps = {},
   ): Promise<Placed> {
     render(<MenuControl {...props} />);
-    placeAt(trigger(), { ...control, width: 120, height: 30 });
+    placeAt(trigger(), { width: 120, height: 30, ...control });
     fireEvent.click(trigger());
     await placed();
 
@@ -705,6 +705,38 @@ describe("LayeredPopover - placed against the window", () => {
     await placed();
 
     expect(layerOf(shown.menu)).toHaveAttribute("data-popper-reference-hidden");
+  });
+
+  test("stays visible when page scroll moves the trigger slightly above the viewport while the menu itself is still in view, and hides once the menu is also off-screen", async () => {
+    menuHeight = 240;
+    const shown: Placed = await openAt({
+      left: 100,
+      top: 80,
+      width: 40,
+      height: 32,
+    });
+
+    const layer: HTMLElement = layerOf(shown.menu);
+
+    /*
+     * Scroll the page down so the trigger is above the viewport top (-120..-88),
+     * while the 240px menu below it still extends to +160px inside the viewport.
+     */
+    placeAt(trigger(), { left: 100, top: -120, width: 40, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).not.toHaveAttribute("data-popper-reference-hidden");
+
+    /*
+     * Scroll far enough that the entire menu is also above the viewport top:
+     * now it is marked hidden.
+     */
+    placeAt(trigger(), { left: 100, top: -400, width: 40, height: 32 });
+    fireEvent.scroll(window);
+    await placed();
+
+    expect(layer).toHaveAttribute("data-popper-reference-hidden");
   });
 });
 

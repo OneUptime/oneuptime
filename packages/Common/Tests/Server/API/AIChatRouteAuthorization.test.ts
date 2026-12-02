@@ -48,6 +48,7 @@ import Permission, {
 } from "../../../Types/Permission";
 import UserType from "../../../Types/UserType";
 import { beforeEach, describe, expect, it, jest, test } from "@jest/globals";
+import type { SpyInstance } from "jest-mock";
 
 jest.mock("../../../Server/Utils/Express", () => {
   return {
@@ -1708,12 +1709,11 @@ describe("POST /ai-chat/rename-conversation", () => {
     withProps(props);
 
     const existing: AIConversation = new AIConversation(CONVERSATION_ID);
-    const findSpy: jest.SpyInstance = jest
+    const findSpy: SpyInstance<typeof AIConversationService.findOneById> = jest
       .spyOn(AIConversationService, "findOneById")
       .mockResolvedValue(existing);
-    const updateSpy: jest.SpyInstance = jest
-      .spyOn(AIConversationService, "updateOneById")
-      .mockResolvedValue(undefined);
+    const updateSpy: SpyInstance<typeof AIConversationService.updateOneById> =
+      jest.spyOn(AIConversationService, "updateOneById").mockResolvedValue(1);
 
     const call: RouteCall = await callRoute({
       uri: "/ai-chat/rename-conversation",
@@ -1743,9 +1743,8 @@ describe("POST /ai-chat/rename-conversation", () => {
   test("rejects missing/invalid id, blank title, oversized title, or inaccessible conversation without updating", async () => {
     withProps(memberOfVictimProject());
     jest.spyOn(AIConversationService, "findOneById").mockResolvedValue(null);
-    const updateSpy: jest.SpyInstance = jest
-      .spyOn(AIConversationService, "updateOneById")
-      .mockResolvedValue(undefined);
+    const updateSpy: SpyInstance<typeof AIConversationService.updateOneById> =
+      jest.spyOn(AIConversationService, "updateOneById").mockResolvedValue(1);
 
     const invalidCases: Array<JSONObject> = [
       { conversationId: "not-a-uuid", title: "Valid title" },

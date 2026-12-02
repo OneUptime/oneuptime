@@ -274,6 +274,8 @@
   "website-down-summary": {
     "text": [
       "acme-commerce.example está configurado",
+      "Configuración completada",
+      "Todo lo que configuraste a continuación está activo y listo para usar.",
       "Comprobado",
       "Cada 5 minutos, desde 2 ubicaciones.",
       "Cuando se cae",
@@ -291,6 +293,7 @@
     ],
     "outline": [
       "heading: acme-commerce.example está configurado",
+      "button: Descartar",
       "heading: Siguientes pasos",
       "link: Mostrarlo en una página de estado",
       "link: Recibir avisos por SMS o llamada telefónica",
@@ -299,7 +302,7 @@
       "link: Volver a la configuración"
     ],
     "width": 784,
-    "height": 586
+    "height": 674
   },
   "paging-reach-you": {
     "text": [
@@ -437,6 +440,8 @@
   "paging-summary": {
     "text": [
       "Los avisos están configurados",
+      "Configuración completada",
+      "Todo lo que configuraste a continuación está activo y listo para usar.",
       "A quién se avisa",
       "Cada incidente o alerta nueva ejecuta «Política de guardia predeterminada», que avisa a Ada Lovelace (correo electrónico, SMS y llamada telefónica de inmediato).",
       "Si nadie responde",
@@ -454,6 +459,7 @@
     ],
     "outline": [
       "heading: Los avisos están configurados",
+      "button: Descartar",
       "heading: Siguientes pasos",
       "link: Turnarse con un calendario de guardias",
       "link: Conectar Slack o Microsoft Teams",
@@ -464,7 +470,7 @@
       "link: Volver a la configuración"
     ],
     "width": 784,
-    "height": 571
+    "height": 659
   },
   "status-page-pick": {
     "text": [
@@ -519,6 +525,8 @@
   "status-page-summary": {
     "text": [
       "«Estado de Acme Commerce» ya está en línea",
+      "Configuración completada",
+      "Todo lo que configuraste a continuación está activo y listo para usar.",
       "Dirección",
       "https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-000000000020",
       "Muestra",
@@ -542,6 +550,7 @@
     ],
     "outline": [
       "heading: «Estado de Acme Commerce» ya está en línea",
+      "button: Descartar",
       "link: https://oneuptime.acme-commerce.example/status-page/90000000-0000-4000-8000-0000",
       "heading: Personalízala (opcional)",
       "link: Tu propio dominio",
@@ -557,7 +566,7 @@
       "link: Volver a la configuración"
     ],
     "width": 784,
-    "height": 724
+    "height": 812
   },
   "on-call-policies-guided-setup": {
     "text": [
@@ -771,6 +780,7 @@
       "Orders DB connection pool"
     ],
     "outline": [
+      "button: Cambiar gravedad: SEV-2",
       "heading: Checkout API p95 latency above 2s",
       "button: Resolver",
       "button: Publicar actualización",

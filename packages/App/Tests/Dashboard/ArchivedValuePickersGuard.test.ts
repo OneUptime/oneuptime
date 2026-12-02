@@ -86,6 +86,8 @@ const READS_EVERY_VALUE: Record<string, string> = {
     "reads severities by id, to show the ones records have",
   "Components/Label/FetchLabels.tsx":
     "reads labels by id, to show the ones records have",
+  "Components/Monitor/MonitorStatusSummaryCards.tsx":
+    "partitions every status into operational, degraded and offline buckets so clicking a summary tile filters monitors to match its count, including monitors still in an archived status",
   "Components/Monitor/MonitorSteps/MonitorSteps.tsx":
     "shows a monitor's saved criteria, whatever they name",
   "Components/MonitorGroup/MonitorGroupStatusReason.ts":

@@ -33,7 +33,7 @@ Unter **Ihr Runbook beginnen** wählen Sie den Typ des ersten Schritts; unter de
 
 ### Die Schritte ordnen
 
-Schritte laufen **der Reihe nach**. Um die Reihenfolge zu ändern, ziehen Sie einen Schritt am Griff links in seiner Kopfzeile; mit der Tastatur fokussieren Sie den Griff, drücken die Leertaste, verschieben den Schritt mit den Pfeiltasten und drücken die Leertaste erneut.
+Schritte laufen **der Reihe nach**. Um die Reihenfolge zu ändern, verwenden Sie die Schaltflächen **Nach oben** und **Nach unten** in der Kopfzeile eines Schritts oder ziehen Sie einen Schritt am Griff links in seiner Kopfzeile; mit der Tastatur fokussieren Sie den Griff, drücken die Leertaste, verschieben den Schritt mit den Pfeiltasten und drücken die Leertaste erneut.
 
 ### Die Schritte speichern
 

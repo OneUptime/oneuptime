@@ -109,7 +109,7 @@ const StatusPageFooter: FunctionComponent<ComponentProps> = (
               {customLinks.length > 0 && rssRoute && (
                 <span
                   aria-hidden="true"
-                  className="status-page-footer-sep hidden h-3.5 w-px bg-gray-200 md:inline-block"
+                  className="status-page-footer-sep max-md:hidden h-3.5 w-px bg-gray-200 md:inline-block"
                 />
               )}
 

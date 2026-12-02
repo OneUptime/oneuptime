@@ -359,7 +359,7 @@ async function as<T>(
   type ToReadRequest = (
     statement: Statement | string,
     options?: unknown,
-  ) => { query: string };
+  ) => Promise<{ query: string }>;
   const service: { toReadRequest: ToReadRequest } =
     MetricService as unknown as { toReadRequest: ToReadRequest };
   const toReadRequest: ToReadRequest =
@@ -369,8 +369,11 @@ async function as<T>(
       ? jest
           .spyOn(service, "toReadRequest")
           .mockImplementation(
-            (statement: Statement | string, options?: unknown) => {
-              const read: { query: string } = toReadRequest(statement, options);
+            async (statement: Statement | string, options?: unknown) => {
+              const read: { query: string } = await toReadRequest(
+                statement,
+                options,
+              );
 
               read.query = read.query
                 .split(` AND ${QUALIFIED_CONDITION}`)

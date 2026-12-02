@@ -183,6 +183,7 @@ describe("SlackUtil.getAllWorkspaceChannels", () => {
       expect(callArgs.options).toEqual({
         retries: 3,
         exponentialBackoff: true,
+        timeout: SlackUtil.SLACK_API_TIMEOUT_MS,
       });
     });
 

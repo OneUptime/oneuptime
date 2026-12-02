@@ -807,7 +807,7 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         props.onStartAndEndDateChange(startAndEndDate);
                       }}
                       dataTestIdPrefix="dashboard-time-range"
-                      dropdownWidthInPx={288}
+                      dropdownWidthInPx={320}
                       defaultRange={props.defaultTimeRange}
                       isOnDefaultRange={props.isOnDefaultTimeRange}
                       onDefaultRangeSelect={props.onDefaultTimeRangeSelect}
@@ -1037,17 +1037,14 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         icon={IconProp.Check}
                         buttonStyle={ButtonStyleType.PRIMARY}
                         buttonSize={ButtonSize.Small}
-                        shortcutHint={
-                          props.hasUnsavedChanges
-                            ? historyShortcuts.save
-                            : undefined
-                        }
+                        /*
+                         * Keep the shortcut hint visible throughout edit mode so
+                         * Save Changes keeps a constant width when the first
+                         * edit flips Editing to Unsaved changes (#7403).
+                         */
+                        shortcutHint={historyShortcuts.save}
                         isShortcutHintVisualOnly={true}
-                        ariaKeyShortcuts={
-                          props.hasUnsavedChanges
-                            ? historyShortcuts.saveAriaKeyShortcut
-                            : undefined
-                        }
+                        ariaKeyShortcuts={historyShortcuts.saveAriaKeyShortcut}
                         onClick={props.onSaveClick}
                       />
                     </div>

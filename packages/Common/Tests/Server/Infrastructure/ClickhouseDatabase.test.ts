@@ -8,6 +8,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { execFileSync } from "child_process";
 import fs from "fs";
 import http from "http";
@@ -406,11 +407,9 @@ describe("ClickhouseDatabase", () => {
 
     test("uses dataSource.ping() and returns true on { success: true }", async () => {
       const apiGetSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(API, "get");
-      const ping: jest.Mock<() => Promise<{ success: true }>> = jest.fn(
-        async () => {
-          return { success: true as const };
-        },
-      );
+      const ping: Mock<() => Promise<{ success: true }>> = jest.fn(async () => {
+        return { success: true as const };
+      });
       const db: ClickhouseDatabase = new ClickhouseDatabase({
         url: httpUrl,
         database: "oneuptime",
@@ -428,7 +427,7 @@ describe("ClickhouseDatabase", () => {
 
     test("returns false and logs error when ping() returns { success: false, error }", async () => {
       const pingError: Error = new Error("TLS handshake failed");
-      const ping: jest.Mock<() => Promise<{ success: false; error: Error }>> =
+      const ping: Mock<() => Promise<{ success: false; error: Error }>> =
         jest.fn(async () => {
           return { success: false as const, error: pingError };
         });
@@ -448,7 +447,7 @@ describe("ClickhouseDatabase", () => {
     });
 
     test("returns false when ping() returns { success: false } without error", async () => {
-      const ping: jest.Mock<() => Promise<{ success: false }>> = jest.fn(
+      const ping: Mock<() => Promise<{ success: false }>> = jest.fn(
         async () => {
           return { success: false as const };
         },
@@ -467,7 +466,7 @@ describe("ClickhouseDatabase", () => {
     });
 
     test("returns false when ping() rejects", async () => {
-      const ping: jest.Mock<() => Promise<never>> = jest.fn(async () => {
+      const ping: Mock<() => Promise<never>> = jest.fn(async () => {
         throw new Error("ECONNREFUSED");
       });
       const db: ClickhouseDatabase = new ClickhouseDatabase({
@@ -630,6 +629,62 @@ describe("ClickhouseDatabase", () => {
         "CREATE DATABASE IF NOT EXISTS oneuptime_nokeepr ON CLUSTER 'oneuptime'",
         "CREATE DATABASE IF NOT EXISTS oneuptime_nokeepr",
       ]);
+    });
+
+    test("falls back to local CREATE DATABASE when server returns NO_ELEMENTS_IN_CONFIG (139) for missing Zookeeper configuration", async () => {
+      process.env["CLICKHOUSE_CLUSTER_NAME"] = "default";
+      httpBehavior.failOnClusterWithCode = "139";
+      httpBehavior.failOnClusterWithMessage =
+        "Code: 139. DB::Exception: There is no Zookeeper configuration in server config. (NO_ELEMENTS_IN_CONFIG)\n";
+      const options: ClickHouseClientConfigOptions = {
+        url: httpUrl,
+        username: "default",
+        password: "",
+        database: "oneuptime_default_cluster_nokeeper",
+      };
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options);
+
+      await db.connect(options);
+      await db.disconnect();
+
+      const createQueries: Array<string> = httpRequests
+        .filter((req: RecordedRequest) => {
+          return req.query.includes("CREATE DATABASE IF NOT EXISTS");
+        })
+        .map((req: RecordedRequest) => {
+          return req.query;
+        });
+
+      expect(createQueries).toEqual([
+        "CREATE DATABASE IF NOT EXISTS oneuptime_default_cluster_nokeeper ON CLUSTER 'default'",
+        "CREATE DATABASE IF NOT EXISTS oneuptime_default_cluster_nokeeper",
+      ]);
+    });
+
+    test("does NOT fall back on unrelated NO_ELEMENTS_IN_CONFIG (139) errors", async () => {
+      httpBehavior.failOnClusterWithCode = "139";
+      httpBehavior.failOnClusterWithMessage =
+        "Code: 139. DB::Exception: Not found element 'storage_configuration' in config. (NO_ELEMENTS_IN_CONFIG)\n";
+      const options: ClickHouseClientConfigOptions = {
+        url: httpUrl,
+        username: "default",
+        password: "",
+        database: "oneuptime_unrelated_139",
+      };
+      const db: ClickhouseDatabase = new ClickhouseDatabase(options);
+
+      await expect(db.connect(options)).rejects.toThrow();
+      expect(db.isConnected()).toBe(false);
+
+      const localFallback: RecordedRequest | undefined = httpRequests.find(
+        (req: RecordedRequest) => {
+          return (
+            req.query ===
+            "CREATE DATABASE IF NOT EXISTS oneuptime_unrelated_139"
+          );
+        },
+      );
+      expect(localFallback).toBeUndefined();
     });
 
     test("does NOT fall back to local CREATE DATABASE on auth/permission errors", async () => {

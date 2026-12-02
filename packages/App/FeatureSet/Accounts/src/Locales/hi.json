@@ -719,6 +719,11 @@
   "Dismiss": "छिपाएं",
   "Show password": "पासवर्ड दिखाएं",
   "Hide password": "पासवर्ड छिपाएं",
+  "Video": "वीडियो",
+  "Unable to play video.": "वीडियो चलाया नहीं जा सका।",
+  "Open video": "वीडियो खोलें",
+  "[video: {{alt}}]": "[वीडियो: {{alt}}]",
+  "[video]": "[वीडियो]",
   "This form is not available. It may have been turned off, or the link may be out of date.": "यह फ़ॉर्म उपलब्ध नहीं है। हो सकता है इसे बंद कर दिया गया हो, या लिंक पुराना हो गया हो।",
   "This form can only be opened from an allowed network.": "यह फ़ॉर्म केवल अनुमत नेटवर्क से ही खोला जा सकता है।",
   "Too many submissions from your network. Please wait a few minutes and try again.": "आपके नेटवर्क से बहुत अधिक सबमिशन हुए हैं। कृपया कुछ मिनट प्रतीक्षा करें और फिर से कोशिश करें।",
@@ -809,10 +814,5 @@
     "note": "नोट",
     "tip": "सुझाव",
     "warning": "चेतावनी"
-  },
-  "Video": "वीडियो",
-  "Unable to play video.": "वीडियो चलाया नहीं जा सका।",
-  "Open video": "वीडियो खोलें",
-  "[video: {{alt}}]": "[वीडियो: {{alt}}]",
-  "[video]": "[वीडियो]"
+  }
 }

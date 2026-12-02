@@ -101,7 +101,7 @@ Pour aller plus loin, passez la liste de **Spans** à **Analytique**. Choisissez
 
 ## Suivre, enregistrer et partager
 
-- Cliquez sur **En pause** au-dessus de la liste pour activer les mises à jour en direct. Le bouton affiche alors **En direct**, et la liste cherche de nouveaux spans toutes les 10 secondes. Cliquez de nouveau pour mettre en pause.
+- Cliquez sur **En direct** au-dessus de la liste pour activer les mises à jour en direct. La liste cherche de nouveaux spans toutes les 10 secondes, se met automatiquement en pause (en affichant **En pause**) pendant que vous inspectez un span ou faites défiler la liste, et s'arrête lorsque vous cliquez de nouveau sur le bouton.
 - **Vues enregistrées** garde une recherche, ses filtres et la plage de temps sous un nom, pour tout le projet. Les vues enregistrées fonctionnent comme dans l'[Explorateur de journaux](/docs/telemetry/logs-explorer#enregistrer-une-vue).
 - Les boutons **Journaux** et **Métriques** ouvrent ces explorateurs sur la même fenêtre de temps, avec autant de votre filtrage qu'ils peuvent en utiliser. Pointez un bouton pour voir ce qu'il ne peut pas reprendre.
 

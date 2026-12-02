@@ -4973,5 +4973,22 @@
   "Tip: paste, drag & drop, or click the video button to upload videos inline.": "팁: 붙여 넣거나, 끌어다 놓거나, 동영상 버튼을 눌러 본문에 동영상을 올리세요.",
   "Click any image or video in the visual editor to resize it.": "시각적 편집기에서 이미지나 동영상을 클릭하여 크기를 조절하세요.",
   "Blocked": "차단됨",
-  "2FA": "2FA"
+  "2FA": "2FA",
+  "to open in new tab": "새 탭에서 열기",
+  "{{count}} email addresses ready to invite": "초대 준비 완료된 이메일 주소 {{count}}개",
+  "{{count}} email addresses ready to invite_one": "초대 준비 완료된 이메일 주소 {{count}}개",
+  "Copy table": "표 복사",
+  "Live": "실시간",
+  "Automatically refreshes while this tab is active.": "이 탭이 활성 상태인 동안 자동으로 새로 고쳐집니다.",
+  "Unpinned {{product}}": "{{product}} 고정 해제됨",
+  "Pinned {{product}}": "{{product}} 고정됨",
+  "{{pinned}}/{{max}} pinned": "{{pinned}}/{{max}} 고정됨",
+  "You haven't copied this secret yet. Once you close this dialog, it cannot be shown again.": "아직 이 비밀 값을 복사하지 않았습니다. 이 대화 상자를 닫으면 다시 표시할 수 없습니다.",
+  "Done anyway": "그냥 완료",
+  "Show quick-copy snippets": "빠른 복사 스니펫 표시",
+  "Hide quick-copy snippets": "빠른 복사 스니펫 숨기기",
+  "HTTP header": "HTTP 헤더",
+  "Shell environment variable": "셸 환경 변수",
+  "Clear filter": "필터 지우기",
+  "No matching items": "일치하는 항목이 없습니다"
 }

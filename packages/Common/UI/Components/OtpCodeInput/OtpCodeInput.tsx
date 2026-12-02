@@ -1,3 +1,4 @@
+import FieldError from "../Forms/Fields/FieldError";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -260,7 +261,10 @@ const OtpCodeInput: FunctionComponent<ComponentProps> = (
                 ) : isActiveSlot ? (
                   <span className="h-5 w-0.5 animate-pulse bg-indigo-500" />
                 ) : (
-                  <span className="text-gray-300">·</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full bg-gray-300"
+                  />
                 )}
               </div>
             );
@@ -310,11 +314,7 @@ const OtpCodeInput: FunctionComponent<ComponentProps> = (
         />
       </div>
 
-      {props.error && (
-        <p data-testid="error-message" className="mt-1 text-sm text-red-400">
-          {props.error}
-        </p>
-      )}
+      {props.error && <FieldError message={props.error} />}
     </div>
   );
 };

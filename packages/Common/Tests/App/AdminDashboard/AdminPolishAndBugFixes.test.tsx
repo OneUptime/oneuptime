@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   cleanup,
   fireEvent,
@@ -271,7 +272,7 @@ describe("Admin Dashboard Polish & 3 Verified Bug Fixes (#12003)", () => {
   });
 
   test("Bug fix 3: Admin Setup page wires onRefreshClick to checklist.reload() on ErrorMessage", () => {
-    const reloadMock: jest.Mock<() => Promise<void>> = jest.fn(async () => {});
+    const reloadMock: Mock<() => Promise<void>> = jest.fn(async () => {});
 
     jest
       .spyOn(ServerSetupChecklistModule, "useServerSetupChecklist")

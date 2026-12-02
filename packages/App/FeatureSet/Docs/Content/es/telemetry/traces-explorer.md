@@ -101,7 +101,7 @@ Para más, cambie la lista de **Spans** a **Analítica**. Elija una serie tempor
 
 ## Seguir, guardar y compartir
 
-- Haga clic en **Pausado** encima de la lista para activar las actualizaciones en vivo. El botón pasa a mostrar **En vivo**, y la lista busca spans nuevos cada 10 segundos. Haga clic de nuevo para pausar.
+- Haga clic en **En vivo** encima de la lista para activar las actualizaciones en vivo. La lista busca spans nuevos cada 10 segundos, se pausa automáticamente (mostrando **Pausado**) mientras inspecciona un span o se desplaza hacia abajo, y se desactiva al hacer clic de nuevo en el botón.
 - **Vistas guardadas** conserva una búsqueda, sus filtros y el intervalo de tiempo con un nombre, para todos en el proyecto. Las vistas guardadas funcionan como en el [Explorador de registros](/docs/telemetry/logs-explorer#guardar-una-vista).
 - Los botones **Registros** y **Métricas** abren esos exploradores para la misma ventana de tiempo, con tanto de su filtrado como puedan usar. Apunte a un botón para ver lo que no puede trasladar.
 

@@ -71275,7 +71275,7 @@
   "No audit log entries to download": "ダウンロードできる監査ログ項目がありません",
   "No other active sessions to sign out.": "サインアウトする他のアクティブなセッションはありません。",
   "No permissions": "権限なし",
-  "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.": "この OneUptime リリースに対応する最新の OneUptime Probe コンテナーイメージまたは Helm チャートを取得してください。",
+  "Pull the latest OneUptime Probe container image or Helm chart matching this OneUptime release.": "この OneUptime リリースに対応する最新の OneUptime プローブのコンテナーイメージまたは Helm チャートを取得してください。",
   "Restart the probe keeping your existing PROBE_ID and PROBE_KEY environment variables.": "既存の環境変数 PROBE_ID と PROBE_KEY を保持したままプローブを再起動してください。",
   "Revoke Session": "セッションを失効させる",
   "Revoke session on {{device}}?": "{{device}} のセッションを失効させますか？",

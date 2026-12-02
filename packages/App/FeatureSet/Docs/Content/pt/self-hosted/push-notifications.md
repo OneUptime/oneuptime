@@ -199,7 +199,7 @@ Para verificar se funciona, envie uma notificação de teste ao dispositivo em *
 
 ### Escolhendo o som do alarme
 
-Um alerta crítico toca o som de alerta crítico do próprio celular, a menos que a pessoa escolha outro. No app, **Settings > Notifications > Alarm sound**, que aparece quando Critical On-Call Alerts está ligado, oferece cinco alarmes mais altos feitos para acordar: Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai ficando cada vez mais alto. Cada um pode ser ouvido antes de ser escolhido. A escolha pertence ao dispositivo e é guardada em `UserPush.criticalAlertSound`, e a notificação de teste também a toca.
+Um alerta crítico toca o som de alerta crítico do próprio celular, a menos que a pessoa escolha outro. No app, **Settings > Notifications > Alarm Sound**, que aparece quando Critical On-Call Alerts está ligado, oferece cinco alarmes mais altos feitos para acordar: Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai ficando cada vez mais alto. Cada um pode ser ouvido antes de ser escolhido. A escolha pertence ao dispositivo e é guardada em `UserPush.criticalAlertSound`, e a notificação de teste também a toca.
 
 - **iOS**: o alerta indica o som, e o iOS o toca a partir do app apesar do modo silencioso, no volume escolhido na mesma tela: 25%, 50%, 75% ou 100%, o padrão. O volume é guardado em `UserPush.criticalAlertVolume`.
 - **Android**: cada alarme tem seu próprio canal de notificação (`oncall_critical_klaxon`, `oncall_critical_siren` e assim por diante), porque o Android fixa o som de um canal quando o canal é criado. O servidor envia o alerta no canal do alarme escolhido, e ele toca no volume de alarme do celular.
@@ -232,7 +232,7 @@ Uma regra de push pode enviar seu alerta de novo até alguém confirmá-lo. Em *
 - Verifique a regra de plantão dessa gravidade em **Configurações do usuário > Como me contatar**: uma regra de push em “Normal” segue as configurações de som do celular, seja qual for o interruptor do dispositivo
 - **iOS**: confirme que o build tem o entitlement de alertas críticos da Apple (veja acima) e que Critical Alerts está permitido em iOS Settings > Notifications > OneUptime On-Call
 - **Android**: confirme que o app tem acesso ao Não Perturbe em Settings > Notifications > Do Not Disturb access
-- **Android**: se você escolheu um som de alarme, o canal de notificação próprio dele também precisa ter permissão para ignorar o Não Perturbe; a tela Alarm sound do app avisa quando não tem
+- **Android**: se você escolheu um som de alarme, o canal de notificação próprio dele também precisa ter permissão para ignorar o Não Perturbe; a tela Alarm Sound do app avisa quando não tem
 - A tela de configurações diz qual deles está faltando; ela lê o estado atual do sistema operacional em vez de confiar no que o app pediu por último, e informa ao servidor o que encontra
 
 ### Pushes marcados como "não entregues"

@@ -34,6 +34,7 @@ import {
   afterEach,
   jest,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { Readable } from "stream";
 
 describe("AnalyticsDatabaseService", () => {
@@ -1010,11 +1011,12 @@ describe("AnalyticsDatabaseService", () => {
     });
 
     test("lazily connects migrationDatabase via ensureConnected() when App pool is connected", async () => {
-      const commandMock: jest.Mock<() => Promise<{ query_id: string }>> =
-        jest.fn(async () => {
+      const commandMock: Mock<() => Promise<{ query_id: string }>> = jest.fn(
+        async () => {
           return { query_id: "mig-cmd" };
-        });
-      const queryMock: jest.Mock<
+        },
+      );
+      const queryMock: Mock<
         () => Promise<{ json: () => Promise<{ data: Array<unknown> }> }>
       > = jest.fn(async () => {
         return {
@@ -1044,7 +1046,7 @@ describe("AnalyticsDatabaseService", () => {
         }),
       } as unknown as ClickhouseDatabase;
 
-      const ensureConnectedMock: jest.Mock<() => Promise<ClickhouseClient>> =
+      const ensureConnectedMock: Mock<() => Promise<ClickhouseClient>> =
         jest.fn(async () => {
           connectedClient = liveMigrationClient;
           return liveMigrationClient;
@@ -1085,7 +1087,7 @@ describe("AnalyticsDatabaseService", () => {
     });
 
     test("throws DatabaseNotConnectedException when neither migration nor primary pools are connected", async () => {
-      const ensureConnectedMock: jest.Mock<() => Promise<ClickhouseClient>> =
+      const ensureConnectedMock: Mock<() => Promise<ClickhouseClient>> =
         jest.fn(async () => {
           return {} as ClickhouseClient;
         });
@@ -1141,11 +1143,13 @@ describe("AnalyticsDatabaseService", () => {
       primaryColumnCount?: number;
     }): {
       svc: AnalyticsDatabaseService<TestModel>;
-      replicaQuery: jest.Mock;
-      primaryQuery: jest.Mock;
-      primaryCommand: jest.Mock;
+      replicaQuery: Mock<() => Promise<unknown>>;
+      primaryQuery: Mock<(params: { query: string }) => Promise<unknown>>;
+      primaryCommand: Mock<() => Promise<{ query_id: string }>>;
     } {
-      const replicaQuery: jest.Mock = jest.fn(async () => {
+      const replicaQuery: Mock<() => Promise<unknown>> = jest.fn<
+        () => Promise<unknown>
+      >(async () => {
         return {
           json: async () => {
             return {
@@ -1154,7 +1158,9 @@ describe("AnalyticsDatabaseService", () => {
           },
         };
       });
-      const primaryQuery: jest.Mock = jest.fn(
+      const primaryQuery: Mock<
+        (params: { query: string }) => Promise<unknown>
+      > = jest.fn<(params: { query: string }) => Promise<unknown>>(
         async (params: { query: string }) => {
           if (params.query.includes("compression_codec")) {
             return {
@@ -1183,9 +1189,11 @@ describe("AnalyticsDatabaseService", () => {
           };
         },
       );
-      const primaryCommand: jest.Mock = jest.fn(async () => {
-        return { query_id: "codec-cmd" };
-      });
+      const primaryCommand: Mock<() => Promise<{ query_id: string }>> = jest.fn(
+        async () => {
+          return { query_id: "codec-cmd" };
+        },
+      );
 
       const replicaDb: ClickhouseDatabase = {
         isConnected: jest.fn(() => {

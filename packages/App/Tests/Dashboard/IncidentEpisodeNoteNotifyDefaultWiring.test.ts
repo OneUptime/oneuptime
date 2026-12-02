@@ -124,32 +124,45 @@ describe("incident episode view page", () => {
   test("derives the default from the shared helper", () => {
     expect(source).toContain(HELPER_IMPORT);
     expect(source).toContain(
-      "const notifyStatusPageSubscribersByDefault: boolean = PublicNoteSubscriberNotificationDefault.shouldNotifyForIncidentEpisode( episode, );",
+      "const currentLoadedEpisode: IncidentEpisode | null = loadedModelId === modelIdString ? episode : null;",
+    );
+    expect(source).toContain(
+      "const notifyStatusPageSubscribersByDefault: boolean = PublicNoteSubscriberNotificationDefault.shouldNotifyForIncidentEpisode( currentLoadedEpisode, );",
     );
     expect(source).not.toContain(INCIDENT_HELPER_CALL);
   });
 
   /*
-   * Read from the loaded episode rather than kept in its own state, so the
-   * feed never gets the previous episode's setting: the skeleton covers the
-   * page until the episode in the URL has loaded, and a failed first load
-   * shows an error instead of the feed.
+   * Read from the current loaded episode rather than kept in its own state, so
+   * neither the hero composer nor the feed ever gets the previous episode's
+   * setting: currentLoadedEpisode is null until loadedModelId matches the URL,
+   * and the skeleton / error guards still sit before the feed.
    */
   test("reads the default from the episode on screen, after the loading and error guards", () => {
+    const currentEpisodeAt: number = indexOfOrFail(
+      source,
+      "const currentLoadedEpisode: IncidentEpisode | null = loadedModelId === modelIdString ? episode : null;",
+    );
     const derived: number = indexOfOrFail(
       source,
       "const notifyStatusPageSubscribersByDefault: boolean =",
     );
+    const heroPostUpdateAt: number = indexOfOrFail(
+      source,
+      "const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({",
+    );
+    const loadingGuardAt: number = indexOfOrFail(
+      source,
+      "if (loadedModelId !== modelIdString) {",
+    );
+    const errorGuardAt: number = indexOfOrFail(source, "if (error) { return (");
+    const feedAt: number = indexOfOrFail(source, "<IncidentEpisodeFeedElement");
 
-    expect(
-      indexOfOrFail(source, "if (loadedModelId !== modelIdString) {"),
-    ).toBeLessThan(derived);
-    expect(indexOfOrFail(source, "if (error) { return (")).toBeLessThan(
-      derived,
-    );
-    expect(derived).toBeLessThan(
-      indexOfOrFail(source, "<IncidentEpisodeFeedElement"),
-    );
+    expect(currentEpisodeAt).toBeLessThan(derived);
+    expect(derived).toBeLessThan(heroPostUpdateAt);
+    expect(heroPostUpdateAt).toBeLessThan(loadingGuardAt);
+    expect(loadingGuardAt).toBeLessThan(errorGuardAt);
+    expect(errorGuardAt).toBeLessThan(feedAt);
     expect(source).not.toContain("setNotifyStatusPageSubscribersByDefault");
   });
 

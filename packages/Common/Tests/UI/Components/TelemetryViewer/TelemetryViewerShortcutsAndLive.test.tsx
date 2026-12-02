@@ -127,6 +127,7 @@ describe("TelemetryViewer keyboard shortcuts and smart live ergonomics", () => {
         isLoading={false}
         searchValue=""
         onSearchChange={jest.fn()}
+        onSearchSubmit={jest.fn()}
         renderRow={(item: RowItem) => {
           return <div>{item.label}</div>;
         }}
@@ -161,6 +162,7 @@ describe("TelemetryViewer keyboard shortcuts and smart live ergonomics", () => {
         isLoading={false}
         searchValue=""
         onSearchChange={jest.fn()}
+        onSearchSubmit={jest.fn()}
         renderRow={(item: RowItem) => {
           return <div>{item.label}</div>;
         }}
@@ -197,6 +199,7 @@ describe("TelemetryViewer keyboard shortcuts and smart live ergonomics", () => {
         isLoading={false}
         searchValue=""
         onSearchChange={jest.fn()}
+        onSearchSubmit={jest.fn()}
         renderRow={(item: RowItem) => {
           return <div>{item.label}</div>;
         }}

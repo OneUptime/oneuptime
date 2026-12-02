@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock, SpyInstance } from "jest-mock";
 import AcmeCertificateService from "../../../../Server/Services/AcmeCertificateService";
 import DashboardDomainService from "../../../../Server/Services/DashboardDomainService";
 import FormDomainService from "../../../../Server/Services/FormDomainService";
@@ -170,7 +171,7 @@ describe("CertificateSync: nginx's readiness", () => {
   });
 
   test("tries a failed first copy again after FIRST_COPY_RETRY_MS instead of at the job's next tick", async () => {
-    const copy: jest.Mock<() => Promise<boolean>> = jest
+    const copy: Mock<() => Promise<boolean>> = jest
       .fn<() => Promise<boolean>>()
       .mockRejectedValueOnce(new Error("connection terminated"))
       .mockResolvedValueOnce(false)
@@ -214,7 +215,7 @@ describe("CertificateSync: nginx's readiness", () => {
       },
     });
 
-    const neverCopies: jest.Mock<() => Promise<boolean>> = jest
+    const neverCopies: Mock<() => Promise<boolean>> = jest
       .fn<() => Promise<boolean>>()
       .mockResolvedValue(false);
 
@@ -246,7 +247,7 @@ describe("CertificateSync: nginx's readiness", () => {
 
   test("leaves a copy that is still running to finish when another copy of the same job begins", async () => {
     let finishCopy: (copied: boolean) => void = (): void => {};
-    const copy: jest.Mock<() => Promise<boolean>> = jest
+    const copy: Mock<() => Promise<boolean>> = jest
       .fn<() => Promise<boolean>>()
       .mockImplementation(() => {
         return new Promise<boolean>((resolve: (copied: boolean) => void) => {
@@ -287,7 +288,7 @@ describe("the certificate jobs report their first copy", () => {
     jest
       .spyOn(StatusPageDomainService, "findAllBy")
       .mockResolvedValue([] as never);
-    const readDashboardDomains: jest.SpiedFunction<
+    const readDashboardDomains: SpyInstance<
       typeof DashboardDomainService.findAllBy
     > = jest
       .spyOn(DashboardDomainService, "findAllBy")

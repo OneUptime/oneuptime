@@ -199,7 +199,7 @@ För att kontrollera att det fungerar skickar du en testavisering till enheten f
 
 ### Välja larmljud
 
-Ett kritiskt larm spelar telefonens eget ljud för kritiska larm, om inte personen väljer ett annat. I appen erbjuder **Settings > Notifications > Alarm sound**, som visas när Critical On-Call Alerts är på, fem kraftigare larm som är gjorda för att väcka: Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar svagt och blir allt starkare. Vart och ett kan spelas upp innan det väljs. Valet hör till enheten och lagras i `UserPush.criticalAlertSound`, och testaviseringen spelar det också.
+Ett kritiskt larm spelar telefonens eget ljud för kritiska larm, om inte personen väljer ett annat. I appen erbjuder **Settings > Notifications > Alarm Sound**, som visas när Critical On-Call Alerts är på, fem kraftigare larm som är gjorda för att väcka: Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar svagt och blir allt starkare. Vart och ett kan spelas upp innan det väljs. Valet hör till enheten och lagras i `UserPush.criticalAlertSound`, och testaviseringen spelar det också.
 
 - **iOS**: larmet anger ljudet, och iOS spelar det från appen genom tyst läge med den volym som valts på samma skärm: 25 %, 50 %, 75 % eller 100 %, som är standard. Volymen lagras i `UserPush.criticalAlertVolume`.
 - **Android**: varje larm har en egen aviseringskanal (`oncall_critical_klaxon`, `oncall_critical_siren` och så vidare), eftersom Android låser en kanals ljud när kanalen skapas. Servern skickar larmet på det valda larmets kanal, och det spelas med telefonens alarmvolym.
@@ -232,7 +232,7 @@ En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Anv
 - Kontrollera jourregeln för den allvarlighetsgraden under **Användarinställningar > Så når man mig**: en push-regel på ”Normal” följer telefonens ljudinställningar, oavsett vad enhetens reglage säger
 - **iOS**: bekräfta att bygget har Apples entitlement för kritiska larm (se ovan), och att Critical Alerts är tillåtet under iOS Settings > Notifications > OneUptime On-Call
 - **Android**: bekräfta att appen har åtkomst till Stör ej under Settings > Notifications > Do Not Disturb access
-- **Android**: om du har valt ett larmljud måste även dess egen aviseringskanal få åsidosätta Stör ej; appens skärm Alarm sound talar om när den inte får det
+- **Android**: om du har valt ett larmljud måste även dess egen aviseringskanal få åsidosätta Stör ej; appens skärm Alarm Sound talar om när den inte får det
 - Inställningsskärmen anger vilken av dessa som saknas; den läser tillbaka det aktuella tillståndet från operativsystemet i stället för att lita på vad appen senast begärde, och berättar för servern vad den hittar
 
 ### Pushar markerade som "inte levererade"

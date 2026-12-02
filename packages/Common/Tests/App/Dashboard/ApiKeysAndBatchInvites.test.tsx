@@ -7,6 +7,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import {
   act,
   cleanup,
@@ -22,7 +23,7 @@ import ApiKeyLifecyclePill, {
   getApiKeyLifecycleState,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ApiKey/ApiKeyLifecyclePill";
 import ApiKeyAccessCell, {
-  ApiKeyAccessSummary,
+  ApiKeyAccessSummaryData,
   loadApiKeyAccessSummaries,
   summarizeApiKeyAccess,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/ApiKey/ApiKeyAccessSummary";
@@ -154,7 +155,7 @@ describe("API Keys lifecycle accuracy & Access summary (#12003)", () => {
         return { data: [crLink], count: 1, skip: 0, limit: 1000 } as never;
       });
 
-    const summaries: Map<string, ApiKeyAccessSummary> =
+    const summaries: Map<string, ApiKeyAccessSummaryData> =
       await loadApiKeyAccessSummaries({
         apiKeyIds: [keyA, keyB, keyC],
         projectId: projectId,
@@ -176,7 +177,7 @@ describe("API Keys lifecycle accuracy & Access summary (#12003)", () => {
       totalPermissionCount: 0,
     });
 
-    const customRoleSummary: ApiKeyAccessSummary = summarizeApiKeyAccess({
+    const customRoleSummary: ApiKeyAccessSummaryData = summarizeApiKeyAccess({
       permissions: [],
       customRoleNames: ["Incident Responder"],
     });
@@ -203,7 +204,10 @@ describe("API Keys lifecycle accuracy & Access summary (#12003)", () => {
 
     expect(
       summarizeApiKeyAccess({
-        permissions: [Permission.ReadMonitor, Permission.CreateMonitor],
+        permissions: [
+          Permission.ReadProjectMonitor,
+          Permission.CreateProjectMonitor,
+        ],
         customRoleNames: [],
       }),
     ).toEqual({
@@ -226,7 +230,7 @@ describe("ShownOnceSecretModal uncopied guard & quick-copy snippets (#12003)", (
   });
 
   test("warns when Done is clicked before copying, allows second-click 'Done anyway', and copies quick snippets through Clipboard", async () => {
-    const onDone: jest.Mock = jest.fn();
+    const onDone: Mock = jest.fn();
 
     render(
       <ShownOnceSecretModal

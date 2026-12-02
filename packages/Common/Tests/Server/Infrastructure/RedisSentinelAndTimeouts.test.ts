@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, jest } from "@jest/globals";
+import type { Mock } from "jest-mock";
 import { RedisOptions } from "ioredis";
 
 interface RedisModuleShape {
@@ -240,11 +241,12 @@ describe("Redis Sentinel, timeout hardening, and optional queue separation", () 
       VALKEY_QUEUE_HOST: "queue-valkey",
     });
 
-    const primaryClient: { status: string; ping: jest.Mock } = {
-      status: "ready",
-      ping: jest.fn<() => Promise<string>>().mockResolvedValue("PONG"),
-    };
-    const queueClient: { status: string; ping: jest.Mock } = {
+    const primaryClient: { status: string; ping: Mock<() => Promise<string>> } =
+      {
+        status: "ready",
+        ping: jest.fn<() => Promise<string>>().mockResolvedValue("PONG"),
+      };
+    const queueClient: { status: string; ping: Mock<() => Promise<string>> } = {
       status: "ready",
       ping: jest.fn<() => Promise<string>>().mockResolvedValue("PONG"),
     };
@@ -274,11 +276,11 @@ describe("Redis Sentinel, timeout hardening, and optional queue separation", () 
   it("disconnects primary and BullMQ clients even while status is reconnecting", async () => {
     const Redis: RedisModuleShape["default"] = await loadRedis({});
 
-    const primaryClient: { status: string; disconnect: jest.Mock } = {
+    const primaryClient: { status: string; disconnect: Mock } = {
       status: "reconnecting",
       disconnect: jest.fn(),
     };
-    const queueClient: { status: string; disconnect: jest.Mock } = {
+    const queueClient: { status: string; disconnect: Mock } = {
       status: "reconnecting",
       disconnect: jest.fn(),
     };

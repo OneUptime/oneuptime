@@ -597,7 +597,7 @@ const GettingStarted: FunctionComponent<ComponentProps> = (
         <button
           type="button"
           data-testid="welcome-checklist-celebration-dismiss"
-          aria-label={translator.translateText("Dismiss") || "Dismiss"}
+          aria-label={translator.translateText("Dismiss")}
           onClick={() => {
             setShowCompletionCelebration(false);
           }}

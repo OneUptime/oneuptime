@@ -10,10 +10,10 @@ import DeleteBy from "../Types/Database/DeleteBy";
 import FindBy from "../Types/Database/FindBy";
 import { OnCreate, OnDelete, OnFind } from "../Types/Database/Hooks";
 import { applyIncidentRelatedRecordPrivacyFilter } from "../Utils/Incident/IncidentPrivacyFilter";
+import RelationIdUtil from "../Utils/Database/RelationIdUtil";
 import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BadDataException from "../../Types/Exception/BadDataException";
 import PostmortemVersionKind from "../../Types/Incident/PostmortemVersionKind";
-import { JSONObject } from "../../Types/JSON";
 import ObjectID from "../../Types/ObjectID";
 import PositiveNumber from "../../Types/PositiveNumber";
 import {
@@ -44,6 +44,8 @@ const PERSON_KINDS: Array<PostmortemVersionKind> = [
   PostmortemVersionKind.Saved,
   PostmortemVersionKind.BeforeReplace,
 ];
+
+const INCIDENT_KEYS: Array<string> = ["incidentId", "incident"];
 
 export const readVersionKind: (value: unknown) => PostmortemVersionKind = (
   value: unknown,
@@ -146,9 +148,18 @@ export class Service extends ProjectReferencesService<Model> {
   ): Promise<OnCreate<Model>> {
     await super.onBeforeCreate(createBy);
 
-    const data: JSONObject = createBy.data as unknown as JSONObject;
+    const data: Record<string, unknown> = createBy.data as unknown as Record<
+      string,
+      unknown
+    >;
     const isOneUptime: boolean = Boolean(
       createBy.props.isRoot || createBy.props.isMasterAdmin,
+    );
+
+    const incidentId: ObjectID | null = RelationIdUtil.readIntoIdColumn(
+      data,
+      INCIDENT_KEYS,
+      "Incident",
     );
 
     data["name"] = normalizeVersionName(data["name"]) || null;
@@ -161,15 +172,13 @@ export class Service extends ProjectReferencesService<Model> {
 
     // OneUptime's own versions say what they were handed; a person's is read now.
     if (!isOneUptime || typeof data["markdown"] !== "string") {
-      if (!createBy.data.incidentId) {
+      if (!incidentId) {
         throw new BadDataException(
           "A version names the incident whose postmortem it keeps.",
         );
       }
 
-      createBy.data.markdown = await this.readPostmortemMarkdown(
-        new ObjectID(createBy.data.incidentId.toString()),
-      );
+      createBy.data.markdown = await this.readPostmortemMarkdown(incidentId);
     }
 
     if (!isOneUptime || !Array.isArray(data["editorUserIds"])) {

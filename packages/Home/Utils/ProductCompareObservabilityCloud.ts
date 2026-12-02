@@ -170,7 +170,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
-            title: "Error Tracking, Continuous Profiling & RUM",
+            title: "Error Tracking, Profiles & RUM",
             description:
               "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
             productColumn: "tick",
@@ -505,7 +505,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
-            title: "Error Tracking, Continuous Profiling & RUM",
+            title: "Error Tracking, Profiles & RUM",
             description:
               "Grouped exceptions, CPU/memory flamegraphs, and browser telemetry",
             productColumn: "tick",
@@ -1077,7 +1077,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
-            title: "Error Tracking, Continuous Profiling & RUM",
+            title: "Error Tracking, Profiles & RUM",
             description:
               "Grouped exceptions, CPU/memory flamegraphs, and real user monitoring",
             productColumn: "tick",
@@ -1659,7 +1659,7 @@ export const ObservabilityCloudProducts: Dictionary<Product> = {
             oneuptimeColumn: "100% OpenTelemetry-native",
           },
           {
-            title: "Continuous Profiling, Error Tracking & RUM",
+            title: "Profiles, Error Tracking & RUM",
             description:
               "CPU/memory flamegraphs, grouped exceptions, and real user monitoring",
             productColumn: "Partial / separate modules",

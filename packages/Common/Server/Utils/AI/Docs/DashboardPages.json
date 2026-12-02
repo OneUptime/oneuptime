@@ -10875,6 +10875,10 @@
       "stop asking",
       "12-hour clock",
       "24-hour clock",
+      "theme",
+      "dark mode",
+      "light mode",
+      "appearance",
       "my notifications & on-call"
     ],
     "path": "/dashboard/user-profile/overview",
@@ -10912,6 +10916,16 @@
   },
   {
     "title": "Time Format",
+    "where": [
+      "User Profile",
+      "Basic",
+      "Overview"
+    ],
+    "path": "/dashboard/user-profile/overview",
+    "kind": "setting"
+  },
+  {
+    "title": "Appearance",
     "where": [
       "User Profile",
       "Basic",
@@ -11036,6 +11050,22 @@
     ],
     "path": "/dashboard/user-profile/two-factor-auth",
     "kind": "setting"
+  },
+  {
+    "title": "Active Sessions",
+    "where": [
+      "User Profile",
+      "Security"
+    ],
+    "keywords": [
+      "sessions",
+      "devices",
+      "signed in",
+      "sign out other devices",
+      "revoke session"
+    ],
+    "path": "/dashboard/user-profile/active-sessions",
+    "kind": "page"
   },
   {
     "title": "Delete Account",

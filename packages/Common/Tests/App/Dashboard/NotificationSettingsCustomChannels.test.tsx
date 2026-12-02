@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import React from "react";
+import { NOTIFICATION_CHANNEL_NOT_AVAILABLE_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/NotificationSettings/NotificationMatrix";
 import NotificationSettings, {
   ChannelKey,
   getShownChannelKeys,
@@ -475,13 +476,25 @@ describe("the notification settings matrix and custom channels", () => {
     expect(bodyRows.length).toBeGreaterThan(0);
 
     for (const bodyRow of bodyRows) {
+      /*
+       * Every row spans all 10 channel columns with Custom Channels in the last
+       * column. An event WhatsApp cannot send (e.g. Mentioned in a postmortem,
+       * #9715 / #12074) omits only its WhatsApp switch and marks it unavailable.
+       */
+      const cells: Array<HTMLElement> = within(bodyRow).getAllByRole("cell");
       const switches: Array<HTMLElement> =
         within(bodyRow).getAllByRole("switch");
+      const unavailableChannels: number = within(bodyRow).queryAllByTestId(
+        NOTIFICATION_CHANNEL_NOT_AVAILABLE_TEST_ID,
+      ).length;
 
-      expect(switches).toHaveLength(10);
-      expect(switches[9]!.getAttribute("aria-label")).toMatch(
-        /^Custom Channels for /,
-      );
+      expect(cells).toHaveLength(10);
+      expect(switches).toHaveLength(10 - unavailableChannels);
+      expect(
+        within(cells[9]!).getByRole("switch", {
+          name: /^Custom Channels for /,
+        }),
+      ).toBe(switches[switches.length - 1]);
     }
   });
 

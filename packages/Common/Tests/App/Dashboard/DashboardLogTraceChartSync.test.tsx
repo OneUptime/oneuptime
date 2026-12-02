@@ -15,10 +15,12 @@ import RangeStartAndEndDateTime from "../../../Types/Time/RangeStartAndEndDateTi
 import DashboardChartType from "../../../Types/Dashboard/Chart/ChartType";
 import DashboardLogChartComponent from "../../../Types/Dashboard/DashboardComponents/DashboardLogChartComponent";
 import DashboardTraceChartComponent from "../../../Types/Dashboard/DashboardComponents/DashboardTraceChartComponent";
+import DashboardViewConfig from "../../../Types/Dashboard/DashboardViewConfig";
+import DefaultDashboardSize from "../../../Types/Dashboard/DashboardSize";
 import DashboardLogChartComponentUtil from "../../../Utils/Dashboard/Components/DashboardLogChartComponent";
 import DashboardTraceChartComponentUtil from "../../../Utils/Dashboard/Components/DashboardTraceChartComponent";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONObject, ObjectType } from "../../../Types/JSON";
 import DashboardLogChartComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardLogChartComponent";
 import DashboardTraceChartComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTraceChartComponent";
 
@@ -50,7 +52,7 @@ jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
 });
 
 jest.mock("recharts", () => {
-  const reactModule: typeof React = jest.requireActual("react");
+  const reactModule: typeof React = jest.requireActual("react") as typeof React;
   const makeChartStub: (
     kind: string,
   ) => (props: {
@@ -109,6 +111,12 @@ const RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_ONE_HOUR,
 };
 
+const EMPTY_VIEW_CONFIG: DashboardViewConfig = {
+  _type: ObjectType.DashboardViewConfig,
+  components: [],
+  heightInDashboardUnits: DefaultDashboardSize.heightInDashboardUnits,
+};
+
 beforeEach(() => {
   mockApiPost.mockReset();
 });
@@ -151,14 +159,22 @@ describe("Cross-signal hover crosshair syncId forwarding", () => {
 
       const { rerender } = render(
         <DashboardLogChartComponentElement
+          key="log-chart-1"
           componentId={new ObjectID("11111111-1111-4111-8111-111111111111")}
           component={component}
           isEditMode={false}
           isSelected={false}
+          onComponentUpdate={() => {}}
+          totalCurrentDashboardWidthInPx={1200}
+          dashboardCanvasTopInPx={0}
+          dashboardCanvasLeftInPx={0}
+          dashboardCanvasWidthInPx={1200}
+          dashboardCanvasHeightInPx={800}
+          dashboardViewConfig={EMPTY_VIEW_CONFIG}
+          metricTypes={[]}
           dashboardStartAndEndDate={RANGE}
           dashboardComponentWidthInPx={400}
           dashboardComponentHeightInPx={220}
-          metrics={{ metricTypes: [], telemetryAttributes: [] }}
           refreshTick={0}
           chartSyncId="dashboard-sync-abc"
         />,
@@ -175,14 +191,22 @@ describe("Cross-signal hover crosshair syncId forwarding", () => {
       // Omitting chartSyncId omits syncId completely (never passes empty string).
       rerender(
         <DashboardLogChartComponentElement
+          key="log-chart-1"
           componentId={new ObjectID("11111111-1111-4111-8111-111111111111")}
           component={component}
           isEditMode={false}
           isSelected={false}
+          onComponentUpdate={() => {}}
+          totalCurrentDashboardWidthInPx={1200}
+          dashboardCanvasTopInPx={0}
+          dashboardCanvasLeftInPx={0}
+          dashboardCanvasWidthInPx={1200}
+          dashboardCanvasHeightInPx={800}
+          dashboardViewConfig={EMPTY_VIEW_CONFIG}
+          metricTypes={[]}
           dashboardStartAndEndDate={RANGE}
           dashboardComponentWidthInPx={400}
           dashboardComponentHeightInPx={220}
-          metrics={{ metricTypes: [], telemetryAttributes: [] }}
           refreshTick={0}
         />,
       );
@@ -251,14 +275,22 @@ describe("Cross-signal hover crosshair syncId forwarding", () => {
 
       const { rerender } = render(
         <DashboardTraceChartComponentElement
+          key="trace-chart-1"
           componentId={new ObjectID("22222222-2222-4222-8222-222222222222")}
           component={component}
           isEditMode={false}
           isSelected={false}
+          onComponentUpdate={() => {}}
+          totalCurrentDashboardWidthInPx={1200}
+          dashboardCanvasTopInPx={0}
+          dashboardCanvasLeftInPx={0}
+          dashboardCanvasWidthInPx={1200}
+          dashboardCanvasHeightInPx={800}
+          dashboardViewConfig={EMPTY_VIEW_CONFIG}
+          metricTypes={[]}
           dashboardStartAndEndDate={RANGE}
           dashboardComponentWidthInPx={400}
           dashboardComponentHeightInPx={220}
-          metrics={{ metricTypes: [], telemetryAttributes: [] }}
           refreshTick={0}
           chartSyncId="dashboard-sync-xyz"
         />,
@@ -275,14 +307,22 @@ describe("Cross-signal hover crosshair syncId forwarding", () => {
       // Omitting chartSyncId omits syncId completely.
       rerender(
         <DashboardTraceChartComponentElement
+          key="trace-chart-1"
           componentId={new ObjectID("22222222-2222-4222-8222-222222222222")}
           component={component}
           isEditMode={false}
           isSelected={false}
+          onComponentUpdate={() => {}}
+          totalCurrentDashboardWidthInPx={1200}
+          dashboardCanvasTopInPx={0}
+          dashboardCanvasLeftInPx={0}
+          dashboardCanvasWidthInPx={1200}
+          dashboardCanvasHeightInPx={800}
+          dashboardViewConfig={EMPTY_VIEW_CONFIG}
+          metricTypes={[]}
           dashboardStartAndEndDate={RANGE}
           dashboardComponentWidthInPx={400}
           dashboardComponentHeightInPx={220}
-          metrics={{ metricTypes: [], telemetryAttributes: [] }}
           refreshTick={0}
         />,
       );

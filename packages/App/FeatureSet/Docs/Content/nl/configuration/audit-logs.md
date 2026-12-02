@@ -70,7 +70,7 @@ Een wijziging van deze instellingen geldt binnen een minuut.
 | **Actor** | Wie de wijziging deed: een persoon, een API-sleutel, een workflow of `System` voor een wijziging die OneUptime zelf deed. Bij de wijziging van een persoon via een MCP-client staat welke. Bij de wijziging van een workflow staat waarmee hij draaide en met wiens machtigingen. |
 | **Wijzigingen** | Hoeveel velden zijn gewijzigd, of bij een aanmaak of verwijdering zijn vastgelegd. Bij een aanmelding of een sessie: hoe er is aangemeld, waarom dat mislukte of waarom de sessie eindigde. Klik erop om elk veld te zien. |
 
-Filter op **Resourcetype**, **Resourcenaam**, **Actie**, **E-mailadres gebruiker**, **Workflow uitgevoerd als**, **Machtigingen van de workflow gegeven door** of **Tijd**. Een wijziging toont alleen de velden die zijn veranderd, ervoor en erna, en een opslag die niets verandert, voegt geen vermelding toe.
+Filter op **Resourcetype**, **Resourcenaam**, **Actie**, **E-mailadres gebruiker**, **User Type**, **Workflow uitgevoerd als**, **Machtigingen van de workflow gegeven door** of **Tijd**. Een wijziging toont alleen de velden die zijn veranderd, ervoor en erna, en een opslag die niets verandert, voegt geen vermelding toe.
 
 Een veld dat naar een andere resource verwijst, zoals de status van een monitor, toont de huidige naam van die resource, met de ID eronder. Een resource die u niet mag lezen, toont **Naam verborgen**, en een die sindsdien is verwijderd, toont **Verwijderd**.
 

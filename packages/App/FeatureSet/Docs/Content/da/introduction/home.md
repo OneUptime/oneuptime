@@ -207,6 +207,7 @@ Tryk på `g` og derefter et bogstav for at gå direkte til et produkt. Tryk bogs
 | `g` derefter `d` | Dashboards |
 | `g` derefter `l` | Protokoller |
 | `g` derefter `t` | Spor |
+| `g` derefter `p` | Projektindstillinger |
 
 Genvejene står ikke i vejen. `?`, `/` og `g` gør intet, mens du skriver i et felt, og intet navigerer væk, mens en dialog er åben, så et forkert tastetryk ikke kan koste dig en halvt udfyldt formular. Ethvert andet produkt er én søgning væk med `Mod` + `K`.
 

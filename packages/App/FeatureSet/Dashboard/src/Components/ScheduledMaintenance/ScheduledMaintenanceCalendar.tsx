@@ -53,6 +53,7 @@ import Calendar, {
 } from "Common/UI/Components/Calendar/Calendar";
 import { CalendarEventAppearance } from "Common/UI/Components/Calendar/CalendarEventTone";
 import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
+import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import {
@@ -746,8 +747,7 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
           role="dialog"
           aria-label={
             activeEvent.title ||
-            translator.translateText("Maintenance event details") ||
-            "Maintenance event details"
+            translator.translateText("Maintenance event details")
           }
           className="w-80 max-w-[calc(100vw-2rem)] rounded-xl border border-gray-200 bg-white p-4 shadow-lg"
         >
@@ -764,7 +764,7 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
             </AppLink>
             <button
               type="button"
-              aria-label={translator.translateText("Close") || "Close"}
+              aria-label={translator.translateText("Close")}
               onClick={() => {
                 setSelectedEvent(null);
                 setTransitionError("");
@@ -841,7 +841,10 @@ const ScheduledMaintenanceCalendar: FunctionComponent<ComponentProps> = (
               role="alert"
               data-testid="maintenance-calendar-popover-error"
             >
-              {transitionError}
+              <ErrorInSentence
+                message={transitionError}
+                showWhereToLook={true}
+              />
             </p>
           )}
 

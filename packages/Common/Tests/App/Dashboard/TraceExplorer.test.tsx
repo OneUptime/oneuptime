@@ -4370,7 +4370,7 @@ describe("shareable URL state in TraceExplorer", () => {
       `/dashboard/project/telemetry/traces/view/${TRACE_ID}?spanId=auth&view=flamegraph&errors=true&criticalPath=true`,
     );
 
-    const copySpy: SpyInstance = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValue(true);
 
