@@ -2,10 +2,14 @@
  * EVERY TOOL CARRIES THE TITLE AND THE HINTS MCP DIRECTORIES ASK FOR.
  *
  * Anthropic's Claude Connectors Directory requires every tool to have a
- * `title` and a `readOnlyHint` or `destructiveHint` annotation: its developer
- * portal flags each tool that lacks one, to be fixed on the server before it
- * is submitted, and its reviewers hold tool names to 64 characters. ChatGPT's
- * app directory requires `readOnlyHint`, `destructiveHint` and
+ * `title` annotation and a `readOnlyHint` or `destructiveHint` annotation:
+ * its developer portal flags each tool that lacks one, to be fixed on the
+ * server before it is submitted, and its reviewers hold tool names to 64
+ * characters. On 2026-12-02 the portal flagged each of the 57 tools in
+ * oneuptime.com/mcp's default listing "Missing title annotation": each had
+ * its title only on the tool, where MCP's 2025-06-18 spec and ChatGPT read
+ * it. So every tool says its title in both places, in the same words.
+ * ChatGPT's app directory requires `readOnlyHint`, `destructiveHint` and
  * `openWorldHint` on every tool, each true or false. Claude lets a tool
  * marked read-only run without asking each time, so the hints have to be
  * right as well as present.
@@ -26,7 +30,10 @@
  * the handlers ToolHandler registers, through the MCP SDK's own Client over
  * an in-memory transport. That is every tool generateAllTools() makes - the
  * tools generated for database and analytics models, and the workflow,
- * helper and public status page tools written by hand.
+ * setup, Data Security, helper, docs and public status page tools written by
+ * hand. Every other listing - the default `core` one the directory reads at
+ * /mcp, or one a ?toolsets= asks for - is some of these tools, listed by the
+ * same handler.
  */
 
 import {
@@ -69,12 +76,14 @@ import RequestGate, { McpToolAccess } from "../OAuth/RequestGate";
 import { McpServer, createMCPServerInstance } from "../Server/MCPServer";
 import { isPublicStatusPageTool } from "../Tools/PublicStatusPageTools";
 import {
+  getListedToolAnnotations,
   isOutsideAddressTable,
   isPublishedTable,
+  writeToolAnnotations,
 } from "../Tools/ToolAnnotations";
 import { generateAllTools } from "../Tools/ToolGenerator";
 import McpCredentialUtil from "../Types/McpCredential";
-import { McpToolInfo } from "../Types/McpTypes";
+import { McpToolInfo, ToolAnnotations } from "../Types/McpTypes";
 import OneUptimeOperation from "../Types/OneUptimeOperation";
 
 /*
@@ -126,12 +135,24 @@ const REQUIRED_HINTS: Array<
   "readOnlyHint" | "destructiveHint" | "openWorldHint"
 > = ["readOnlyHint", "destructiveHint", "openWorldHint"];
 
+function isText(value: unknown): value is string {
+  return typeof value === "string" && value.trim() !== "";
+}
+
 // What a directory would flag on a tool as it is listed: nothing, if it passes.
 function directoryFlags(tool: Tool): Array<string> {
   const flags: Array<string> = [];
+  const annotatedTitle: unknown = tool.annotations?.title;
 
-  if (typeof tool.title !== "string" || tool.title.trim() === "") {
+  if (!isText(tool.title)) {
     flags.push("no title");
+  }
+
+  // What Claude's directory names a tool by: "Missing title annotation".
+  if (!isText(annotatedTitle)) {
+    flags.push("no title annotation");
+  } else if (isText(tool.title) && annotatedTitle !== tool.title) {
+    flags.push("a title annotation other than its title");
   }
 
   for (const hint of REQUIRED_HINTS) {
@@ -228,8 +249,84 @@ describe("every tool carries the title and the hints MCP directories ask for", (
     expect(names.length).toBeGreaterThan(100);
   });
 
-  test("every tool has a title, and says whether it is read-only, destructive and open-world", () => {
+  test("every tool has a title, the same title in its annotations, and says whether it is read-only, destructive and open-world", () => {
     expect(flaggedTools(listed())).toEqual([]);
+  });
+
+  test("every tool's annotations carry its title, word for word, whether it was generated or written by hand", () => {
+    const unlike: Array<[string, unknown, unknown]> = listed()
+      .filter((tool: Tool): boolean => {
+        return tool.annotations?.title !== tool.title;
+      })
+      .map((tool: Tool): [string, unknown, unknown] => {
+        return [tool.name, tool.title, tool.annotations?.title];
+      });
+
+    expect(unlike).toEqual([]);
+
+    function listedTool(name: string): Tool | undefined {
+      return listed().find((tool: Tool): boolean => {
+        return tool.name === name;
+      });
+    }
+
+    // One of each kind, and one from each file of tools written by hand.
+    for (const [name, title] of [
+      // Generated for a database model, and for an analytics model.
+      ["count_alerts", "Count Alerts"],
+      ["list_logs", "List Logs"],
+      // Workflow, setup, Data Security, helper, move, docs and status page tools.
+      ["acknowledge_incident", "Acknowledge Incident"],
+      ["set_up_website_monitoring", "Set Up Website Monitoring"],
+      ["respond_on_data_store", "Respond On Data Store"],
+      ["oneuptime_describe_resource", "Describe OneUptime Resource"],
+      ["oneuptime_move_in_list", "Move Row in List"],
+      ["search_docs", "Search Docs"],
+      ["get_public_status_page_overview", "Get Status Page Overview"],
+    ] as Array<[string, string]>) {
+      expect([
+        name,
+        listedTool(name)?.title,
+        listedTool(name)?.annotations?.title,
+      ]).toEqual([name, title, title]);
+    }
+
+    // What Claude's portal reads for count_alerts: its title, and its hints as they were.
+    expect(listedTool("count_alerts")?.annotations).toEqual({
+      title: "Count Alerts",
+      readOnlyHint: true,
+      destructiveHint: false,
+      openWorldHint: false,
+    });
+  });
+
+  test("a tool is listed with its own title first in its annotations, and its hints as they were made", () => {
+    const hints: ToolAnnotations = writeToolAnnotations({ openWorld: true });
+    const listedAnnotations: ToolAnnotations | undefined =
+      getListedToolAnnotations({
+        title: "Create Incident",
+        annotations: hints,
+      });
+
+    expect(listedAnnotations).toEqual({
+      title: "Create Incident",
+      readOnlyHint: false,
+      destructiveHint: true,
+      openWorldHint: true,
+    });
+    // First, where MCP's ToolAnnotations has it.
+    expect(Object.keys(listedAnnotations || {})[0]).toBe("title");
+    // A tool's hints serve every connection, so listing it leaves them as they were.
+    expect(hints).toEqual(writeToolAnnotations({ openWorld: true }));
+    // Hints given a title of their own are listed with the tool's.
+    expect(
+      getListedToolAnnotations({
+        title: "Create Incident",
+        annotations: { ...hints, title: "Open an Incident" },
+      })?.title,
+    ).toBe("Create Incident");
+    // A tool with no title has none to give: the check above flags it.
+    expect(getListedToolAnnotations({ annotations: hints })).toBe(hints);
   });
 
   test("a tool is marked read-only exactly when the server lets a read-only sign-in call it", () => {
@@ -408,54 +505,96 @@ describe("every tool carries the title and the hints MCP directories ask for", (
       openWorldHint: false,
     };
 
+    // A tool's hints when it reads, with the title it is named by there.
+    const readsAs: (title: string) => Tool["annotations"] = (
+      title: string,
+    ): Tool["annotations"] => {
+      return { title, ...reads };
+    };
+
     expect(
       flaggedTools([
         { name: "no_title", inputSchema, annotations: reads },
-        { name: "blank_title", title: "  ", inputSchema, annotations: reads },
+        {
+          name: "blank_title",
+          title: "  ",
+          inputSchema,
+          annotations: readsAs("  "),
+        },
         // A title only in annotations is not the tool's title.
         {
           name: "title_in_annotations",
           inputSchema,
-          annotations: { ...reads, title: "Title In Annotations" },
+          annotations: readsAs("Title In Annotations"),
+        },
+        // How every tool was listed when Claude's portal flagged them all.
+        {
+          name: "title_only_on_the_tool",
+          title: "Title Only On The Tool",
+          inputSchema,
+          annotations: reads,
+        },
+        {
+          name: "blank_title_annotation",
+          title: "Blank Title Annotation",
+          inputSchema,
+          annotations: readsAs(" "),
+        },
+        // The same title is the same words, as they are written.
+        {
+          name: "title_in_other_words",
+          title: "Title In Other Words",
+          inputSchema,
+          annotations: readsAs("Title in other words"),
         },
         { name: "no_annotations", title: "No Annotations", inputSchema },
         {
           name: "destructive_only",
           title: "Destructive Only",
           inputSchema,
-          annotations: { destructiveHint: true },
+          annotations: { title: "Destructive Only", destructiveHint: true },
         },
         // Enough for MCP, which reads the rest as their defaults, but not for ChatGPT.
         {
           name: "read_only_only",
           title: "Read Only Only",
           inputSchema,
-          annotations: { readOnlyHint: true },
+          annotations: { title: "Read Only Only", readOnlyHint: true },
         },
         {
           name: "writes_without_saying_how",
           title: "Writes Without Saying How",
           inputSchema,
-          annotations: { readOnlyHint: false, openWorldHint: false },
+          annotations: {
+            title: "Writes Without Saying How",
+            readOnlyHint: false,
+            openWorldHint: false,
+          },
         },
         {
           name: "n".repeat(MAX_TOOL_NAME_LENGTH + 1),
           title: "Long Name",
           inputSchema,
-          annotations: reads,
+          annotations: readsAs("Long Name"),
         },
         {
           name: "n".repeat(MAX_TOOL_NAME_LENGTH),
           title: "Longest Name",
           inputSchema,
-          annotations: reads,
+          annotations: readsAs("Longest Name"),
         },
-        { name: "reads", title: "Reads", inputSchema, annotations: reads },
+        {
+          name: "reads",
+          title: "Reads",
+          inputSchema,
+          annotations: readsAs("Reads"),
+        },
         {
           name: "writes",
           title: "Writes",
           inputSchema,
           annotations: {
+            title: "Writes",
             readOnlyHint: false,
             destructiveHint: true,
             openWorldHint: false,
@@ -463,12 +602,20 @@ describe("every tool carries the title and the hints MCP directories ask for", (
         },
       ]),
     ).toEqual([
-      ["no_title", ["no title"]],
-      ["blank_title", ["no title"]],
+      ["no_title", ["no title", "no title annotation"]],
+      ["blank_title", ["no title", "no title annotation"]],
       ["title_in_annotations", ["no title"]],
+      ["title_only_on_the_tool", ["no title annotation"]],
+      ["blank_title_annotation", ["no title annotation"]],
+      ["title_in_other_words", ["a title annotation other than its title"]],
       [
         "no_annotations",
-        ["no readOnlyHint", "no destructiveHint", "no openWorldHint"],
+        [
+          "no title annotation",
+          "no readOnlyHint",
+          "no destructiveHint",
+          "no openWorldHint",
+        ],
       ],
       ["destructive_only", ["no readOnlyHint", "no openWorldHint"]],
       ["read_only_only", ["no destructiveHint", "no openWorldHint"]],
