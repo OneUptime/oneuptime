@@ -1,5 +1,6 @@
 import type { AxiosResponse } from "axios";
 import apiClient from "./client";
+import { isRefusedSelect } from "./refusedSelect";
 import { postFilteredList, type ListFilter } from "./recordFilters";
 import {
   getResolvedStateIds,
@@ -134,29 +135,49 @@ export async function fetchIncidentById(
   projectId: string,
   incidentId: string,
 ): Promise<IncidentItem | null> {
-  const response: AxiosResponse = await apiClient.post(
-    "/api/incident/get-list?skip=0&limit=1",
-    {
-      query: { _id: incidentId },
-      select: {
-        _id: true,
-        title: true,
-        incidentNumber: true,
-        incidentNumberWithPrefix: true,
-        description: true,
-        rootCause: true,
-        declaredAt: true,
-        createdAt: true,
-        currentIncidentState: { _id: true, name: true, color: true },
-        incidentSeverity: { _id: true, name: true, color: true },
-        monitors: { _id: true, name: true },
+  const baseSelect: Record<string, unknown> = {
+    _id: true,
+    title: true,
+    incidentNumber: true,
+    incidentNumberWithPrefix: true,
+    description: true,
+    rootCause: true,
+    declaredAt: true,
+    createdAt: true,
+    currentIncidentState: { _id: true, name: true, color: true },
+    incidentSeverity: { _id: true, name: true, color: true },
+    monitors: { _id: true, name: true },
+  };
+
+  let response: AxiosResponse;
+  try {
+    response = await apiClient.post(
+      "/api/incident/get-list?skip=0&limit=1",
+      {
+        query: { _id: incidentId },
+        select: { ...baseSelect, remediationNotes: true },
+        sort: {},
       },
-      sort: {},
-    },
-    {
-      headers: { tenantid: projectId },
-    },
-  );
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  } catch (err: unknown) {
+    if (!isRefusedSelect(err)) {
+      throw err;
+    }
+    response = await apiClient.post(
+      "/api/incident/get-list?skip=0&limit=1",
+      {
+        query: { _id: incidentId },
+        select: baseSelect,
+        sort: {},
+      },
+      {
+        headers: { tenantid: projectId },
+      },
+    );
+  }
 
   /*
    * `null` for a row that is not there, and never `undefined`.
@@ -259,6 +280,20 @@ export async function changeIncidentState(
         projectId,
       },
     },
+    {
+      headers: { tenantid: projectId },
+    },
+  );
+}
+
+export async function updateIncidentRootCauseAndRemediation(
+  projectId: string,
+  incidentId: string,
+  data: { rootCause?: string; remediationNotes?: string },
+): Promise<void> {
+  await apiClient.put(
+    `/api/incident/${encodeURIComponent(incidentId)}`,
+    { data },
     {
       headers: { tenantid: projectId },
     },

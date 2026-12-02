@@ -117,6 +117,7 @@ export interface IncidentItem
     | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   declaredAt: string;
   createdAt: string;
   currentIncidentState: NamedEntityWithColor;
@@ -146,6 +147,7 @@ export interface AlertItem
     | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   createdAt: string;
   currentAlertState: NamedEntityWithColor;
   alertSeverity: NamedEntityWithColor &
@@ -215,6 +217,7 @@ export interface IncidentEpisodeItem
     | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   createdAt: string;
   declaredAt: string;
   incidentCount: number;
@@ -241,6 +244,7 @@ export interface AlertEpisodeItem
     "createdAt" | "currentAlertState" | "alertSeverity" | "projectId"
   > {
   rootCause?: string;
+  remediationNotes?: string;
   createdAt: string;
   alertCount: number;
   currentAlertState: NamedEntityWithColor;
