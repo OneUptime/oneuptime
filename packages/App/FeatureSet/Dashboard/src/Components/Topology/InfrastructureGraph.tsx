@@ -14,6 +14,7 @@ import ReactFlow, {
   Edge,
   EdgeProps,
   MarkerType,
+  MiniMap,
   Node,
   NodeProps,
   ReactFlowInstance,
@@ -117,6 +118,9 @@ export type TrafficLabel = "hover" | "calls" | "errors" | "latency";
 
 /* Up to this many lines are labeled from the start (see the component). */
 export const MAX_ALWAYS_LABELED_LINES: number = 6;
+/* Show the collapsible overview minimap once the map holds this many cards. */
+export const MIN_NODES_FOR_MINIMAP: number = 8;
+const MINIMAP_MASK_COLOR: string = "var(--ou-flow-mask,rgba(241,245,249,0.7))";
 
 export interface ComponentProps {
   model: InfrastructureTopologyModel;
@@ -1133,6 +1137,8 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
     null,
   );
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null);
+  const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
+  const [showMiniMap, setShowMiniMap] = useState<boolean>(true);
   const metricsWindowSeconds: number =
     props.metricsWindowSeconds || DEFAULT_METRICS_WINDOW_SECONDS;
 
@@ -1159,8 +1165,41 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
       ? "calls"
       : "hover");
 
+  const validNodeIds: Set<string> = useMemo(() => {
+    return new Set<string>(
+      layout.nodes.map((node: Node<CardData>): string => {
+        return node.id;
+      }),
+    );
+  }, [layout.nodes]);
+
+  const effectiveHoveredNodeId: string | null =
+    hoveredNodeId && validNodeIds.has(hoveredNodeId) ? hoveredNodeId : null;
+
+  const hoveredAdjacentNodeIds: Set<string> | null = useMemo(() => {
+    if (!effectiveHoveredNodeId) {
+      return null;
+    }
+    const adjacent: Set<string> = new Set<string>([effectiveHoveredNodeId]);
+    for (const edge of layout.edges) {
+      if (edge.source === effectiveHoveredNodeId) {
+        adjacent.add(edge.target);
+      } else if (edge.target === effectiveHoveredNodeId) {
+        adjacent.add(edge.source);
+      }
+    }
+    for (const link of layout.traffic.links) {
+      if (link.from === effectiveHoveredNodeId) {
+        adjacent.add(link.to);
+      } else if (link.to === effectiveHoveredNodeId) {
+        adjacent.add(link.from);
+      }
+    }
+    return adjacent;
+  }, [effectiveHoveredNodeId, layout.edges, layout.traffic.links]);
+
   const edges: Array<Edge> = useMemo(() => {
-    return [
+    const builtEdges: Array<Edge> = [
       ...layout.edges,
       ...trafficEdges({
         model: props.model,
@@ -1178,11 +1217,29 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
         ),
       }),
     ];
+
+    if (!effectiveHoveredNodeId) {
+      return builtEdges;
+    }
+
+    return builtEdges.map((edge: Edge): Edge => {
+      const isConnected: boolean =
+        edge.source === effectiveHoveredNodeId ||
+        edge.target === effectiveHoveredNodeId;
+      return {
+        ...edge,
+        style: {
+          ...edge.style,
+          opacity: isConnected ? 1 : 0.35,
+        },
+      };
+    });
   }, [
     layout,
     props.model,
     trafficLabel,
     hoveredEdgeId,
+    effectiveHoveredNodeId,
     metricsWindowSeconds,
     // The translator is built anew every render; its language is what counts.
     graphTranslator.language,
@@ -1223,8 +1280,21 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
         connectable: false,
       });
     }
-    return [...layout.nodes, ...slots];
-  }, [layout]);
+    const styledCards: Array<Node<CardData>> = hoveredAdjacentNodeIds
+      ? layout.nodes.map((node: Node<CardData>): Node<CardData> => {
+          const isBlastRadiusDimmed: boolean = !hoveredAdjacentNodeIds.has(
+            node.id,
+          );
+          return {
+            ...node,
+            className: isBlastRadiusDimmed
+              ? "opacity-35 transition-opacity duration-150"
+              : "transition-opacity duration-150",
+          };
+        })
+      : layout.nodes;
+    return [...styledCards, ...slots];
+  }, [layout, hoveredAdjacentNodeIds]);
 
   const hoveredLink: InfrastructureTrafficLink | null =
     (hoveredEdgeId &&
@@ -1357,6 +1427,25 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
             </div>
           </div>
         )}
+        {layout.nodes.length >= MIN_NODES_FOR_MINIMAP && (
+          <button
+            type="button"
+            data-testid="infrastructure-map-minimap-toggle"
+            aria-pressed={showMiniMap}
+            className={`rounded-md border px-2.5 py-1 text-xs font-medium ${
+              showMiniMap
+                ? "border-indigo-200 bg-indigo-50 text-indigo-700"
+                : "border-gray-200 bg-white text-gray-600 hover:bg-gray-50"
+            }`}
+            onClick={() => {
+              setShowMiniMap((current: boolean): boolean => {
+                return !current;
+              });
+            }}
+          >
+            {t(showMiniMap ? "Hide minimap" : "Show minimap")}
+          </button>
+        )}
         <span
           className="text-xs text-gray-500"
           data-testid="infrastructure-zoom-hint"
@@ -1414,6 +1503,18 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
             }
             props.onOpenNode(node.id);
           }}
+          onNodeMouseEnter={(_event: React.MouseEvent, node: Node) => {
+            if (
+              node.id.startsWith(ROUTE_SLOT_PREFIX) ||
+              node.id === OVERFLOW_ID
+            ) {
+              return;
+            }
+            setHoveredNodeId(node.id);
+          }}
+          onNodeMouseLeave={() => {
+            setHoveredNodeId(null);
+          }}
           onEdgeClick={(_event: React.MouseEvent, edge: Edge) => {
             const link: InfrastructureTrafficLink | undefined = (
               edge.data as TrafficEdgeData | undefined
@@ -1432,6 +1533,27 @@ const InfrastructureGraph: FunctionComponent<ComponentProps> = (
           }}
         >
           <Controls showInteractive={false} />
+          {layout.nodes.length >= MIN_NODES_FOR_MINIMAP && showMiniMap && (
+            <MiniMap
+              position="bottom-right"
+              pannable={true}
+              zoomable={true}
+              nodeStrokeWidth={3}
+              nodeColor={(node: Node<CardData>): string => {
+                if (node.id.startsWith(ROUTE_SLOT_PREFIX)) {
+                  return "transparent";
+                }
+                return node.data?.statusColor || HEALTH_COLORS.unknown;
+              }}
+              maskColor={MINIMAP_MASK_COLOR}
+              ariaLabel={t("Infrastructure map minimap")}
+              style={{
+                backgroundColor: "var(--ou-surface-primary, #ffffff)",
+                border: "1px solid var(--ou-border-default, #e5e7eb)",
+                borderRadius: 8,
+              }}
+            />
+          )}
           <Background
             variant={BackgroundVariant.Dots}
             gap={22}

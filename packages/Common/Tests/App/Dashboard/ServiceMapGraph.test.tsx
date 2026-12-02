@@ -130,9 +130,18 @@ interface MockFlowProps {
   onMoveStart: (event: MouseEvent | TouchEvent, viewport: Viewport) => void;
   onMoveEnd: (event: MouseEvent | TouchEvent, viewport: Viewport) => void;
   onNodeClick: (event: React.MouseEvent, node: Node) => void;
+  onNodeMouseEnter?: (event: React.MouseEvent, node: Node) => void;
+  onNodeMouseLeave?: (event: React.MouseEvent, node: Node) => void;
   onEdgeClick: (event: React.MouseEvent, edge: Edge) => void;
   onEdgeMouseEnter: (event: React.MouseEvent, edge: Edge) => void;
   onEdgeMouseLeave: (event: React.MouseEvent, edge: Edge) => void;
+}
+
+interface MockMiniMapProps {
+  position?: string;
+  nodeColor?: (node: Node) => string;
+  maskColor?: string;
+  ariaLabel?: string;
 }
 
 /* What the map hands React Flow's zoom and fit buttons. */
@@ -156,6 +165,8 @@ const mockFlowRenders: Array<MockFlowProps> = [];
 let mockFlowMounts: number = 0;
 /* The props of React Flow's controls as last rendered. */
 let mockControlsProps: MockControlsProps | null = null;
+/* The props of React Flow's minimap as last rendered, or null when hidden. */
+let mockMiniMapProps: MockMiniMapProps | null = null;
 /* The props of the viewport guard as last rendered. */
 let mockGuardProps: FlowViewportGuardProps | null = null;
 /* One instance per mount of the viewport guard, oldest first. */
@@ -442,6 +453,18 @@ jest.mock("reactflow", () => {
       mockControlsProps = props;
       return null;
     },
+    MiniMap: (props: MockMiniMapProps) => {
+      mockMiniMapProps = props;
+      return (
+        <div
+          data-testid="reactflow-minimap"
+          data-position={props.position || ""}
+          data-has-node-color={String(Boolean(props.nodeColor))}
+          data-mask-color={props.maskColor || ""}
+          aria-label={props.ariaLabel || ""}
+        />
+      );
+    },
     Handle: () => {
       return null;
     },
@@ -459,10 +482,17 @@ jest.mock("reactflow", () => {
                 key={node.id}
                 data-testid={`map-node-${node.id}`}
                 data-context={String(node.data.dimmed)}
+                data-classname={node.className || ""}
                 data-x={String(node.position.x)}
                 data-footer={node.data.footer || ""}
                 onClick={(event: React.MouseEvent) => {
                   props.onNodeClick(event, node);
+                }}
+                onMouseEnter={(event: React.MouseEvent) => {
+                  props.onNodeMouseEnter?.(event, node);
+                }}
+                onMouseLeave={(event: React.MouseEvent) => {
+                  props.onNodeMouseLeave?.(event, node);
                 }}
               >
                 {node.data.label}
@@ -475,6 +505,7 @@ jest.mock("reactflow", () => {
                 key={edge.id}
                 data-testid={`map-edge-${edge.id}`}
                 data-animated={String(edge.animated)}
+                data-opacity={String(edge.style?.opacity ?? 1)}
                 data-label-show-background={String(edge.labelShowBg)}
                 data-label-color={String(edge.labelStyle?.fill || "")}
                 data-label-background={String(edge.labelBgStyle?.fill || "")}
@@ -2410,5 +2441,174 @@ describe("keeping the map on screen (issue #4117)", () => {
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByTestId("service-map-view-map"));
     expect(screen.getByTestId("service-map-zoom-hint")).toBeInTheDocument();
+  });
+});
+
+describe("ServiceMapGraph MiniMap, interactive Need attention tile & blast-radius spotlighting", () => {
+  test("renders a collapsible health-colored MiniMap when node count >= 8 and hides it below 8", async () => {
+    mockMiniMapProps = null;
+    // Default sample graph has 3 nodes (< 8) -> no MiniMap
+    await renderGraph();
+    expect(screen.queryByTestId("reactflow-minimap")).not.toBeInTheDocument();
+    expect(
+      screen.queryByTestId("service-map-minimap-toggle"),
+    ).not.toBeInTheDocument();
+
+    cleanup();
+    mockMiniMapProps = null;
+
+    // 8 connected nodes (>= 8) -> MiniMap appears at bottom-right and is collapsible
+    const entities: Array<TopologyEntity> = Array.from(
+      { length: 8 },
+      (_v: unknown, idx: number): TopologyEntity => {
+        return item(`svc-${idx}`, EntityType.Service);
+      },
+    );
+    const relationships: Array<TopologyRelationship> = Array.from(
+      { length: 7 },
+      (_v: unknown, idx: number): TopologyRelationship => {
+        return {
+          fromEntityKey: `svc-${idx}`,
+          toEntityKey: `svc-${idx + 1}`,
+          relationshipType: EntityRelationshipType.DependsOn,
+          callCount: 100,
+          errorCount: idx === 3 ? 20 : 0,
+        };
+      },
+    );
+
+    await renderGraph({ entities, relationships });
+
+    const miniMap: HTMLElement = screen.getByTestId("reactflow-minimap");
+    expect(miniMap).toHaveAttribute("data-position", "bottom-right");
+    expect(mockMiniMapProps?.nodeColor).toBeDefined();
+
+    // Node color reflects node health status
+    const renderedNodes: Array<Node> = flowProps().nodes;
+    const criticalNode: Node | undefined = renderedNodes.find((n: Node) => {
+      return n.id === "svc-4";
+    });
+    const healthyNode: Node | undefined = renderedNodes.find((n: Node) => {
+      return n.id === "svc-1";
+    });
+    expect(criticalNode).toBeDefined();
+    expect(healthyNode).toBeDefined();
+    expect(mockMiniMapProps!.nodeColor!(criticalNode!)).not.toBe(
+      mockMiniMapProps!.nodeColor!(healthyNode!),
+    );
+
+    // Collapsible toggle hides and restores the MiniMap
+    const toggle: HTMLElement = screen.getByTestId(
+      "service-map-minimap-toggle",
+    );
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveTextContent("Hide minimap");
+    fireEvent.click(toggle);
+    expect(screen.queryByTestId("reactflow-minimap")).not.toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveTextContent("Show minimap");
+    fireEvent.click(toggle);
+    expect(screen.getByTestId("reactflow-minimap")).toBeInTheDocument();
+  });
+
+  test("the Need attention summary KPI tile is an interactive toggle button synced with attentionOnly", async () => {
+    await renderGraph();
+
+    const kpiButton: HTMLElement = screen.getByTestId(
+      "service-map-attention-kpi",
+    );
+    const toolbarFilter: HTMLElement = screen.getByTestId(
+      "service-map-attention-filter",
+    );
+
+    expect(kpiButton.tagName).toBe("BUTTON");
+    expect(kpiButton).toHaveAttribute("type", "button");
+    expect(kpiButton).toHaveAttribute("aria-pressed", "false");
+    expect(toolbarFilter).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(kpiButton);
+    expect(kpiButton).toHaveAttribute("aria-pressed", "true");
+    expect(toolbarFilter).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(kpiButton);
+    expect(kpiButton).toHaveAttribute("aria-pressed", "false");
+    expect(toolbarFilter).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("hovering a node spotlights its direct upstream callers, downstream dependencies, and connecting edges", async () => {
+    const entities: Array<TopologyEntity> = [
+      item("gateway", EntityType.Service),
+      item("orders", EntityType.Service),
+      item("payments", EntityType.Service),
+      item("analytics", EntityType.Service),
+      item("warehouse", EntityType.Service),
+    ];
+    const relationships: Array<TopologyRelationship> = [
+      {
+        fromEntityKey: "gateway",
+        toEntityKey: "orders",
+        relationshipType: EntityRelationshipType.DependsOn,
+        callCount: 100,
+        errorCount: 0,
+      },
+      {
+        fromEntityKey: "orders",
+        toEntityKey: "payments",
+        relationshipType: EntityRelationshipType.DependsOn,
+        callCount: 80,
+        errorCount: 0,
+      },
+      {
+        fromEntityKey: "analytics",
+        toEntityKey: "warehouse",
+        relationshipType: EntityRelationshipType.DependsOn,
+        callCount: 40,
+        errorCount: 0,
+      },
+    ];
+
+    await renderGraph({ entities, relationships });
+
+    /*
+     * Hover "orders": gateway (upstream), orders (self), payments (downstream) stay bright;
+     * analytics & warehouse + their edge dim to opacity-35 / 0.35.
+     */
+    fireEvent.mouseEnter(screen.getByTestId("map-node-orders"));
+
+    expect(
+      screen.getByTestId("map-node-orders").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    expect(
+      screen.getByTestId("map-node-gateway").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    expect(
+      screen.getByTestId("map-node-payments").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    expect(
+      screen.getByTestId("map-node-analytics").getAttribute("data-classname"),
+    ).toContain("opacity-35");
+    expect(
+      screen.getByTestId("map-node-warehouse").getAttribute("data-classname"),
+    ).toContain("opacity-35");
+
+    const renderedEdges: Array<Edge> = flowProps().edges;
+    const connectedEdge: Edge | undefined = renderedEdges.find((e: Edge) => {
+      return e.source === "gateway" && e.target === "orders";
+    });
+    const unrelatedEdge: Edge | undefined = renderedEdges.find((e: Edge) => {
+      return e.source === "analytics" && e.target === "warehouse";
+    });
+    expect(connectedEdge?.style?.opacity).toBe(1);
+    expect(unrelatedEdge?.style?.opacity).toBe(0.35);
+
+    // Leaving restores full opacity everywhere
+    fireEvent.mouseLeave(screen.getByTestId("map-node-orders"));
+    expect(
+      screen.getByTestId("map-node-analytics").getAttribute("data-classname"),
+    ).not.toContain("opacity-35");
+    const restoredEdge: Edge | undefined = flowProps().edges.find((e: Edge) => {
+      return e.source === "analytics" && e.target === "warehouse";
+    });
+    expect(restoredEdge?.style?.opacity).toBe(1);
   });
 });
