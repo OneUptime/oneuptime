@@ -108,6 +108,14 @@ const MARKDOWN_COLUMNS_ADDED_LATER: Array<string> = [
   "FormSubmissionMessage.message",
   // Service catalog custom fields (#11677) came after the backfill.
   "Service.customFields",
+  /*
+   * Collaborative postmortems (#12110) — comments, live co-editing document
+   * snapshots, and version history — came after the backfill.
+   */
+  "IncidentPostmortemComment.note",
+  "IncidentPostmortemDocument.editingStartedMarkdown",
+  "IncidentPostmortemDocument.writtenMarkdown",
+  "IncidentPostmortemVersion.markdown",
 ];
 
 async function statementsFor(
