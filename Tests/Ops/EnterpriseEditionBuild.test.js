@@ -583,9 +583,12 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
       expect(build[install]).toContain("--ignore-scripts");
     });
 
-    test("type-checks the ee server with ee's own tsc before anything ships", () => {
+    test("type-checks the ee server with ee's own tsc and an 8 GiB heap before anything ships", () => {
       const typeCheck = indexOfLine((line) => {
-        return line === "RUN ./node_modules/.bin/tsc -p tsconfig.json";
+        return (
+          line ===
+          'RUN NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" ./node_modules/.bin/tsc -p tsconfig.json'
+        );
       }, "ee tsc");
       const sources = build.indexOf("COPY ./ee /usr/src/ee");
       const workdirs = build
@@ -640,7 +643,7 @@ describe("packages/App/Dockerfile.tpl: the production build", () => {
 
     test("drops ee's devDependencies only after the type-check needed them", () => {
       const typeCheck = build.indexOf(
-        "RUN ./node_modules/.bin/tsc -p tsconfig.json",
+        'RUN NODE_OPTIONS="--max-old-space-size=8192${NODE_OPTIONS:+ $NODE_OPTIONS}" ./node_modules/.bin/tsc -p tsconfig.json',
       );
       const prune = indexOfLine((line) => {
         return line.startsWith("RUN npm --prefix /usr/src/ee prune");
