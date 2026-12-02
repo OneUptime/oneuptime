@@ -22,6 +22,11 @@ import OneUptimeApiService, {
   OneUptimeApiError,
 } from "../Services/OneUptimeApiService";
 import { LIST_DEFAULT_LIMIT } from "../Config/ServerConfig";
+import {
+  CALL_READ_TOOL_NAME,
+  ResolveReadToolCallResult,
+  resolveReadToolCall,
+} from "../Tools/CallReadTool";
 import { isDocsTool, handleDocsTool } from "../Tools/DocsTools";
 import {
   DESCRIBE_RESOURCE_TOOL_NAME,
@@ -35,6 +40,7 @@ import {
 } from "../Tools/PublicStatusPageTools";
 import {
   generateWorkflowTools,
+  isReadOnlyWorkflowTool,
   isWorkflowTool,
   handleWorkflowTool,
 } from "../Tools/WorkflowTools";
@@ -759,6 +765,13 @@ async function executeCallTool(
             !isWorkflowTool(t.name)
           );
         }),
+        tools.filter((t: McpToolInfo) => {
+          return (
+            isWorkflowTool(t.name) &&
+            isReadOnlyWorkflowTool(t.name) &&
+            t.name !== CALL_READ_TOOL_NAME
+          );
+        }),
       );
       return textToToolResult(responseText);
     }
@@ -807,6 +820,59 @@ async function executeCallTool(
           ),
         );
       }
+
+      if (name === CALL_READ_TOOL_NAME) {
+        const resolved: ResolveReadToolCallResult = resolveReadToolCall({
+          args,
+          callableTools: tools,
+          getToolAccess: (toolName: string, catalog: McpToolInfo[]) => {
+            return RequestGate.getToolAccess(toolName, catalog);
+          },
+          isPublicTool: (toolName: string): boolean => {
+            return (
+              isHelperTool(toolName) ||
+              isDocsTool(toolName) ||
+              isPublicStatusPageTool(toolName)
+            );
+          },
+          isMutatingWorkflowTool: (toolName: string): boolean => {
+            return (
+              isWorkflowTool(toolName) && !isReadOnlyWorkflowTool(toolName)
+            );
+          },
+          getDomainToolsets: (candidate: McpToolInfo): Array<string> => {
+            return getToolsetsForTool(candidate).filter(
+              (toolsetName: McpToolsetName): boolean => {
+                return toolsetName !== "core" && toolsetName !== "all";
+              },
+            );
+          },
+        });
+
+        if (!resolved.ok) {
+          return buildErrorResult(
+            CALL_READ_TOOL_NAME,
+            new Error(resolved.error),
+            credential,
+            resolved.suggestion,
+          );
+        }
+
+        return executeCallTool(
+          {
+            ...request,
+            params: {
+              ...request.params,
+              name: resolved.targetName,
+              arguments: resolved.targetArgs,
+            },
+          },
+          tools,
+          credential,
+          fullCatalog,
+        );
+      }
+
       const envelope: JSONObject = await handleWorkflowTool(
         name,
         args,

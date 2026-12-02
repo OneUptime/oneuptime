@@ -68,9 +68,12 @@ describe("MCP Toolsets", () => {
 
       for (const expected of [
         "list_incidents",
+        "list_incident_internal_notes",
         "acknowledge_incident",
         "list_monitors",
+        "list_monitor_status_events",
         "list_logs",
+        "list_change_events",
         "list_service_level_objectives",
         "list_on_call_duty_policy_schedules",
         "list_workflows",
@@ -82,6 +85,7 @@ describe("MCP Toolsets", () => {
         "read_docs",
         "oneuptime_help",
         "oneuptime_whoami",
+        "oneuptime_call_read_tool",
       ]) {
         expect(coreNames.has(expected)).toBe(true);
       }
@@ -176,6 +180,24 @@ describe("MCP Toolsets", () => {
           return t.name === "create_incident";
         }),
       ).toBe(false);
+    });
+
+    it("does not leak hand-written workflow tools into ?toolsets=workflows", () => {
+      const resolved: ResolvedRequestTools = resolveRequestTools(
+        allTools,
+        "workflows",
+      );
+      const names: Set<string> = new Set(
+        resolved.listedTools.map((t: McpToolInfo): string => {
+          return t.name;
+        }),
+      );
+
+      expect(names.has("list_workflows")).toBe(true);
+      expect(names.has("list_runbooks")).toBe(true);
+      expect(names.has("scrub_data_security_finding")).toBe(false);
+      expect(names.has("acknowledge_incident")).toBe(false);
+      expect(names.has("invite_people")).toBe(false);
     });
 
     it("returns the full catalog for ?toolsets=all", () => {
