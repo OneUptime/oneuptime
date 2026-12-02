@@ -161,6 +161,25 @@ jest.mock(
     };
   },
 );
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/OnCallTestPage/SendTestPageModal",
+  () => {
+    return {
+      __esModule: true,
+      default: (props: { target: { kind: string; policyId?: string } }) => {
+        return (
+          <div
+            data-testid="mock-send-test-page-modal"
+            data-target-kind={props.target.kind}
+            data-policy-id={props.target.policyId || ""}
+          >
+            Test Policy Modal
+          </div>
+        );
+      },
+    };
+  },
+);
 
 import OnCallDutyPolicyView from "../../../../App/FeatureSet/Dashboard/src/Pages/OnCallDuty/OnCallDutyPolicy/Index";
 import {
@@ -220,12 +239,15 @@ describe("OnCallDutyPolicy Overview ResourceHeroLayout (issue #11675)", () => {
       screen.getByText("Primary escalation policy for platform services."),
     ).toBeInTheDocument();
     expect(
+      screen.getByTestId("on-call-policy-hero-test-policy"),
+    ).toBeInTheDocument();
+    expect(
       screen.getByTestId("on-call-policy-hero-escalation-rules"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("on-call-policy-hero-edit")).toBeInTheDocument();
   });
 
-  test("navigates to Escalation Rules and opens Edit modal from hero controls", async () => {
+  test("navigates to Escalation Rules, opens Edit modal, and opens Test this policy modal from hero controls", async () => {
     render(
       <MemoryRouter>
         <OnCallDutyPolicyView
@@ -234,6 +256,20 @@ describe("OnCallDutyPolicy Overview ResourceHeroLayout (issue #11675)", () => {
           hasPaymentMethod={false}
         />
       </MemoryRouter>,
+    );
+
+    const testPolicyBtn: HTMLElement = await screen.findByTestId(
+      "on-call-policy-hero-test-policy",
+    );
+    expect(testPolicyBtn).toHaveTextContent("Test this policy");
+    fireEvent.click(testPolicyBtn);
+    const testModal: HTMLElement = await screen.findByTestId(
+      "mock-send-test-page-modal",
+    );
+    expect(testModal).toHaveAttribute("data-target-kind", "policy");
+    expect(testModal).toHaveAttribute(
+      "data-policy-id",
+      "11675300-0000-4000-8000-000000000002",
     );
 
     const escalationBtn: HTMLElement = await screen.findByTestId(
@@ -246,5 +282,31 @@ describe("OnCallDutyPolicy Overview ResourceHeroLayout (issue #11675)", () => {
     await waitFor(() => {
       expect(screen.getByText("Edit On-Call Policy")).toBeInTheDocument();
     });
+  });
+
+  test("hides Test this policy in hero when policy is archived", async () => {
+    const archivedPolicy: OnCallDutyPolicy = new OnCallDutyPolicy();
+    archivedPolicy._id = "11675300-0000-4000-8000-000000000002";
+    archivedPolicy.name = "Legacy Policy" as never;
+    archivedPolicy.isArchived = true;
+    archivedPolicy.labels = [];
+    getItemMock.mockResolvedValue(archivedPolicy);
+
+    render(
+      <MemoryRouter>
+        <OnCallDutyPolicyView
+          pageRoute={new Route("/")}
+          currentProject={null}
+          hasPaymentMethod={false}
+        />
+      </MemoryRouter>,
+    );
+
+    expect(
+      await screen.findByTestId("on-call-policy-status-pill"),
+    ).toHaveTextContent("Archived");
+    expect(
+      screen.queryByTestId("on-call-policy-hero-test-policy"),
+    ).not.toBeInTheDocument();
   });
 });
