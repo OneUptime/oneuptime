@@ -4,6 +4,7 @@ import {
   PROBE_MONITOR_FETCH_LIMIT,
   PROBE_MONITORING_WORKERS,
   PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+  PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE,
 } from "../../Config";
 import MonitorUtil from "../../Utils/Monitors/Monitor";
 import MonitorCheckSlots, {
@@ -21,6 +22,8 @@ import APIException from "Common/Types/Exception/ApiException";
 import { JSONArray } from "Common/Types/JSON";
 import API from "Common/Utils/API";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import { EVERY_MINUTE } from "Common/Utils/CronTime";
 import BasicCron from "Common/Server/Utils/BasicCron";
@@ -141,6 +144,7 @@ const splitMonitorCheckSlots: SplitMonitorCheckSlots =
   new SplitMonitorCheckSlots({
     lightweightCapacity: MONITOR_CHECKS_AT_ONCE,
     syntheticCapacity: PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY,
+    syntheticMaxWaiters: PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE,
   });
 
 const monitorCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.lightweight;
@@ -150,6 +154,30 @@ const syntheticCheckSlots: MonitorCheckSlots = splitMonitorCheckSlots.synthetic;
 const checksInProgress: Set<Promise<void>> = new Set<Promise<void>>();
 
 let lastWaitWarningAt: number | null = null;
+let lastSyntheticBackpressureWarnAt: number | null = null;
+let syntheticClaimBackpressureCount: number = 0;
+let syntheticSlotGaugesRegistered: boolean = false;
+
+function ensureSyntheticSlotGaugesRegistered(): void {
+  if (syntheticSlotGaugesRegistered) {
+    return;
+  }
+
+  syntheticSlotGaugesRegistered = true;
+
+  if (typeof AppMetrics.registerProbeSyntheticSlotGauges === "function") {
+    try {
+      AppMetrics.registerProbeSyntheticSlotGauges(() => {
+        return {
+          running: syntheticCheckSlots.getInUse(),
+          waiting: syntheticCheckSlots.getWaiting(),
+        };
+      });
+    } catch {
+      // Ignore metrics registration errors.
+    }
+  }
+}
 
 /*
  * Single-flight guard, scoped to each WORKER SLOT.
@@ -173,6 +201,8 @@ export function resetProbeWorkerRunState(): void {
   splitMonitorCheckSlots.reset();
   checksInProgress.clear();
   lastWaitWarningAt = null;
+  lastSyntheticBackpressureWarnAt = null;
+  syntheticClaimBackpressureCount = 0;
   fetchMoments.reset();
 }
 
@@ -184,6 +214,18 @@ export function getMonitorCheckSlots(): MonitorCheckSlots {
 // Exported for tests: the probe's isolated synthetic check slots (#11745).
 export function getSyntheticCheckSlots(): MonitorCheckSlots {
   return syntheticCheckSlots;
+}
+
+// Exported for observability & tests: synthetic checks currently queued waiting for a slot (#12027).
+export function getSyntheticWaiterCount(): number {
+  return syntheticCheckSlots.getWaiting();
+}
+
+// Exported for observability & tests: synthetic checks or claims rejected by backpressure (#12027).
+export function getSyntheticRejectedCount(): number {
+  return (
+    syntheticCheckSlots.getRejectedCount() + syntheticClaimBackpressureCount
+  );
 }
 
 // Exported for tests: how many workers the cron has fetching now.
@@ -365,6 +407,18 @@ export class FetchListAndProbe {
         return;
       }
 
+      /*
+       * Backpressure (#12027): do not keep claiming monitor batches from the
+       * server while the bounded synthetic lane is already saturated (no free
+       * slots and waiter queue at capacity). Leaving work unclaimed lets
+       * healthy / autoscaled probe replicas pick it up instead of piling up
+       * synthetic monitors in memory until OOM.
+       */
+      if (splitMonitorCheckSlots.isSyntheticSaturated()) {
+        FetchListAndProbe.noteSyntheticBackpressure("claim_backpressure");
+        return;
+      }
+
       const room: number = await this.reserveRoom({ isMoreDue });
 
       if (room <= 0) {
@@ -477,6 +531,40 @@ export class FetchListAndProbe {
     );
   }
 
+  private static noteSyntheticBackpressure(
+    reason: "waiter_queue_full" | "claim_backpressure",
+  ): void {
+    if (reason === "claim_backpressure") {
+      syntheticClaimBackpressureCount++;
+    }
+
+    if (
+      typeof Telemetry.isMetricsEnabled === "function" &&
+      Telemetry.isMetricsEnabled() &&
+      typeof AppMetrics.getProbeSyntheticRejectedCounter === "function"
+    ) {
+      try {
+        AppMetrics.getProbeSyntheticRejectedCounter().add(1, { reason });
+      } catch {
+        // Ignore metrics errors.
+      }
+    }
+
+    const now: number = Date.now();
+    if (
+      lastSyntheticBackpressureWarnAt !== null &&
+      now - lastSyntheticBackpressureWarnAt < MONITOR_WAIT_WARNING_EVERY_MS
+    ) {
+      return;
+    }
+
+    lastSyntheticBackpressureWarnAt = now;
+
+    logger.warn(
+      `Synthetic monitor queue is full (${syntheticCheckSlots.getInUse()}/${syntheticCheckSlots.getCapacity()} running, ${syntheticCheckSlots.getWaiting()}/${syntheticCheckSlots.getMaxWaiters()} waiting); applying backpressure (${reason}) so probe memory stays bounded. Scale probe replicas or raise PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY / PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE.`,
+    );
+  }
+
   /*
    * Up to `limit` of this probe's due monitors, claimed for it by the
    * server; null when there are none to be had now - the server was busy,
@@ -563,15 +651,25 @@ export class FetchListAndProbe {
       );
 
       if (lane === MonitorCheckLane.Synthetic) {
+        ensureSyntheticSlotGaugesRegistered();
+
         /*
          * Synthetic (Playwright) checks move immediately to their own isolated
          * slot lane so slow browser executions never starve lightweight
-         * HTTP/API/Ping/TCP/DNS workers (#11745).
+         * HTTP/API/Ping/TCP/DNS workers (#11745). The waiter queue is strictly
+         * bounded (#12027) so synthetic backlogs never OOM the probe.
          */
         monitorCheckSlots.release(1);
 
-        const syntheticCheck: Promise<void> = syntheticCheckSlots
-          .reserve(1, 1)
+        const reservation: Promise<number> | null =
+          syntheticCheckSlots.tryReserve(1, 1);
+
+        if (!reservation) {
+          FetchListAndProbe.noteSyntheticBackpressure("waiter_queue_full");
+          continue;
+        }
+
+        const syntheticCheck: Promise<void> = reservation
           .then(async (taken: number): Promise<void> => {
             if (taken <= 0) {
               return;

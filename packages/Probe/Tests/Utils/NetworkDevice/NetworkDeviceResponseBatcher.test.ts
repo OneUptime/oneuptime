@@ -25,6 +25,8 @@ import GracefulShutdown, {
   ShutdownPriority,
 } from "Common/Server/Utils/GracefulShutdown";
 import logger from "Common/Server/Utils/Logger";
+import Telemetry from "Common/Server/Utils/Telemetry";
+import AppMetrics from "Common/Server/Utils/Telemetry/AppMetrics";
 
 function makeReport(
   index: number,
@@ -350,6 +352,73 @@ describe("NetworkDeviceResponseBatcher (#11922)", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
+  test("recovers from HTTP 413 Payload Too Large on a multi-item batch by splitting and delivering items individually (#12027)", async () => {
+    NetworkDeviceResponseBatcher.configure({
+      batchSize: 3,
+      flushIntervalMs: 60_000,
+      maxRetries: 0,
+    });
+
+    fetchSpy
+      .mockResolvedValueOnce(
+        new HTTPErrorResponse(413, { message: "Payload Too Large" }, {}),
+      )
+      .mockResolvedValueOnce(new HTTPResponse(200, { result: "ok" }, {}))
+      .mockResolvedValueOnce(
+        new HTTPErrorResponse(413, { message: "Single walk too large" }, {}),
+      )
+      .mockResolvedValueOnce(new HTTPResponse(200, { result: "ok" }, {}));
+
+    const p1: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+      report: makeReport(1),
+    });
+    const p2: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+      report: makeReport(2),
+    });
+    const p3: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+      report: makeReport(3),
+    });
+
+    await expect(p1).resolves.toBeUndefined();
+    await expect(p2).rejects.toThrow("HTTP 413: Single walk too large");
+    await expect(p3).resolves.toBeUndefined();
+
+    // 1 batch request + 3 individual deliveries; 413 does NOT enable rolling-upgrade fallback TTL.
+    expect(NetworkDeviceResponseBatcher.isBatchFallbackActive()).toBe(false);
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(fetchSpy.mock.calls[0]![0].url.toString()).toContain(
+      "/probe/network-device/response/ingest-batch",
+    );
+    expect(fetchSpy.mock.calls[1]![0].url.toString()).toMatch(
+      /\/probe\/network-device\/response\/ingest$/,
+    );
+    expect(fetchSpy.mock.calls[2]![0].url.toString()).toMatch(
+      /\/probe\/network-device\/response\/ingest$/,
+    );
+    expect(fetchSpy.mock.calls[3]![0].url.toString()).toMatch(
+      /\/probe\/network-device\/response\/ingest$/,
+    );
+  });
+
+  test("does not retry when a single-item batch gets HTTP 413 (#12027)", async () => {
+    NetworkDeviceResponseBatcher.configure({
+      batchSize: 1,
+      flushIntervalMs: 0,
+      maxRetries: 2,
+    });
+
+    fetchSpy.mockResolvedValueOnce(
+      new HTTPErrorResponse(413, { message: "Payload Too Large" }, {}),
+    );
+
+    await expect(
+      NetworkDeviceResponseBatcher.enqueue({ report: makeReport(1) }),
+    ).rejects.toThrow("HTTP 413: Payload Too Large");
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(sleepSpy).not.toHaveBeenCalled();
+  });
+
   test("retries HTTP 503 and 429 honoring Retry-After header with jitter", async () => {
     NetworkDeviceResponseBatcher.configure({
       batchSize: 1,
@@ -524,5 +593,224 @@ describe("NetworkDeviceResponseBatcher (#11922)", () => {
     expect(new Set<string>(deliveredIds).size).toBe(27);
     // 27 items at batchSize 5 -> 6 HTTP requests instead of 27.
     expect(fetchSpy).toHaveBeenCalledTimes(6);
+  });
+
+  describe("AppMetrics self-observability (#12027)", () => {
+    interface MetricRecord {
+      value: number;
+      attributes?: Record<string, unknown> | undefined;
+    }
+
+    let batchCounterCalls: Array<MetricRecord>;
+    let batchDurationCalls: Array<MetricRecord>;
+    let batchSizeCalls: Array<MetricRecord>;
+    let batchBytesCalls: Array<MetricRecord>;
+    let droppedCalls: Array<MetricRecord>;
+    let queueGaugeCallback:
+      | (() => { pending: number; queuedBytes: number })
+      | null;
+
+    beforeEach(() => {
+      batchCounterCalls = [];
+      batchDurationCalls = [];
+      batchSizeCalls = [];
+      batchBytesCalls = [];
+      droppedCalls = [];
+      queueGaugeCallback = null;
+
+      jest.spyOn(Telemetry, "isMetricsEnabled").mockReturnValue(true);
+
+      jest
+        .spyOn(AppMetrics, "getProbeNetworkDeviceIngestBatchCounter")
+        .mockReturnValue({
+          add: (value: number, attributes?: Record<string, unknown>): void => {
+            batchCounterCalls.push({ value, attributes });
+          },
+        } as unknown as ReturnType<
+          typeof AppMetrics.getProbeNetworkDeviceIngestBatchCounter
+        >);
+
+      jest
+        .spyOn(AppMetrics, "getProbeNetworkDeviceIngestBatchDuration")
+        .mockReturnValue({
+          record: (
+            value: number,
+            attributes?: Record<string, unknown>,
+          ): void => {
+            batchDurationCalls.push({ value, attributes });
+          },
+        } as unknown as ReturnType<
+          typeof AppMetrics.getProbeNetworkDeviceIngestBatchDuration
+        >);
+
+      jest
+        .spyOn(AppMetrics, "getProbeNetworkDeviceIngestBatchSize")
+        .mockReturnValue({
+          record: (
+            value: number,
+            attributes?: Record<string, unknown>,
+          ): void => {
+            batchSizeCalls.push({ value, attributes });
+          },
+        } as unknown as ReturnType<
+          typeof AppMetrics.getProbeNetworkDeviceIngestBatchSize
+        >);
+
+      jest
+        .spyOn(AppMetrics, "getProbeNetworkDeviceIngestBatchBytesCounter")
+        .mockReturnValue({
+          add: (value: number, attributes?: Record<string, unknown>): void => {
+            batchBytesCalls.push({ value, attributes });
+          },
+        } as unknown as ReturnType<
+          typeof AppMetrics.getProbeNetworkDeviceIngestBatchBytesCounter
+        >);
+
+      jest
+        .spyOn(AppMetrics, "getProbeNetworkDeviceIngestDroppedCounter")
+        .mockReturnValue({
+          add: (value: number, attributes?: Record<string, unknown>): void => {
+            droppedCalls.push({ value, attributes });
+          },
+        } as unknown as ReturnType<
+          typeof AppMetrics.getProbeNetworkDeviceIngestDroppedCounter
+        >);
+
+      jest
+        .spyOn(AppMetrics, "registerProbeNetworkDeviceIngestQueueGauge")
+        .mockImplementation(
+          (getDepth: () => { pending: number; queuedBytes: number }): void => {
+            queueGaugeCallback = getDepth;
+          },
+        );
+    });
+
+    test("registers queue gauge and records outcome=success metrics on batch delivery", async () => {
+      NetworkDeviceResponseBatcher.configure({
+        batchSize: 2,
+        flushIntervalMs: 60_000,
+        maxRetries: 0,
+      });
+
+      const p1: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(1),
+      });
+
+      expect(queueGaugeCallback).not.toBeNull();
+      const depthWithOne: { pending: number; queuedBytes: number } =
+        queueGaugeCallback!();
+      expect(depthWithOne.pending).toBe(1);
+      expect(depthWithOne.queuedBytes).toBeGreaterThan(0);
+
+      const p2: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(2),
+      });
+
+      await Promise.all([p1, p2]);
+      await NetworkDeviceResponseBatcher.flush();
+
+      expect(queueGaugeCallback!()).toEqual({ pending: 0, queuedBytes: 0 });
+      expect(batchCounterCalls).toEqual([
+        { value: 1, attributes: { outcome: "success" } },
+      ]);
+      expect(batchDurationCalls).toHaveLength(1);
+      expect(batchSizeCalls).toEqual([
+        { value: 2, attributes: { outcome: "success" } },
+      ]);
+      expect(batchBytesCalls).toHaveLength(1);
+      expect(batchBytesCalls[0]!.value).toBeGreaterThan(0);
+      expect(droppedCalls).toHaveLength(0);
+    });
+
+    test("records outcome=fallback on HTTP 413 split delivery and dropped count for any failed item", async () => {
+      NetworkDeviceResponseBatcher.configure({
+        batchSize: 2,
+        flushIntervalMs: 60_000,
+        maxRetries: 0,
+      });
+
+      fetchSpy
+        .mockResolvedValueOnce(
+          new HTTPErrorResponse(413, { message: "Payload Too Large" }, {}),
+        )
+        .mockResolvedValueOnce(new HTTPResponse(200, { result: "ok" }, {}))
+        .mockResolvedValueOnce(
+          new HTTPErrorResponse(413, { message: "Too Large" }, {}),
+        );
+
+      const p1: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(1),
+      });
+      const p2: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(2),
+      });
+
+      await expect(p1).resolves.toBeUndefined();
+      await expect(p2).rejects.toThrow("HTTP 413");
+      await NetworkDeviceResponseBatcher.flush();
+
+      expect(batchCounterCalls).toEqual([
+        { value: 1, attributes: { outcome: "fallback" } },
+      ]);
+      expect(batchSizeCalls).toEqual([
+        { value: 2, attributes: { outcome: "fallback" } },
+      ]);
+      expect(droppedCalls).toEqual([
+        { value: 1, attributes: { reason: "delivery_failed" } },
+      ]);
+    });
+
+    test("records outcome=error and delivery_failed drop metric on terminal batch error", async () => {
+      NetworkDeviceResponseBatcher.configure({
+        batchSize: 2,
+        flushIntervalMs: 60_000,
+        maxRetries: 0,
+      });
+
+      fetchSpy.mockResolvedValueOnce(
+        new HTTPErrorResponse(500, { message: "Internal Error" }, {}),
+      );
+
+      const p1: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(1),
+      });
+      const p2: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(2),
+      });
+
+      await expect(p1).rejects.toThrow("HTTP 500");
+      await expect(p2).rejects.toThrow("HTTP 500");
+
+      expect(batchCounterCalls).toEqual([
+        { value: 1, attributes: { outcome: "error" } },
+      ]);
+      expect(droppedCalls).toEqual([
+        { value: 2, attributes: { reason: "delivery_failed" } },
+      ]);
+    });
+
+    test("records queue_full drop metric when maxQueueSize is exceeded", async () => {
+      NetworkDeviceResponseBatcher.configure({
+        batchSize: 10,
+        flushIntervalMs: 60_000,
+        maxQueueSize: 1,
+        maxRetries: 0,
+      });
+
+      const p1: Promise<void> = NetworkDeviceResponseBatcher.enqueue({
+        report: makeReport(1),
+      });
+
+      await expect(
+        NetworkDeviceResponseBatcher.enqueue({ report: makeReport(2) }),
+      ).rejects.toThrow("Network device poll ingest buffer is full");
+
+      expect(droppedCalls).toEqual([
+        { value: 1, attributes: { reason: "queue_full" } },
+      ]);
+
+      await NetworkDeviceResponseBatcher.flush();
+      await p1;
+    });
   });
 });

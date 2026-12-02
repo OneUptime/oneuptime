@@ -23,6 +23,8 @@ import Express, {
 } from "Common/Server/Utils/Express";
 import logger from "Common/Server/Utils/Logger";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONArray, JSONObject } from "Common/Types/JSON";
@@ -391,8 +393,19 @@ router.post(
         });
 
       if (claimedIds.length === 0) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+          false,
+        ).catch(() => {});
         return Response.sendJsonObjectResponse(req, res, { diagnostics: [] });
       }
+
+      ProbePendingWorkHints.recordPollOutcome(
+        probeId,
+        ProbePendingWorkFeature.NetworkDeviceDiagnostics,
+        true,
+      ).catch(() => {});
 
       const rows: Array<NetworkDeviceDiagnostic> =
         await NetworkDeviceDiagnosticService.findBy({

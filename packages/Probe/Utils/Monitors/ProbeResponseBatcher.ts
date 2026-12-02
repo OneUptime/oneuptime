@@ -634,9 +634,14 @@ export default class ProbeResponseBatcher {
           return;
         }
 
-        if (response.statusCode === 400 && batch.length > 1) {
+        if (
+          (response.statusCode === 400 || response.statusCode === 413) &&
+          batch.length > 1
+        ) {
           logger.warn(
-            `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
+            response.statusCode === 413
+              ? `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 413 Payload Too Large; splitting and delivering items individually so results are not dropped.`
+              : `ProbeResponseBatcher: batch of ${batch.length} responses rejected with HTTP 400; retrying items individually to isolate any malformed entry.`,
           );
           await this.deliverItemsIndividually(batch);
           this.recordBatchDelivery({

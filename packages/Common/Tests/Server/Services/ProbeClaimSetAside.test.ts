@@ -1015,11 +1015,16 @@ describe("the network device claim sets aside what nothing may poll", () => {
     jest.restoreAllMocks();
   });
 
+  const NOTHING_CLAIMED_STEPPED_OVER: Array<Record<string, unknown>> = [
+    { _id: null, steppedOver: true },
+  ];
+
   async function claim(
     claimedRows: Array<Record<string, unknown>>,
     laterRows?: (
       statement: CapturedStatement,
     ) => Array<Record<string, unknown>> | undefined,
+    limit: number = 25,
   ): Promise<{
     statements: Array<CapturedStatement>;
     claimed: Array<ObjectID>;
@@ -1033,14 +1038,55 @@ describe("the network device claim sets aside what nothing may poll", () => {
 
     const claimed: Array<ObjectID> = await service.claimDevicesForPolling({
       probeId: PROBE_ID,
-      limit: 25,
+      limit,
     });
 
     return { statements, claimed };
   }
 
-  test("after the one-statement claim, in a statement of its own", async () => {
-    const { statements, claimed } = await claim([{ _id: FIRST_ID }]);
+  test("runs no set-aside when the claim stepped over nothing (#12027)", async () => {
+    const { statements, claimed } = await claim([
+      { _id: FIRST_ID, steppedOver: false },
+    ]);
+
+    expect(statements).toHaveLength(1);
+    expect(
+      claimed.map((id: ObjectID) => {
+        return id.toString();
+      }),
+    ).toEqual([FIRST_ID]);
+  });
+
+  test("runs no set-aside when the claim filled its full limit (#12027)", async () => {
+    const { statements, claimed } = await claim(
+      [
+        { _id: FIRST_ID, steppedOver: true },
+        { _id: SECOND_ID, steppedOver: true },
+      ],
+      undefined,
+      2,
+    );
+
+    expect(statements).toHaveLength(1);
+    expect(
+      claimed.map((id: ObjectID) => {
+        return id.toString();
+      }),
+    ).toEqual([FIRST_ID, SECOND_ID]);
+  });
+
+  test("short-circuits the steppedOver check in SQL when the claim fills its limit (#12027)", async () => {
+    const { statements } = await claim([{ _id: null, steppedOver: false }]);
+    const sql: string = normalizeSql(statements[0]!.sql);
+
+    expect(sql).toContain('(SELECT count(*) FROM "due") < $3 AND EXISTS (');
+    expect(statements[0]!.parameters[5]).toBe(SET_ASIDE_PER_CLAIM);
+  });
+
+  test("after the one-statement claim, in a statement of its own, when it stepped over unpollable devices", async () => {
+    const { statements, claimed } = await claim([
+      { _id: FIRST_ID, steppedOver: true },
+    ]);
 
     expect(statements).toHaveLength(2);
     expect(normalizeSql(statements[0]!.sql)).toContain(
@@ -1055,7 +1101,7 @@ describe("the network device claim sets aside what nothing may poll", () => {
   });
 
   test("judges each device by the claim's own rule, word for word", async () => {
-    const { statements } = await claim([]);
+    const { statements } = await claim(NOTHING_CLAIMED_STEPPED_OVER);
 
     const claimPredicate: string = between(
       normalizeSql(statements[0]!.sql),
@@ -1083,7 +1129,7 @@ describe("the network device claim sets aside what nothing may poll", () => {
   });
 
   test("looks at no more than SET_ASIDE_PER_CLAIM of the probe's oldest due devices", async () => {
-    const { statements } = await claim([]);
+    const { statements } = await claim(NOTHING_CLAIMED_STEPPED_OVER);
     const setAside: CapturedStatement = statements[1]!;
     const oldestDue: string = between(
       normalizeSql(setAside.sql),
@@ -1098,7 +1144,7 @@ describe("the network device claim sets aside what nothing may poll", () => {
   });
 
   test("moves a device a quarter of an hour on, plus a spread, locking only it", async () => {
-    const { statements } = await claim([]);
+    const { statements } = await claim(NOTHING_CLAIMED_STEPPED_OVER);
     const setAside: CapturedStatement = statements[1]!;
     const sql: string = normalizeSql(setAside.sql);
 
@@ -1119,7 +1165,10 @@ describe("the network device claim sets aside what nothing may poll", () => {
 
   test("a set-aside that fails never costs the probe its batch", async () => {
     const { claimed } = await claim(
-      [{ _id: FIRST_ID }, { _id: SECOND_ID }],
+      [
+        { _id: FIRST_ID, steppedOver: true },
+        { _id: SECOND_ID, steppedOver: true },
+      ],
       (statement: CapturedStatement) => {
         if (normalizeSql(statement.sql).includes('"unpollable" AS (')) {
           throw new Error("canceling statement due to lock timeout");
@@ -1144,22 +1193,28 @@ describe("the network device claim sets aside what nothing may poll", () => {
   });
 
   test("runs another set-aside round while a round moves a full batch, up to the cap", async () => {
-    const { statements } = await claim([], (statement: CapturedStatement) => {
-      return normalizeSql(statement.sql).includes('"unpollable" AS (')
-        ? [{ setAside: SET_ASIDE_PER_CLAIM }]
-        : undefined;
-    });
+    const { statements } = await claim(
+      NOTHING_CLAIMED_STEPPED_OVER,
+      (statement: CapturedStatement) => {
+        return normalizeSql(statement.sql).includes('"unpollable" AS (')
+          ? [{ setAside: SET_ASIDE_PER_CLAIM }]
+          : undefined;
+      },
+    );
 
     // The claim, then every round the cap allows.
     expect(statements).toHaveLength(1 + SET_ASIDE_ROUNDS_PER_CLAIM);
   });
 
   test("stops at the first round that moves less than a full batch", async () => {
-    const { statements } = await claim([], (statement: CapturedStatement) => {
-      return normalizeSql(statement.sql).includes('"unpollable" AS (')
-        ? [{ setAside: 7 }]
-        : undefined;
-    });
+    const { statements } = await claim(
+      NOTHING_CLAIMED_STEPPED_OVER,
+      (statement: CapturedStatement) => {
+        return normalizeSql(statement.sql).includes('"unpollable" AS (')
+          ? [{ setAside: 7 }]
+          : undefined;
+      },
+    );
 
     expect(statements).toHaveLength(2);
   });

@@ -20,15 +20,27 @@ import logger from "Common/Server/Utils/Logger";
 import MonitorHeartbeatState from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import ProjectService from "Common/Server/Services/ProjectService";
+
+const SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES: number = 3;
 
 RunCron(
   "ServerMonitor:CheckOnlineStatus",
   { schedule: EVERY_MINUTE, runOnStartup: false },
   async () => {
     try {
-      const threeMinsAgo: Date = OneUptimeDate.getSomeMinutesAgo(3);
+      /*
+       * Three minutes of silence while OneUptime was receiving (#12027):
+       * during upgrades, restarts, or BullMQ ingest lag, agents could not
+       * report and must not be mass-swept or falsely flipped Offline. With
+       * no receiving gap this equals exactly three minutes ago.
+       */
+      const staleCutoff: Date = await ReceivingCoverage.getSilenceCutoff({
+        silenceInMinutes: SERVER_MONITOR_STALE_CUTOFF_IN_MINUTES,
+        now: OneUptimeDate.getCurrentDate(),
+      });
 
       await runMonitorSweep({
         jobName: "ServerMonitor:CheckOnlineStatus",
@@ -36,7 +48,7 @@ RunCron(
           {
             monitorType: MonitorType.Server,
             serverMonitorRequestReceivedAt:
-              QueryHelper.lessThanEqualToOrNull(threeMinsAgo),
+              QueryHelper.lessThanEqualToOrNull(staleCutoff),
             ...MonitorService.getEnabledMonitorQuery(),
             project: {
               ...ProjectService.getActiveProjectStatusQuery(),
@@ -88,7 +100,7 @@ RunCron(
               }),
             });
 
-          const cutoffMs: number = threeMinsAgo.getTime();
+          const cutoffMs: number = staleCutoff.getTime();
           const now: Date = OneUptimeDate.getCurrentDate();
           const duePayloads: Array<{
             monitor: Monitor;

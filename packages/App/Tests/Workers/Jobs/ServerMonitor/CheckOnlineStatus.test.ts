@@ -117,6 +117,7 @@ import logger from "Common/Server/Utils/Logger";
 import MonitorHeartbeatState from "Common/Server/Utils/Monitor/MonitorHeartbeatState";
 import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import OnCallPageTiming from "Common/Server/Utils/OnCall/OnCallPageTiming";
+import ReceivingCoverage from "Common/Server/Utils/Telemetry/ReceivingCoverage";
 
 // Imported for its side effect: RunCron (mocked above) records the handler.
 import "../../../../FeatureSet/Workers/Jobs/ServerMonitor/CheckOnlineStatus";
@@ -531,5 +532,57 @@ describe("ServerMonitor:CheckOnlineStatus worker", () => {
       expect.stringContaining(MONITOR_A_ID.toString()),
       undefined,
     );
+  });
+
+  test("uses ReceivingCoverage.getSilenceCutoff outage grace for both the sweep query and Redis freshness check (#12027)", async () => {
+    const outageAdjustedCutoff: Date = new Date("2026-07-27T09:42:00.000Z"); // 15-min outage + 3-min silence
+    const cutoffSpy: jest.SpyInstance = jest
+      .spyOn(ReceivingCoverage, "getSilenceCutoff")
+      .mockResolvedValue(outageAdjustedCutoff);
+
+    /*
+     * Monitor A reported via Redis after the outage-adjusted cutoff (protected).
+     * Monitor B last reported before the outage-adjusted cutoff (genuinely stale).
+     */
+    monitorService.findBy.mockResolvedValue([
+      makeSweepMonitor({
+        id: MONITOR_A_ID,
+        projectId: PROJECT_ID,
+        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
+        serverMonitorRequestReceivedAt: new Date("2026-07-27T09:40:00.000Z"),
+      }),
+      makeSweepMonitor({
+        id: MONITOR_B_ID,
+        projectId: PROJECT_ID,
+        monitorSteps: stepsWithCheckOn(CheckOn.IsOnline),
+        serverMonitorRequestReceivedAt: new Date("2026-07-27T09:40:00.000Z"),
+      }),
+    ]);
+
+    jest
+      .spyOn(MonitorHeartbeatState, "getLatestArrivals")
+      .mockResolvedValue(
+        new Map<string, Date>([
+          [
+            MONITOR_A_ID.toString().toLowerCase(),
+            new Date("2026-07-27T09:50:00.000Z"),
+          ],
+        ]),
+      );
+
+    await runWorkerTick();
+
+    expect(cutoffSpy).toHaveBeenCalledWith({
+      silenceInMinutes: 3,
+      now: NOW,
+    });
+    const sweep: FindArgs = monitorService.findBy.mock.calls[0]![0] as FindArgs;
+    expect(sweep.query["serverMonitorRequestReceivedAt"]).toEqual(
+      lteOrNullSentinel(outageAdjustedCutoff),
+    );
+    expect(monitorResourceMock).toHaveBeenCalledTimes(1);
+    const evaluated: ServerMonitorResponse = monitorResourceMock.mock
+      .calls[0]![0] as ServerMonitorResponse;
+    expect(evaluated.monitorId.toString()).toBe(MONITOR_B_ID.toString());
   });
 });

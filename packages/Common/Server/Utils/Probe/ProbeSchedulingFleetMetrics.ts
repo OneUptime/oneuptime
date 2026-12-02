@@ -97,6 +97,11 @@ export interface ProbeSchedulingFleetView {
   monitorListSlots: number;
   monitorListRefusalsPerMinute: number;
   monitorListReconnectsAskedPerMinute: number;
+  // The isolated /probe/network-device/list lane (#12027).
+  networkDevicesQueueDepth: number;
+  networkDevicesSlots: number;
+  networkDevicesRefusalsPerMinute: number;
+  networkDevicesReconnectsAskedPerMinute: number;
   // Monitors handed out, and how late past when they were due.
   monitorsHandedOutPerMinute: number;
   dispatchLagP50Seconds: number;
@@ -169,7 +174,8 @@ export function getWorkRefusal(
     if (
       !episode ||
       (episode.lane !== ProbeSchedulingLane.Work &&
-        episode.lane !== ProbeSchedulingLane.MonitorList) ||
+        episode.lane !== ProbeSchedulingLane.MonitorList &&
+        episode.lane !== ProbeSchedulingLane.NetworkDevices) ||
       !isCount(episode.since) ||
       !isCount(episode.lastRefusingAt) ||
       !isCount(episode.asked) ||
@@ -241,6 +247,10 @@ export function aggregateProbeScheduling(
     monitorListSlots: 0,
     monitorListRefusalsPerMinute: 0,
     monitorListReconnectsAskedPerMinute: 0,
+    networkDevicesQueueDepth: 0,
+    networkDevicesSlots: 0,
+    networkDevicesRefusalsPerMinute: 0,
+    networkDevicesReconnectsAskedPerMinute: 0,
     monitorsHandedOutPerMinute: 0,
     dispatchLagP50Seconds: 0,
     dispatchLagP95Seconds: 0,
@@ -264,30 +274,42 @@ export function aggregateProbeScheduling(
       snapshot,
       ProbeSchedulingLane.MonitorList,
     );
+    const networkDevices: ProbeSchedulingLaneMetrics | undefined = lane(
+      snapshot,
+      ProbeSchedulingLane.NetworkDevices,
+    );
     const tests: ProbeSchedulingLaneMetrics | undefined = lane(
       snapshot,
       ProbeSchedulingLane.MonitorTests,
     );
 
     const replicaQueueDepth: number =
-      (work?.waiting || 0) + (monitorList?.waiting || 0);
+      (work?.waiting || 0) +
+      (monitorList?.waiting || 0) +
+      (networkDevices?.waiting || 0);
     const replicaRunning: number =
-      (work?.running || 0) + (monitorList?.running || 0);
+      (work?.running || 0) +
+      (monitorList?.running || 0) +
+      (networkDevices?.running || 0);
     const replicaSlotWaitP95Ms: number = Math.max(
       work?.slotWaitMs.p95 || 0,
       monitorList?.slotWaitMs.p95 || 0,
+      networkDevices?.slotWaitMs.p95 || 0,
     );
     const replicaSlotWaitMaxMs: number = Math.max(
       work?.slotWaitMs.max || 0,
       monitorList?.slotWaitMs.max || 0,
+      networkDevices?.slotWaitMs.max || 0,
     );
     const replicaRefused: number =
       (work?.refused || 0) +
       (monitorList?.refused || 0) +
+      (networkDevices?.refused || 0) +
       (tests?.refused || 0);
     const replicaReconnectsAsked: number =
       (work?.reconnectsAsked || 0) +
       (monitorList?.reconnectsAsked || 0) +
+      (networkDevices?.reconnectsAsked || 0) +
       (tests?.reconnectsAsked || 0);
 
     view.queueDepth += replicaQueueDepth;
@@ -309,6 +331,12 @@ export function aggregateProbeScheduling(
       (monitorList?.refused || 0) * perMinute;
     view.monitorListReconnectsAskedPerMinute +=
       (monitorList?.reconnectsAsked || 0) * perMinute;
+    view.networkDevicesQueueDepth += networkDevices?.waiting || 0;
+    view.networkDevicesSlots += networkDevices?.maxConcurrentRequests || 0;
+    view.networkDevicesRefusalsPerMinute +=
+      (networkDevices?.refused || 0) * perMinute;
+    view.networkDevicesReconnectsAskedPerMinute +=
+      (networkDevices?.reconnectsAsked || 0) * perMinute;
     view.monitorsHandedOutPerMinute += snapshot.monitorsHandedOut * perMinute;
     view.dispatchLagP50Seconds = Math.max(
       view.dispatchLagP50Seconds,
@@ -363,6 +391,12 @@ export function aggregateProbeScheduling(
   );
   view.monitorListReconnectsAskedPerMinute = Math.round(
     view.monitorListReconnectsAskedPerMinute,
+  );
+  view.networkDevicesRefusalsPerMinute = Math.round(
+    view.networkDevicesRefusalsPerMinute,
+  );
+  view.networkDevicesReconnectsAskedPerMinute = Math.round(
+    view.networkDevicesReconnectsAskedPerMinute,
   );
   view.monitorsHandedOutPerMinute = Math.round(view.monitorsHandedOutPerMinute);
   view.dispatchLagP50Seconds = round(view.dispatchLagP50Seconds);
