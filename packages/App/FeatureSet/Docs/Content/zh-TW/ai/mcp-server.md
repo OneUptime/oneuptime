@@ -41,7 +41,7 @@ flowchart TB
 - **排定維護**：建立和管理維護事件。
 - **遙測**：查詢日誌、指標、追蹤、例外、監測器日誌、安全性事件等，唯讀。
 
-有針對 66 種記錄的建立、取得、列出、更新、刪除和計數工具，有針對 9 種遙測的列出和計數工具，還有專為事件應變打造的工具。像事件與警示之間的關聯這樣、建立後沒有任何欄位可以變更的記錄類型，沒有更新工具。唯讀工具帶有 `readOnlyHint`，每個會變更內容的工具都帶有 `destructiveHint`，因此用戶端可以自行執行唯讀呼叫，並在做出任何變更之前詢問您。`openWorldHint` 標示那些會觸及您的專案之外的工具：公開狀態頁工具；會顯示在狀態頁上並傳送給其訂閱者的變更，例如新事件、事件狀態的變化或公開備註；透過電子郵件寄給尚不必是專案成員之人的邀請；以及建立或變更監測器、資料儲存或 BI 工具的工具，因為之後 OneUptime 會存取您提供的位址。失敗的工具呼叫會以工具結果（`isError: true`）傳回，其中包含 `statusCode`、詳細資料和建議，而不是以 MCP 通訊協定錯誤傳回，因此代理程式可以讀取失敗原因並自行修正。 預設情況下，`tools/list` 會回傳精選的 `core` 工具集（最多 60 個工具），讓 IDE 用戶端維持在工具數量限制內；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可選擇要列出的工具分組。日期與顏色欄位除類型化物件外，也接受純 ISO-8601 字串（`"2026-07-04T00:00:00Z"`）與十六進位顏色（`"#ff0000"`）。
+有針對 68 種記錄的建立、取得、列出、更新、刪除和計數工具，有針對 9 種遙測的列出和計數工具，還有專為事件應變打造的工具。像事件與警示之間的關聯這樣、建立後沒有任何欄位可以變更的記錄類型，沒有更新工具。唯讀工具帶有 `readOnlyHint`，每個會變更內容的工具都帶有 `destructiveHint`，因此用戶端可以自行執行唯讀呼叫，並在做出任何變更之前詢問您。`openWorldHint` 標示那些會觸及您的專案之外的工具：公開狀態頁工具；會顯示在狀態頁上並傳送給其訂閱者的變更，例如新事件、事件狀態的變化或公開備註；透過電子郵件寄給尚不必是專案成員之人的邀請；以及建立或變更監測器、資料儲存或 BI 工具的工具，因為之後 OneUptime 會存取您提供的位址。失敗的工具呼叫會以工具結果（`isError: true`）傳回，其中包含 `statusCode`、詳細資料和建議，而不是以 MCP 通訊協定錯誤傳回，因此代理程式可以讀取失敗原因並自行修正。 預設情況下，`tools/list` 會回傳精選的 `core` 工具集（最多 60 個工具），讓 IDE 用戶端維持在工具數量限制內；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可選擇要列出的工具分組。日期與顏色欄位除類型化物件外，也接受純 ISO-8601 字串（`"2026-07-04T00:00:00Z"`）與十六進位顏色（`"#ff0000"`）。
 
 ## 開始之前
 
@@ -572,7 +572,7 @@ MCP 伺服器是無狀態的：它既不核發也不追蹤工作階段 ID，因�
 | 領域 | 具有建立、取得、列出、更新、刪除和計數工具的記錄 |
 | --- | --- |
 | 監控 | Monitor, Monitor Status, Monitor Status Event |
-| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | 警示 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 狀態頁 | Status Page, Status Page Announcement |
 | 排定維護 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |

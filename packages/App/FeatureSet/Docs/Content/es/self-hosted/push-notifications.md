@@ -199,7 +199,7 @@ Para comprobar que funciona, envía una notificación de prueba al dispositivo d
 
 ### Elegir el sonido de alarma
 
-Un aviso crítico reproduce el sonido de alerta crítica propio del teléfono, salvo que la persona elija otro. En la app, **Settings > Notifications > Alarm sound**, que aparece en cuanto Critical On-Call Alerts está activado, ofrece cinco alarmas más fuertes pensadas para despertar: Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y no deja de subir. Cada una se puede escuchar antes de elegirla. La elección pertenece al dispositivo y se guarda en `UserPush.criticalAlertSound`, y la notificación de prueba también la reproduce.
+Un aviso crítico reproduce el sonido de alerta crítica propio del teléfono, salvo que la persona elija otro. En la app, **Settings > Notifications > Alarm Sound**, que aparece en cuanto Critical On-Call Alerts está activado, ofrece cinco alarmas más fuertes pensadas para despertar: Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y no deja de subir. Cada una se puede escuchar antes de elegirla. La elección pertenece al dispositivo y se guarda en `UserPush.criticalAlertSound`, y la notificación de prueba también la reproduce.
 
 - **iOS**: el aviso nombra el sonido, e iOS lo reproduce desde la app a pesar del modo silencio, al volumen elegido en la misma pantalla: 25 %, 50 %, 75 % o 100 %, el valor predeterminado. El volumen se guarda en `UserPush.criticalAlertVolume`.
 - **Android**: cada alarma tiene su propio canal de notificación (`oncall_critical_klaxon`, `oncall_critical_siren`, etc.), porque Android fija el sonido de un canal cuando se crea el canal. El servidor envía el aviso por el canal de la alarma elegida, y suena al volumen de alarma del teléfono.
@@ -232,7 +232,7 @@ Una regla push puede volver a enviar su aviso hasta que alguien lo reconozca. En
 - Comprueba la regla de guardia de esa gravedad en **Ajustes de usuario > Cómo contactarme**: una regla push en «Estándar» sigue los ajustes de sonido del teléfono, diga lo que diga el interruptor del dispositivo
 - **iOS**: confirma que la compilación lleva el entitlement de alertas críticas de Apple (ver arriba) y que Critical Alerts está permitido en iOS Settings > Notifications > OneUptime On-Call
 - **Android**: confirma que la app tiene acceso a No molestar en Settings > Notifications > Do Not Disturb access
-- **Android**: si elegiste un sonido de alarma, su propio canal de notificación también debe tener permiso para anular No molestar; la pantalla Alarm sound de la app indica cuándo no lo tiene
+- **Android**: si elegiste un sonido de alarma, su propio canal de notificación también debe tener permiso para anular No molestar; la pantalla Alarm Sound de la app indica cuándo no lo tiene
 - La pantalla de ajustes indica cuál de estos falta; lee el estado actual del sistema operativo en lugar de fiarse de lo que la app pidió por última vez, y comunica al servidor lo que encuentra
 
 ### Push marcados como «no entregados»

@@ -199,7 +199,7 @@ For å sjekke at det virker, sender du en testvarsling til enheten fra **Brukeri
 
 ### Velge alarmlyd
 
-Et kritisk varsel spiller telefonens egen lyd for kritiske varsler, med mindre personen velger en annen. I appen tilbyr **Settings > Notifications > Alarm sound**, som vises når Critical On-Call Alerts er slått på, fem kraftigere alarmer laget for å vekke folk: Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter svakt og blir stadig høyere. Hver av dem kan spilles av før den velges. Valget hører til enheten og lagres i `UserPush.criticalAlertSound`, og testvarselet spiller den også.
+Et kritisk varsel spiller telefonens egen lyd for kritiske varsler, med mindre personen velger en annen. I appen tilbyr **Settings > Notifications > Alarm Sound**, som vises når Critical On-Call Alerts er slått på, fem kraftigere alarmer laget for å vekke folk: Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter svakt og blir stadig høyere. Hver av dem kan spilles av før den velges. Valget hører til enheten og lagres i `UserPush.criticalAlertSound`, og testvarselet spiller den også.
 
 - **iOS**: Varselet oppgir lyden, og iOS spiller den fra appen gjennom lydløs modus med lydstyrken som er valgt på samme skjerm: 25 %, 50 %, 75 % eller 100 %, som er standard. Lydstyrken lagres i `UserPush.criticalAlertVolume`.
 - **Android**: Hver alarm har sin egen varslingskanal (`oncall_critical_klaxon`, `oncall_critical_siren` og så videre), fordi Android fastsetter lyden til en kanal når kanalen opprettes. Serveren sender varslingen på kanalen til den valgte alarmen, og den spilles med alarmvolumet på telefonen.
@@ -232,7 +232,7 @@ En push-regel kan sende varselet sitt på nytt til noen bekrefter det. Under **B
 - Sjekk vaktregelen for den alvorlighetsgraden under **Brukerinnstillinger > Slik når man meg**: en push-regel på «Normal» følger lydinnstillingene på telefonen, uansett hva bryteren på enheten sier
 - **iOS**: Bekreft at bygget har Apples entitlement for kritiske varsler (se ovenfor), og at Critical Alerts er tillatt under iOS Settings > Notifications > OneUptime On-Call
 - **Android**: Bekreft at appen har tilgang til Ikke forstyrr under Settings > Notifications > Do Not Disturb access
-- **Android**: Hvis du har valgt en alarmlyd, må også dens egen varslingskanal få lov til å overstyre Ikke forstyrr; appens skjerm Alarm sound sier fra når den ikke har det
+- **Android**: Hvis du har valgt en alarmlyd, må også dens egen varslingskanal få lov til å overstyre Ikke forstyrr; appens skjerm Alarm Sound sier fra når den ikke har det
 - Innstillingsskjermen sier hvilken av disse som mangler; den leser den gjeldende tilstanden tilbake fra operativsystemet i stedet for å stole på det appen sist ba om, og forteller serveren hva den finner
 
 ### Pusher merket «ikke levert»

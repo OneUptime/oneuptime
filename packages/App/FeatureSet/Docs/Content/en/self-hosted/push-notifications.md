@@ -199,7 +199,7 @@ To check it works, send a test notification to the device from **User Settings >
 
 ### Choosing the alarm sound
 
-A critical page plays the phone's own critical alert sound unless the responder picks another. In the app, **Settings > Notifications > Alarm sound**, shown once Critical On-Call Alerts is on, offers five louder alarms made to wake people: Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and keeps getting louder. Each one can be played before it is chosen. The choice belongs to the device and is stored in `UserPush.criticalAlertSound`, and the test notification plays it too.
+A critical page plays the phone's own critical alert sound unless the responder picks another. In the app, **Settings > Notifications > Alarm Sound**, shown once Critical On-Call Alerts is on, offers five louder alarms made to wake people: Klaxon, Siren, Digital alarm, Smoke alarm and Rising alarm, which starts soft and keeps getting louder. Each one can be played before it is chosen. The choice belongs to the device and is stored in `UserPush.criticalAlertSound`, and the test notification plays it too.
 
 - **iOS**: the page names the sound, and iOS plays it from the app through silent mode at the volume chosen on the same screen: 25%, 50%, 75% or 100%, the default. The volume is stored in `UserPush.criticalAlertVolume`.
 - **Android**: each alarm has a notification channel of its own (`oncall_critical_klaxon`, `oncall_critical_siren` and so on), because Android fixes a channel's sound when the channel is created. The server sends the page on the chosen alarm's channel, and it plays at the phone's alarm volume.
@@ -232,7 +232,7 @@ A push rule can send its page again until somebody acknowledges it. Under **User
 - Check the on-call rule for that severity under **User Settings > How to Reach Me**: a push rule set to Standard follows the phone's sound settings, whatever the device's switch says
 - **iOS**: confirm the build carries Apple's critical alerts entitlement (see above), and that Critical Alerts is allowed under iOS Settings > Notifications > OneUptime On-Call
 - **Android**: confirm the app has Do Not Disturb access under Settings > Notifications > Do Not Disturb access
-- **Android**: if you chose an alarm sound, its own notification channel must be allowed to override Do Not Disturb too; the app's Alarm sound screen says when it is not
+- **Android**: if you chose an alarm sound, its own notification channel must be allowed to override Do Not Disturb too; the app's Alarm Sound screen says when it is not
 - The settings screen states which of these is missing; it reads the current state back from the OS rather than trusting what the app last requested, and tells the server what it finds
 
 ### Pushes marked "not delivered"

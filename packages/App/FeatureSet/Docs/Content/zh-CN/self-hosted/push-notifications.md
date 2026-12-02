@@ -199,7 +199,7 @@ Android 会在渠道首次创建时冻结其设置，因此无法通过应用更
 
 ### 选择警报声
 
-关键呼叫会播放手机自带的关键提醒声音，除非值班人员另选一种。在应用中，**Settings > Notifications > Alarm sound** 会在开启 Critical On-Call Alerts 后出现，提供五种为叫醒人而设计的更响亮的警报声：Klaxon、Siren、Digital alarm、Smoke alarm，以及从轻柔开始、越来越响的 Rising alarm。每一种都可以先试听再选择。这项选择属于设备，存储在 `UserPush.criticalAlertSound` 中，测试通知也会播放它。
+关键呼叫会播放手机自带的关键提醒声音，除非值班人员另选一种。在应用中，**Settings > Notifications > Alarm Sound** 会在开启 Critical On-Call Alerts 后出现，提供五种为叫醒人而设计的更响亮的警报声：Klaxon、Siren、Digital alarm、Smoke alarm，以及从轻柔开始、越来越响的 Rising alarm。每一种都可以先试听再选择。这项选择属于设备，存储在 `UserPush.criticalAlertSound` 中，测试通知也会播放它。
 
 - **iOS**：呼叫会指定声音，iOS 以同一界面中选择的音量，从应用中穿透静音模式播放它：25%、50%、75% 或 100%（默认）。音量存储在 `UserPush.criticalAlertVolume` 中。
 - **Android**：每种警报声都有自己的通知渠道（`oncall_critical_klaxon`、`oncall_critical_siren` 等），因为 Android 会在渠道创建时固定其声音。服务器在所选警报声的渠道上发送呼叫，它会以手机的闹钟音量播放。
@@ -232,7 +232,7 @@ Android 会在渠道首次创建时冻结其设置，因此无法通过应用更
 - 在 **用户设置 > 如何联系我** 中检查该严重程度的值班规则：设为“普通”的推送规则会遵循手机的声音设置，无论设备上的开关如何
 - **iOS**：确认构建带有 Apple 的关键提醒权限（见上文），并且已在 iOS Settings > Notifications > OneUptime On-Call 下允许 Critical Alerts
 - **Android**：确认应用在 Settings > Notifications > Do Not Disturb access 下拥有勿扰访问权限
-- **Android**：如果你选择了警报声，它自己的通知渠道也必须被允许绕过勿扰模式；不允许时，应用的 Alarm sound 页面会说明
+- **Android**：如果你选择了警报声，它自己的通知渠道也必须被允许绕过勿扰模式；不允许时，应用的 Alarm Sound 页面会说明
 - 设置页面会说明缺少的是哪一项；它会从操作系统读回当前状态，而不是相信应用上一次请求的内容，并把读到的状态告诉服务器
 
 ### 标记为"未投递"的推送

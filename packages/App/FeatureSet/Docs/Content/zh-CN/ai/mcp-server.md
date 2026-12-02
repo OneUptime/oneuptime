@@ -41,7 +41,7 @@ flowchart TB
 - **计划维护**：创建和管理维护事件。
 - **遥测**：查询日志、指标、追踪、异常、监视器日志、安全事件等，只读。
 
-有针对 66 种记录的创建、获取、列出、更新、删除和计数工具，有针对 9 种遥测的列出和计数工具，还有专为事件响应打造的工具。像事件与警报之间的关联这样、创建后没有任何字段可以更改的记录类型，没有更新工具。只读工具带有 `readOnlyHint`，每个会更改内容的工具都带有 `destructiveHint`，因此客户端可以自行执行只读调用，并在做出任何更改之前询问您。`openWorldHint` 标记那些会触及您的项目之外的工具：公共状态页工具；会显示在状态页上并发送给其订阅者的更改，例如新事件、事件状态的变化或公开备注；通过电子邮件发送给尚不必是项目成员的人的邀请；以及创建或更改监视器、数据存储或 BI 工具的工具，因为之后 OneUptime 会访问您提供的地址。失败的工具调用会作为工具结果（`isError: true`）返回，其中包含 `statusCode`、详细信息和建议，而不是作为 MCP 协议错误返回，因此代理可以读取失败原因并自行纠正。 默认情况下，`tools/list` 返回精选的 `core` 工具集（最多 60 个工具），让 IDE 客户端保持在工具数量限制内；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可选择列出的工具分组。日期和颜色字段除类型化对象外，也接受纯 ISO-8601 字符串（`"2026-07-04T00:00:00Z"`）和十六进制颜色（`"#ff0000"`）。
+有针对 68 种记录的创建、获取、列出、更新、删除和计数工具，有针对 9 种遥测的列出和计数工具，还有专为事件响应打造的工具。像事件与警报之间的关联这样、创建后没有任何字段可以更改的记录类型，没有更新工具。只读工具带有 `readOnlyHint`，每个会更改内容的工具都带有 `destructiveHint`，因此客户端可以自行执行只读调用，并在做出任何更改之前询问您。`openWorldHint` 标记那些会触及您的项目之外的工具：公共状态页工具；会显示在状态页上并发送给其订阅者的更改，例如新事件、事件状态的变化或公开备注；通过电子邮件发送给尚不必是项目成员的人的邀请；以及创建或更改监视器、数据存储或 BI 工具的工具，因为之后 OneUptime 会访问您提供的地址。失败的工具调用会作为工具结果（`isError: true`）返回，其中包含 `statusCode`、详细信息和建议，而不是作为 MCP 协议错误返回，因此代理可以读取失败原因并自行纠正。 默认情况下，`tools/list` 返回精选的 `core` 工具集（最多 60 个工具），让 IDE 客户端保持在工具数量限制内；附加 `?toolsets=core,incidents,monitors,telemetry` 或 `?toolsets=all` 可选择列出的工具分组。日期和颜色字段除类型化对象外，也接受纯 ISO-8601 字符串（`"2026-07-04T00:00:00Z"`）和十六进制颜色（`"#ff0000"`）。
 
 ## 开始之前
 
@@ -572,7 +572,7 @@ MCP 服务器是无状态的：它既不发放也不跟踪会话 ID，因此每�
 | 领域 | 带有创建、获取、列出、更新、删除和计数工具的记录 |
 | --- | --- |
 | 监控 | Monitor, Monitor Status, Monitor Status Event |
-| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Status |
+| 事件 | Incident, Incident State, Incident Severity, Incident State Timeline, Incident Public Note, Incident Internal Note, Incident Alert, Postmortem Action Item, Postmortem Comment, Postmortem Status, Postmortem Version |
 | 警报 | Alert, Alert State, Alert Severity, Alert State Timeline, Alert Internal Note |
 | 状态页 | Status Page, Status Page Announcement |
 | 计划维护 | Maintenance Event, Scheduled Maintenance State, Scheduled Maintenance State Timeline |
