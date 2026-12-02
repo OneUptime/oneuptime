@@ -6,6 +6,7 @@ import {
 } from "react-native-safe-area-context";
 import { layout } from "../theme/layout";
 import { spacing } from "../theme/tokens";
+import { withAlpha } from "../utils/color";
 import {
   useHeaderHeightOverride,
   useWindowLayout,
@@ -49,25 +50,29 @@ function TabIcon({
   color,
   focused,
   accentColor,
+  borderColor,
 }: {
   name: keyof typeof Ionicons.glyphMap;
   focusedName: keyof typeof Ionicons.glyphMap;
   color: string;
   focused: boolean;
   accentColor: string;
+  borderColor: string;
 }): React.JSX.Element {
   return (
     <View
       style={{
         alignItems: "center",
         justifyContent: "center",
-        width: 52,
-        height: 28,
-        borderRadius: 14,
+        width: 48,
+        height: 30,
+        borderRadius: 11,
         backgroundColor: focused ? accentColor : "transparent",
+        borderWidth: focused ? 1 : 0,
+        borderColor: focused ? borderColor : "transparent",
       }}
     >
-      <Ionicons name={focused ? focusedName : name} size={21} color={color} />
+      <Ionicons name={focused ? focusedName : name} size={20} color={color} />
     </View>
   );
 }
@@ -130,6 +135,11 @@ export default function MainTabNavigator(): React.JSX.Element {
     elevation: 0,
   };
 
+  const activeTabBorder: string = withAlpha(
+    theme.colors.actionPrimary,
+    theme.dark ? 0.3 : 0.16,
+  );
+
   const barStyle: ViewStyle = {
     position: "absolute",
     left: 0,
@@ -142,6 +152,9 @@ export default function MainTabNavigator(): React.JSX.Element {
     paddingBottom: 8 + (insets?.bottom ?? 0),
     paddingTop: 6,
     elevation: 0,
+    boxShadow: theme.dark
+      ? "0px -4px 16px rgba(0, 0, 0, 0.24)"
+      : "0px -4px 18px rgba(11, 18, 32, 0.06)",
   };
 
   return (
@@ -246,6 +259,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                   color={color}
                   focused={focused}
                   accentColor={theme.colors.cardAccent}
+                  borderColor={activeTabBorder}
                 />
               );
             },
@@ -272,6 +286,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                     color={color}
                     focused={focused}
                     accentColor={theme.colors.cardAccent}
+                    borderColor={activeTabBorder}
                   />
                 );
               },
@@ -309,6 +324,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                     color={color}
                     focused={focused}
                     accentColor={theme.colors.cardAccent}
+                    borderColor={activeTabBorder}
                   />
                 );
               },
@@ -337,6 +353,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                     color={color}
                     focused={focused}
                     accentColor={theme.colors.cardAccent}
+                    borderColor={activeTabBorder}
                   />
                 );
               },
@@ -357,6 +374,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                   color={props.color}
                   focused={props.focused}
                   accentColor={theme.colors.cardAccent}
+                  borderColor={activeTabBorder}
                 />
               );
             },

@@ -25,7 +25,7 @@ export default function ScreenIntro({
     <View
       style={[
         {
-          marginBottom: compact ? spacing.lg : spacing.xl,
+          marginBottom: compact ? spacing.md : spacing.lg,
           gap: spacing.xs,
         },
         style,

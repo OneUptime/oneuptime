@@ -48,6 +48,8 @@ export default function IconBadge({
         justifyContent: "center",
         backgroundColor:
           background ?? withAlpha(iconColor, theme.dark ? 0.2 : 0.12),
+        borderWidth: 1,
+        borderColor: withAlpha(iconColor, theme.dark ? 0.24 : 0.14),
       }}
     >
       <Ionicons name={name} size={icon} color={iconColor} />
