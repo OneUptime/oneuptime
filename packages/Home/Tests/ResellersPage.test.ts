@@ -178,8 +178,11 @@ describe("the Resellers page", () => {
     expect(textOf(website)).toBe(
       "slexn.com (opens SLEXN's website in a new tab)",
     );
-    // A text card: no logo until SLEXN supplies one.
-    expect(card!.querySelector("img")).toBeNull();
+    // Its logo, from its own website, named for screen readers.
+    const logo: HTMLImageElement | null = card!.querySelector("img");
+
+    expect(logo?.getAttribute("src")).toBe("/img/resellers/slexn.png");
+    expect(logo?.getAttribute("alt")).toBe("SLEXN logo");
   });
 
   test("shows QBS Software's card under Europe, Middle East and Africa", () => {
@@ -212,7 +215,12 @@ describe("the Resellers page", () => {
     expect(textOf(website)).toBe(
       "qbssoftware.com (opens QBS Software's website in a new tab)",
     );
-    expect(card!.querySelector("img")).toBeNull();
+    expect(card!.querySelector("img")?.getAttribute("src")).toBe(
+      "/img/resellers/qbs-software.svg",
+    );
+    expect(card!.querySelector("img")?.getAttribute("alt")).toBe(
+      "QBS Software logo",
+    );
   });
 
   test("tells a visitor with no reseller in their country how to buy directly", () => {

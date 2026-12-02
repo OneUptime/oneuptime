@@ -153,7 +153,7 @@ describe("the list of resellers", () => {
     /*
      * https://www.slexn.com: "(유)슬렉슨", an address in 서울 강서구, and
      * "소프트웨어 기반 솔루션 & 컨설팅 전문" (software-based solutions and
-     * consulting). No logo until SLEXN supplies one.
+     * consulting), and the logo its header shows.
      */
     expect(slexn).toEqual({
       name: "SLEXN",
@@ -164,6 +164,7 @@ describe("the list of resellers", () => {
       region: "Asia Pacific",
       websiteUrl: "https://www.slexn.com",
       summary: "Software solutions and consulting.",
+      logoPath: "/img/resellers/slexn.png",
     });
   });
 
@@ -176,7 +177,7 @@ describe("the list of resellers", () => {
      * https://www.qbssoftware.com: "long-tail software distribution" and "a
      * reseller network of more than 6,000 partners across EMEA". A
      * distributor: it sells OneUptime itself and through those resellers.
-     * No logo until QBS supplies one.
+     * Its logo is the one its header shows.
      */
     expect(qbs).toEqual({
       name: "QBS Software",
@@ -185,6 +186,7 @@ describe("the list of resellers", () => {
       websiteUrl: "https://www.qbssoftware.com",
       summary:
         "Software distribution, through more than 6,000 reseller partners across EMEA.",
+      logoPath: "/img/resellers/qbs-software.svg",
     });
   });
 });
@@ -288,7 +290,7 @@ describe("a reseller's card", () => {
       websiteUrl: "https://www.slexn.com",
       websiteLabel: "slexn.com",
       summary: "Software solutions and consulting.",
-      logoPath: null,
+      logoPath: "/img/resellers/slexn.png",
     });
   });
 });

@@ -100,7 +100,7 @@
             <li class="rounded-2xl bg-white p-6 shadow-sm ring-1 ring-gray-200 sm:flex sm:items-start sm:justify-between sm:gap-8" data-testid="reseller-card">
               <div class="min-w-0">
                 <% if (reseller.logoPath) { -%>
-                <img src="<%= reseller.logoPath %>" alt="<%= reseller.name %> logo" class="mb-4 h-8 w-auto max-w-[10rem] object-contain" loading="lazy" decoding="async">
+                <img src="<%= reseller.logoPath %>" alt="<%= reseller.name %> logo" class="mb-4 h-12 w-auto max-w-[10rem] object-contain object-left" loading="lazy" decoding="async">
                 <% } -%>
                 <h4 class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                   <span class="text-lg font-semibold text-gray-900"><%= reseller.name %></span>
