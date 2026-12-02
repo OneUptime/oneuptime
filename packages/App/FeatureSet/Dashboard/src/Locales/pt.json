@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Mencionado em um post-mortem",
   "Moved to {{state}}": "Passou para {{state}}",
   "No block matches that.": "Nenhum bloco corresponde a isso.",
-  "No comments yet": "Ainda não há comentários",
   "No versions yet": "Ainda não há versões",
   "Nobody matches that.": "Ninguém corresponde a isso.",
   "Notified User IDs": "IDs dos usuários notificados",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Linhas e colunas.",
   "Run step": "Executar etapa",
   "Save Version": "Salvar versão",
-  "Select some words to comment on them.": "Selecione algumas palavras para comentá-las.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Selecione palavras no post-mortem e clique em Comentário, ou comente o post-mortem inteiro.",
   "Sent to the customer": "Enviado ao cliente",
   "Show resolved threads": "Mostrar discussões resolvidas",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Por que aconteceu: a causa por trás dos sintomas.",
   "Words someone said, set apart.": "Palavras de alguém, destacadas do texto.",
   "Write a comment. Type @ to mention someone.": "Escreva um comentário. Digite @ para mencionar alguém.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Escreva em conjunto: todos veem cada edição enquanto ela é digitada. Selecione palavras para comentá-las, digite @ para mencionar alguém e / para adicionar um bloco.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Escreva o que aconteceu, por quê e o que muda agora. Digite / para blocos, @ para mencionar alguém.",
   "Written Markdown": "Markdown gravado no incidente",
   "You can read this postmortem, but not change it.": "Você pode ler este post-mortem, mas não pode alterá-lo.",
@@ -71305,5 +71302,7 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Expirou {{time}}",
   "Please enter at least one email address.": "Informe pelo menos um endereço de e-mail.",
-  "Please enter a valid email address: {{email}}.": "Informe um endereço de e-mail válido: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Informe um endereço de e-mail válido: {{email}}.",
+  "Hide comments": "Ocultar comentários",
+  "Show comments": "Mostrar comentários"
 }

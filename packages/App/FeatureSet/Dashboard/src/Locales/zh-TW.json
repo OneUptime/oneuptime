@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "在事後分析中被提及",
   "Moved to {{state}}": "狀態變為 {{state}}",
   "No block matches that.": "沒有符合的區塊。",
-  "No comments yet": "尚無評論",
   "No versions yet": "尚無版本",
   "Nobody matches that.": "沒有符合的人。",
   "Notified User IDs": "已通知的使用者 ID",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "列與欄。",
   "Run step": "執行步驟",
   "Save Version": "儲存版本",
-  "Select some words to comment on them.": "選取一些文字即可發表評論。",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "在事後分析中選取文字並按「評論」，或對整篇事後分析發表評論。",
   "Sent to the customer": "已傳送給客戶",
   "Show resolved threads": "顯示已解決的討論串",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "為什麼會發生：症狀背後的原因。",
   "Words someone said, set apart.": "將某人說的話單獨標示出來。",
   "Write a comment. Type @ to mention someone.": "撰寫評論。輸入 @ 提及某人。",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "一起撰寫：每次編輯都會在輸入時即時呈現給所有人。選取文字即可評論，輸入 @ 提及某人，輸入 / 新增區塊。",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "寫下發生了什麼、原因以及接下來要改變什麼。輸入 / 插入區塊，輸入 @ 提及某人。",
   "Written Markdown": "已寫入的 Markdown",
   "You can read this postmortem, but not change it.": "您可以檢視此事後分析，但無法變更。",
@@ -71305,5 +71302,7 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "已於 {{time}} 過期",
   "Please enter at least one email address.": "請至少輸入一個電子郵件地址。",
-  "Please enter a valid email address: {{email}}.": "請輸入有效的電子郵件地址：{{email}}。"
+  "Please enter a valid email address: {{email}}.": "請輸入有效的電子郵件地址：{{email}}。",
+  "Hide comments": "隱藏評論",
+  "Show comments": "顯示評論"
 }

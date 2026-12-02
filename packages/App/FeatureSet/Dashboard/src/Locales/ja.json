@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "ポストモーテムでメンションされました",
   "Moved to {{state}}": "{{state}} に移行",
   "No block matches that.": "一致するブロックはありません。",
-  "No comments yet": "コメントはまだありません",
   "No versions yet": "バージョンはまだありません",
   "Nobody matches that.": "一致する人はいません。",
   "Notified User IDs": "通知済みのユーザーの ID",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "行と列。",
   "Run step": "ステップを実行",
   "Save Version": "バージョンを保存",
-  "Select some words to comment on them.": "コメントするには語句を選択してください。",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "ポストモーテムの語句を選択して「コメント」を押すか、ポストモーテム全体にコメントしてください。",
   "Sent to the customer": "お客様に送付済み",
   "Show resolved threads": "解決済みのスレッドを表示",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "なぜ起きたか: 症状の奥にある原因。",
   "Words someone said, set apart.": "誰かの発言を本文と分けて表示。",
   "Write a comment. Type @ to mention someone.": "コメントを入力してください。@ を入力すると誰かをメンションできます。",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "みんなで一緒に書けます。各編集は入力と同時に全員に表示されます。語句を選択するとコメントでき、@ を入力すると誰かをメンション、/ を入力するとブロックを追加できます。",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "何が起きたか、なぜ起きたか、これから何を変えるかを書きましょう。/ でブロック、@ でメンションできます。",
   "Written Markdown": "書き込まれた Markdown",
   "You can read this postmortem, but not change it.": "このポストモーテムは閲覧できますが、変更はできません。",
@@ -71305,5 +71302,7 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "{{time}}に期限切れ",
   "Please enter at least one email address.": "メールアドレスを1つ以上入力してください。",
-  "Please enter a valid email address: {{email}}.": "有効なメールアドレスを入力してください: {{email}}。"
+  "Please enter a valid email address: {{email}}.": "有効なメールアドレスを入力してください: {{email}}。",
+  "Hide comments": "コメントを非表示",
+  "Show comments": "コメントを表示"
 }

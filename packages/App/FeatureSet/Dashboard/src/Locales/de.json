@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "In einem Postmortem erwähnt",
   "Moved to {{state}}": "Wechsel zu {{state}}",
   "No block matches that.": "Kein passender Block.",
-  "No comments yet": "Noch keine Kommentare",
   "No versions yet": "Noch keine Versionen",
   "Nobody matches that.": "Keine passende Person.",
   "Notified User IDs": "Benachrichtigte Benutzer-IDs",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Zeilen und Spalten.",
   "Run step": "Schritt ausführen",
   "Save Version": "Version speichern",
-  "Select some words to comment on them.": "Wählen Sie einige Wörter aus, um sie zu kommentieren.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Wählen Sie Wörter im Postmortem aus und klicken Sie auf Kommentar, oder kommentieren Sie das ganze Postmortem.",
   "Sent to the customer": "An den Kunden gesendet",
   "Show resolved threads": "Behobene Threads anzeigen",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Warum es passiert ist: die Ursache hinter den Symptomen.",
   "Words someone said, set apart.": "Worte einer Person, vom Text abgesetzt.",
   "Write a comment. Type @ to mention someone.": "Schreiben Sie einen Kommentar. Geben Sie @ ein, um jemanden zu erwähnen.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Schreiben Sie es gemeinsam: Alle sehen jede Änderung, während sie getippt wird. Wählen Sie Wörter aus, um sie zu kommentieren, geben Sie @ ein, um jemanden zu erwähnen, und /, um einen Block hinzuzufügen.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Schreiben Sie, was passiert ist, warum und was sich jetzt ändert. Geben Sie / für Blöcke ein und @, um jemanden zu erwähnen.",
   "Written Markdown": "Geschriebenes Markdown",
   "You can read this postmortem, but not change it.": "Sie können dieses Postmortem lesen, aber nicht ändern.",
@@ -71305,5 +71302,7 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Abgelaufen {{time}}",
   "Please enter at least one email address.": "Bitte geben Sie mindestens eine E-Mail-Adresse ein.",
-  "Please enter a valid email address: {{email}}.": "Bitte geben Sie eine gültige E-Mail-Adresse ein: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Bitte geben Sie eine gültige E-Mail-Adresse ein: {{email}}.",
+  "Hide comments": "Kommentare ausblenden",
+  "Show comments": "Kommentare anzeigen"
 }

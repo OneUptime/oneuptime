@@ -5,6 +5,7 @@ import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import React, { FunctionComponent, ReactElement } from "react";
 import { GENERATE_WITH_AI } from "./PostmortemEmptyState";
+import { VERSION_HISTORY } from "./Document/PostmortemHistoryModal";
 
 export const APPLY_TEMPLATE: string = translationKey("Apply Template");
 export const INSERT_INCIDENT_TIMELINE: string = translationKey(
@@ -29,6 +30,8 @@ export interface ComponentProps {
    * copy or download, for anyone who reads it.
    */
   onInsertTimeline?: (() => void) | undefined;
+  // Every earlier version of the postmortem, for anyone who reads it.
+  onOpenHistory?: (() => void) | undefined;
   onCopyMarkdown?: (() => void) | undefined;
   onDownloadMarkdown?: (() => void) | undefined;
 }
@@ -61,7 +64,7 @@ export const hasPostmortemMoreMenuItems: (data: {
 
 /*
  * A postmortem's ⋯. On an incident's, written together on its page
- * (#12072): Insert Incident Timeline, Apply Template once the project has
+ * (#12072): its Version History, Insert Incident Timeline, Apply Template once the project has
  * a template and Generate with AI while AI is on - the two replace what it
  * says, after asking, which a written postmortem rarely needs, so they are
  * folded away - and Copy and Download as Markdown, for anyone who reads
@@ -73,7 +76,7 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const hasExport: boolean = Boolean(
-    props.onCopyMarkdown || props.onDownloadMarkdown,
+    props.onCopyMarkdown || props.onDownloadMarkdown || props.onOpenHistory,
   );
 
   if (!hasPostmortemMoreMenuItems({ ...props, hasExport: hasExport })) {
@@ -83,6 +86,18 @@ const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   const items: Array<ReactElement> = [];
   const isWritable: boolean =
     props.writeGate.isAllowed || Boolean(props.writeGate.disabledReason);
+
+  if (props.onOpenHistory) {
+    items.push(
+      <MoreMenuItem
+        key="version-history"
+        text={VERSION_HISTORY}
+        icon={IconProp.Clock}
+        dataTestId="postmortem-version-history"
+        onClick={props.onOpenHistory}
+      />,
+    );
+  }
 
   if (props.onInsertTimeline && isWritable) {
     items.push(

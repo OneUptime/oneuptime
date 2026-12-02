@@ -1,13 +1,14 @@
-import PostmortemCommentsPanel from "./PostmortemCommentsPanel";
+import PostmortemCommentsPanel, {
+  HIDE_COMMENTS,
+  SHOW_COMMENTS,
+} from "./PostmortemCommentsPanel";
 import {
   getNoteSummary,
   getStructuredTemplateBlocks,
   getTimelineTable,
   PostmortemTimelineEvent,
 } from "./PostmortemDocumentContent";
-import PostmortemHistoryModal, {
-  VERSION_HISTORY,
-} from "./PostmortemHistoryModal";
+import PostmortemHistoryModal from "./PostmortemHistoryModal";
 import PostmortemKeyFactsStrip from "./PostmortemKeyFactsStrip";
 import {
   getPostmortemSlashCommands,
@@ -143,9 +144,7 @@ import React, {
  */
 
 export const POSTMORTEM_TITLE: string = translationKey("Postmortem");
-export const POSTMORTEM_DESCRIPTION: string = translationKey(
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.",
-);
+
 export const EDITOR_LABEL: string = translationKey("Postmortem document");
 export const EDITOR_PLACEHOLDER: string = translationKey(
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.",
@@ -331,6 +330,11 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
     whatFailed: string;
   } | null>(null);
   const [isSlowToLoad, setIsSlowToLoad] = useState<boolean>(false);
+  /*
+   * Whether the discussion is open beside the postmortem, as the reader
+   * last left it with Comments: until then, open while threads are.
+   */
+  const [commentsChoice, setCommentsChoice] = useState<boolean | null>(null);
   const hasClearedStalePending: React.MutableRefObject<boolean> =
     useRef<boolean>(false);
 
@@ -422,6 +426,15 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
 
     return ids;
   }, [comments.comments, pendingComment?.pendingThreadId]);
+
+  const openThreadCount: number = comments.comments.filter(
+    (comment: IncidentPostmortemComment): boolean => {
+      return !comment.threadId && !comment.isResolved;
+    },
+  ).length;
+  const isCommentsOpen: boolean =
+    Boolean(pendingComment) ||
+    (commentsChoice === null ? openThreadCount > 0 : commentsChoice);
 
   const getMarkdown: () => string = (): string => {
     if (session && syncState?.hasLoaded) {
@@ -723,6 +736,7 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
           onComment: canComment ? onComment : undefined,
           onThreadClicked: (threadId: string): void => {
             setActiveThreadId(threadId);
+            setCommentsChoice(true);
           },
           onEditor: setEditor,
           onCommentPositionsChange: setPositions,
@@ -765,7 +779,7 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
 
     return (
       <div
-        className="mt-6 flex flex-wrap items-center gap-2 border-t border-dashed border-gray-200 pt-4"
+        className="flex flex-wrap items-center gap-2"
         data-testid="postmortem-quick-start"
       >
         <span className="mr-1 text-sm text-gray-600">
@@ -831,7 +845,6 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
     <>
       <Card
         title={POSTMORTEM_TITLE}
-        description={POSTMORTEM_DESCRIPTION}
         rightElement={
           <div className="flex items-center gap-3">
             <DocumentPeople people={people} />
@@ -839,14 +852,28 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
           </div>
         }
         buttons={[
-          {
-            title: VERSION_HISTORY,
-            icon: IconProp.Clock,
-            buttonStyle: ButtonStyleType.NORMAL,
-            onClick: (): void => {
-              setIsShowingHistory(true);
-            },
-          },
+          <Button
+            key="postmortem-comments-toggle"
+            title={
+              openThreadCount > 0
+                ? translator.formatNumber(openThreadCount)
+                : undefined
+            }
+            isTitleTranslated={true}
+            icon={IconProp.ChatBubbleLeftRight}
+            buttonStyle={ButtonStyleType.NORMAL}
+            ariaLabel={translate(
+              isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS,
+            )}
+            isAriaLabelTranslated={true}
+            tooltip={isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS}
+            ariaExpanded={isCommentsOpen}
+            ariaControls="postmortem-comments"
+            onClick={(): void => {
+              setCommentsChoice(!isCommentsOpen);
+            }}
+            dataTestId="postmortem-comments-toggle"
+          />,
           <PostmortemMoreMenu
             key="postmortem-more-menu"
             writeGate={
@@ -871,6 +898,9 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
                   }
                 : undefined
             }
+            onOpenHistory={(): void => {
+              setIsShowingHistory(true);
+            }}
             onCopyMarkdown={copyMarkdown}
             onDownloadMarkdown={downloadMarkdown}
           />,
@@ -878,40 +908,68 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
         id="incident-postmortem"
       >
         <div className="space-y-6" data-testid="postmortem-workspace">
-          {props.summary}
-          <div className="border-t border-gray-100 pt-5">
+          {/*
+           * Where it stands, who owns it and the facts it is written from,
+           * as one band of properties over the postmortem.
+           */}
+          <div className="space-y-4" data-testid="postmortem-properties">
+            {props.summary}
             <PostmortemKeyFactsStrip facts={props.facts} />
           </div>
-          <div className="grid gap-8 border-t border-gray-100 pt-5 xl:grid-cols-[minmax(0,1fr)_20rem]">
-            <div className="min-w-0" data-testid="postmortem-document">
+          <div
+            className={`border-t border-gray-100 pt-6 ${
+              isCommentsOpen
+                ? "grid gap-8 xl:grid-cols-[minmax(0,1fr)_20rem]"
+                : ""
+            }`}
+          >
+            {/* A line of reading length, whatever the window's width. */}
+            <div
+              className="min-w-0 max-w-3xl space-y-4"
+              data-testid="postmortem-document"
+            >
               {renderDocument()}
               {renderQuickStart()}
             </div>
-            <div className="min-w-0 border-t border-gray-100 pt-5 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0">
-              <PostmortemCommentsPanel
-                incidentId={props.incidentId}
-                projectId={props.projectId || new ObjectID("")}
-                comments={comments}
-                positions={positions}
-                activeThreadId={activeThreadId}
-                onSelectThread={(threadId: string | null): void => {
-                  setActiveThreadId(threadId);
+            {isCommentsOpen ? (
+              <div
+                id="postmortem-comments"
+                className="min-w-0 border-t border-gray-100 pt-6 xl:border-l xl:border-t-0 xl:pl-6 xl:pt-0"
+              >
+                <PostmortemCommentsPanel
+                  onClose={(): void => {
+                    setCommentsChoice(false);
 
-                  if (threadId && editor) {
-                    revealCommentThread(editor, threadId);
+                    if (pendingComment) {
+                      onPendingCommentDone(null);
+                    }
+                  }}
+                  incidentId={props.incidentId}
+                  projectId={props.projectId || new ObjectID("")}
+                  comments={comments}
+                  positions={positions}
+                  activeThreadId={activeThreadId}
+                  onSelectThread={(threadId: string | null): void => {
+                    setActiveThreadId(threadId);
+
+                    if (threadId && editor) {
+                      revealCommentThread(editor, threadId);
+                    }
+                  }}
+                  pendingQuote={
+                    pendingComment ? { text: pendingComment.text } : null
                   }
-                }}
-                pendingQuote={
-                  pendingComment ? { text: pendingComment.text } : null
-                }
-                onPendingQuoteDone={onPendingCommentDone}
-                canComment={canComment}
-                canResolve={canResolve}
-                isModerator={isModerator}
-                currentUserId={person?.id || null}
-                getMentionCandidates={getMentionCandidates}
-              />
-            </div>
+                  onPendingQuoteDone={onPendingCommentDone}
+                  canComment={canComment}
+                  canResolve={canResolve}
+                  isModerator={isModerator}
+                  currentUserId={person?.id || null}
+                  getMentionCandidates={getMentionCandidates}
+                />
+              </div>
+            ) : (
+              <></>
+            )}
           </div>
         </div>
       </Card>

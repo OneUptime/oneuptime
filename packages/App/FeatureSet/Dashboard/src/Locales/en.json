@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "Mentioned in a postmortem",
   "Moved to {{state}}": "Moved to {{state}}",
   "No block matches that.": "No block matches that.",
-  "No comments yet": "No comments yet",
   "No versions yet": "No versions yet",
   "Nobody matches that.": "Nobody matches that.",
   "Notified User IDs": "Notified User IDs",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "Rows and columns.",
   "Run step": "Run step",
   "Save Version": "Save Version",
-  "Select some words to comment on them.": "Select some words to comment on them.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "Select words in the postmortem and press Comment, or comment on the whole postmortem.",
   "Sent to the customer": "Sent to the customer",
   "Show resolved threads": "Show resolved threads",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "Why it happened: the cause under the symptoms.",
   "Words someone said, set apart.": "Words someone said, set apart.",
   "Write a comment. Type @ to mention someone.": "Write a comment. Type @ to mention someone.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.",
   "Written Markdown": "Written Markdown",
   "You can read this postmortem, but not change it.": "You can read this postmortem, but not change it.",
@@ -71305,5 +71302,7 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "Expired {{time}}",
   "Please enter at least one email address.": "Please enter at least one email address.",
-  "Please enter a valid email address: {{email}}.": "Please enter a valid email address: {{email}}."
+  "Please enter a valid email address: {{email}}.": "Please enter a valid email address: {{email}}.",
+  "Hide comments": "Hide comments",
+  "Show comments": "Show comments"
 }

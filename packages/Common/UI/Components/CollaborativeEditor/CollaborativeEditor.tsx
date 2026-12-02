@@ -6,7 +6,7 @@ import {
   MentionCandidate,
   SlashCommandItem,
 } from "./CollaborativeEditorExtensions";
-import EditorToolbar from "./EditorToolbar";
+import SelectionMenu from "./SelectionMenu";
 import SuggestionMenu from "./SuggestionMenu";
 import SuggestionMenuStore from "./SuggestionMenuStore";
 import {
@@ -24,6 +24,7 @@ import { Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import React, {
   FunctionComponent,
+  useState,
   MutableRefObject,
   ReactElement,
   useEffect,
@@ -280,6 +281,40 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
     };
   }, [editor]);
 
+  // The link's address being edited, in the menu over the selected words.
+  const [isLinkOpen, setIsLinkOpen] = useState<boolean>(false);
+
+  // Mod-K edits the link of the words selected, as in other editors.
+  useEffect(() => {
+    const element: HTMLElement | null = editor ? editor.view.dom : null;
+
+    if (!element || !editor) {
+      return;
+    }
+
+    const onKeyDown: (event: KeyboardEvent) => void = (
+      event: KeyboardEvent,
+    ): void => {
+      if (
+        editor.isEditable &&
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "k" &&
+        (!editor.state.selection.empty || editor.isActive("link"))
+      ) {
+        event.preventDefault();
+        setIsLinkOpen(true);
+      }
+    };
+
+    element.addEventListener("keydown", onKeyDown);
+
+    return (): void => {
+      element.removeEventListener("keydown", onKeyDown);
+    };
+  }, [editor]);
+
   const highlightCss: string = getCommentHighlightCss({
     openThreadIds: props.openThreadIds,
     activeThreadId: props.activeThreadId,
@@ -288,17 +323,18 @@ const CollaborativeEditor: FunctionComponent<ComponentProps> = (
   return (
     <div className="collaborative-editor" data-testid="collaborative-editor">
       {highlightCss ? <style>{highlightCss}</style> : <></>}
-      {props.isEditable && editor ? (
-        <div className="sticky top-0 z-10 -mx-1 mb-3 border-b border-gray-200 bg-white/95 px-1 py-2 backdrop-blur">
-          <EditorToolbar
-            editor={editor}
-            onComment={props.onComment ? requestComment : undefined}
-          />
-        </div>
+      <EditorContent editor={editor} />
+      {editor ? (
+        <SelectionMenu
+          editor={editor}
+          isEditable={props.isEditable}
+          onComment={props.onComment ? requestComment : undefined}
+          isLinkOpen={isLinkOpen}
+          onLinkOpenChange={setIsLinkOpen}
+        />
       ) : (
         <></>
       )}
-      <EditorContent editor={editor} />
       <SuggestionMenu<MentionCandidate>
         store={mentionStore}
         label={MENTION_MENU_LABEL}

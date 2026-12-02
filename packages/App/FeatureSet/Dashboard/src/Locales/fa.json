@@ -71028,7 +71028,6 @@
   "Mentioned in a postmortem": "در گزارش پس از حادثه منشن شد",
   "Moved to {{state}}": "به {{state}} منتقل شد",
   "No block matches that.": "هیچ بلوکی با این مطابقت ندارد.",
-  "No comments yet": "هنوز نظری وجود ندارد",
   "No versions yet": "هنوز نسخه‌ای وجود ندارد",
   "Nobody matches that.": "هیچ‌کس با این مطابقت ندارد.",
   "Notified User IDs": "شناسه‌های کاربران مطلع‌شده",
@@ -71055,7 +71054,6 @@
   "Rows and columns.": "سطرها و ستون‌ها.",
   "Run step": "اجرای گام",
   "Save Version": "ذخیره نسخه",
-  "Select some words to comment on them.": "چند واژه را انتخاب کنید تا روی آن‌ها نظر بدهید.",
   "Select words in the postmortem and press Comment, or comment on the whole postmortem.": "واژه‌هایی را در گزارش پس از حادثه انتخاب کنید و «نظر» را بزنید، یا دربارهٔ کل گزارش پس از حادثه نظر بدهید.",
   "Sent to the customer": "ارسال‌شده برای مشتری",
   "Show resolved threads": "نمایش رشته‌های گفتگوی برطرف‌شده",
@@ -71105,7 +71103,6 @@
   "Why it happened: the cause under the symptoms.": "چرا رخ داد: علتی که زیر نشانه‌ها پنهان است.",
   "Words someone said, set apart.": "سخنانی که کسی گفته، جدا از متن.",
   "Write a comment. Type @ to mention someone.": "نظری بنویسید. برای منشن کردن کسی @ را تایپ کنید.",
-  "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.": "آن را با هم بنویسید: همه هر ویرایش را همان لحظهٔ تایپ می‌بینند. برای نظر دادن، واژه‌ها را انتخاب کنید؛ برای منشن کردن کسی @ و برای افزودن بلوک / را تایپ کنید.",
   "Write what happened, why, and what changes now. Type / for blocks, @ to mention someone.": "بنویسید چه اتفاقی افتاد، چرا، و حالا چه چیزی تغییر می‌کند. برای بلوک‌ها / و برای منشن کردن کسی @ را تایپ کنید.",
   "Written Markdown": "متن Markdown نوشته‌شده",
   "You can read this postmortem, but not change it.": "می‌توانید این گزارش پس از حادثه را بخوانید، اما نمی‌توانید آن را تغییر دهید.",
@@ -71305,5 +71302,7 @@
   "{{current}} / {{total}}": "{{current}} / {{total}}",
   "Expired {{time}}": "منقضی‌شده در {{time}}",
   "Please enter at least one email address.": "لطفاً حداقل یک نشانی ایمیل وارد کنید.",
-  "Please enter a valid email address: {{email}}.": "لطفاً یک نشانی ایمیل معتبر وارد کنید: {{email}}."
+  "Please enter a valid email address: {{email}}.": "لطفاً یک نشانی ایمیل معتبر وارد کنید: {{email}}.",
+  "Hide comments": "پنهان کردن نظرها",
+  "Show comments": "نمایش نظرها"
 }

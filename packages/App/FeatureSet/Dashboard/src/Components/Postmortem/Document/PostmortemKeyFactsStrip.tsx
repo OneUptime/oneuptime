@@ -9,7 +9,6 @@ import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "Common/Models/DatabaseModels/IncidentStateTimeline";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
-import DetailFieldLabel from "Common/UI/Components/Detail/DetailFieldLabel";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
 import Pill from "Common/UI/Components/Pill/Pill";
 import InlineValueSkeleton from "Common/UI/Components/Skeleton/InlineValueSkeleton";
@@ -157,12 +156,37 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
     },
   ];
 
+  /*
+   * How long it lasted only while that says something time to resolve does
+   * not: while the incident is still open, or when it was resolved, opened
+   * again and resolved later. Most incidents lasted their time to resolve.
+   */
+  const isLastedItsOwn: boolean = Boolean(
+    !keyFacts.isResolved ||
+      !keyFacts.resolvedAt ||
+      !keyFacts.durationEndsAt ||
+      keyFacts.durationEndsAt.getTime() !== keyFacts.resolvedAt.getTime(),
+  );
+  const shown: Array<{
+    label: string;
+    value: ReactElement | string;
+    id: string;
+  }> = facts.filter(
+    (fact: { label: string; value: ReactElement | string; id: string }) => {
+      return fact.id !== "duration" || isLastedItsOwn;
+    },
+  );
+
+  /*
+   * One quiet line under where the postmortem stands: each fact its name
+   * and its value, wrapping on a narrow screen.
+   */
   return (
     <dl
-      className="grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-3 lg:grid-cols-5"
+      className="flex flex-wrap items-center gap-x-6 gap-y-2 text-sm"
       data-testid="postmortem-key-facts"
     >
-      {facts.map(
+      {shown.map(
         (fact: {
           label: string;
           value: ReactElement | string;
@@ -171,13 +195,13 @@ const PostmortemKeyFactsStrip: FunctionComponent<ComponentProps> = (
           return (
             <div
               key={fact.id}
-              className="min-w-0"
+              className="flex min-w-0 items-center gap-2"
               data-testid={`postmortem-fact-${fact.id}`}
             >
-              <dt>
-                <DetailFieldLabel title={fact.label} />
+              <dt className="text-gray-500">
+                {translator.translateText(fact.label)}
               </dt>
-              <dd className="mt-1 text-sm font-medium text-gray-900">
+              <dd className="font-medium text-gray-900">
                 {!props.facts.hasLoaded ? (
                   <InlineValueSkeleton />
                 ) : fact.value === "" ? (
