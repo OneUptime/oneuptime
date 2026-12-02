@@ -1094,7 +1094,7 @@ describe("the components page", () => {
       `{{local.components.${firstBlockId(javascript.id)}.returnValues.${returnValueId(javascript, "Value")}.shortTitle}}`,
     );
     expect(ENVIRONMENT_CONFIG).toContain(
-      'process.env["WORKFLOW_SCRIPT_TIMEOUT_IN_MS"].toString())\n  : 5000;',
+      'export const WorkflowScriptTimeoutInMS: number = parseIntEnvVar(\n  "WORKFLOW_SCRIPT_TIMEOUT_IN_MS",\n  5000,',
     );
     expect(page).toContain(
       "It has 5 seconds by default; a self-hosted install changes that with `WORKFLOW_SCRIPT_TIMEOUT_IN_MS`.",
@@ -1500,7 +1500,7 @@ describe("the configuration and safety page", () => {
 
   it("gives a run's and a script's default time, and the settings that change them", () => {
     expect(ENVIRONMENT_CONFIG).toContain(
-      'process.env["WORKFLOW_TIMEOUT_IN_MS"].toString())\n  : 120000;',
+      'export const WorkflowTimeoutInMs: number = parseIntEnvVar(\n  "WORKFLOW_TIMEOUT_IN_MS",\n  120000,',
     );
 
     const page: string = section(CONFIGURATION, "## How long a run can take");
