@@ -1572,7 +1572,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
 
     return (
       <div
-        className="row"
+        className="row min-w-0 max-w-full"
         id={props.id}
         ref={formRootRef}
         data-unsaved-changes-scope="form"
@@ -1583,8 +1583,8 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
         onInputCapture={noteReaderActed}
         onChangeCapture={noteReaderActed}
       >
-        <div className="col-lg-1">
-          <div>
+        <div className="col-lg-1 min-w-0 max-w-full">
+          <div className="min-w-0 max-w-full">
             {props.title && (
               <h1 className="text-lg text-gray-700 mt-5">
                 {translateString(props.title) ?? props.title}
@@ -1603,12 +1603,16 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
             )}
 
             <div
-              className={showsStepList ? "flex flex-col lg:flex-row" : "flex"}
+              className={
+                showsStepList
+                  ? "flex min-w-0 max-w-full flex-col lg:flex-row"
+                  : "flex min-w-0 max-w-full"
+              }
             >
               {showsStepList && formSteps && currentFormStepId && (
                 <div
                   style={{ flex: "0 1 auto" }}
-                  className="mb-5 min-w-0 lg:mb-0 lg:mr-10"
+                  className="mb-5 min-w-0 max-w-full lg:mb-0 lg:mr-10"
                 >
                   {activeStep && (
                     <div className="lg:hidden" data-testid="form-compact-steps">
@@ -1685,7 +1689,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                 </div>
               )}
               <div
-                className={`${showsStepList ? "w-auto lg:pt-6" : "w-full pt-1"}`}
+                className={`${showsStepList ? "min-w-0 w-auto lg:pt-6" : "min-w-0 w-full pt-1"}`}
                 style={{ flex: "1 1 auto" }}
               >
                 {props.error && !serverErrorFieldName && (

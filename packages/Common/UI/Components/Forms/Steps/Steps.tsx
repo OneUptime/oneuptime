@@ -33,14 +33,14 @@ const Steps: <T extends GenericObject>(
   });
 
   return (
-    <div className="mt-2.5 lg:mt-0 lg:py-6 lg:pr-8">
+    <div className="mt-2.5 min-w-0 max-w-full lg:mt-0 lg:py-6 lg:pr-8">
       <nav
-        className="flex min-w-0"
+        className="flex min-w-0 max-w-full"
         aria-label={translator.translateText("Progress")}
       >
         <ol
           role="list"
-          className="max-lg:flex max-lg:w-full max-lg:items-center max-lg:gap-1.5 max-lg:overflow-x-auto max-lg:pb-0.5 lg:space-y-6"
+          className="max-lg:flex max-lg:min-w-0 max-lg:w-full max-lg:max-w-full max-lg:items-center max-lg:gap-1.5 max-lg:overflow-x-auto max-lg:pb-0.5 lg:space-y-6"
         >
           {steps.map((step: FormStep<T>, index: number) => {
             const indexOfCurrentState: number = steps.findIndex(
