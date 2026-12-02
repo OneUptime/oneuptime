@@ -481,7 +481,7 @@ class FileScan {
         const owner: ts.Node | undefined = parent.parent;
 
         if (owner && ts.isJsxAttribute(owner)) {
-          return this.judgeAttribute(owner);
+          return this.judgeAttribute(owner, depth);
         }
 
         if (owner && ts.isJsxElement(owner)) {
@@ -492,7 +492,7 @@ class FileScan {
       }
 
       if (ts.isJsxAttribute(parent)) {
-        return this.judgeAttribute(parent);
+        return this.judgeAttribute(parent, depth);
       }
 
       if (ts.isJsxElement(parent) && ts.isJsxText(current)) {
@@ -500,7 +500,7 @@ class FileScan {
       }
 
       if (ts.isPropertyAssignment(parent) && parent.initializer === current) {
-        return this.judgeProperty(parent);
+        return this.judgeProperty(parent, depth);
       }
 
       if (ts.isVariableDeclaration(parent) && parent.initializer === current) {
@@ -522,7 +522,7 @@ class FileScan {
     }
   }
 
-  private judgeAttribute(attribute: ts.JsxAttribute): Verdict {
+  private judgeAttribute(attribute: ts.JsxAttribute, depth: number): Verdict {
     const name: string = attribute.name.getText();
     const element: ts.Node = attribute.parent.parent;
 
@@ -561,9 +561,169 @@ class FileScan {
       return { ok: true, where: `<Button ${name}>` };
     }
 
+    if (tag === "button" && (name === "aria-label" || name === "title")) {
+      const className: string | null = attributeText(
+        findAttribute(element, "className"),
+        this.sourceFile,
+      );
+
+      if (className !== null && PRIMARY_COLOUR_CLASS.test(className)) {
+        return {
+          ok: false,
+          where: "a <button> in the primary colour: Next is never primary",
+        };
+      }
+
+      return { ok: true, where: `a plain <button ${name}>` };
+    }
+
+    if (depth < MAX_VARIABLE_DEPTH) {
+      const localVerdict: Verdict | null = this.judgeLocalComponentProp(
+        tag,
+        name,
+        depth,
+      );
+
+      if (localVerdict) {
+        return localVerdict;
+      }
+    }
+
     return {
       ok: false,
       where: `<${tag} ${name}>, which this scan cannot judge`,
+    };
+  }
+
+  private judgeLocalComponentProp(
+    tag: string,
+    propName: string,
+    depth: number,
+  ): Verdict | null {
+    let componentFn:
+      | ts.ArrowFunction
+      | ts.FunctionExpression
+      | ts.FunctionDeclaration
+      | null = null;
+
+    const findComponent: (node: ts.Node) => void = (node: ts.Node): void => {
+      if (componentFn) {
+        return;
+      }
+
+      if (ts.isFunctionDeclaration(node) && node.name?.text === tag) {
+        componentFn = node;
+        return;
+      }
+
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === tag &&
+        node.initializer
+      ) {
+        let init: ts.Expression = node.initializer;
+        while (
+          ts.isParenthesizedExpression(init) ||
+          ts.isAsExpression(init) ||
+          ts.isSatisfiesExpression(init)
+        ) {
+          init = init.expression;
+        }
+        if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+          componentFn = init;
+          return;
+        }
+      }
+
+      ts.forEachChild(node, findComponent);
+    };
+
+    findComponent(this.sourceFile);
+
+    if (!componentFn) {
+      return null;
+    }
+
+    const fn:
+      | ts.ArrowFunction
+      | ts.FunctionExpression
+      | ts.FunctionDeclaration = componentFn;
+
+    if (!fn.body || fn.parameters.length === 0) {
+      return null;
+    }
+
+    const firstParam: ts.ParameterDeclaration = fn.parameters[0]!;
+    const uses: Array<ts.Node> = [];
+
+    if (ts.isObjectBindingPattern(firstParam.name)) {
+      const binding: ts.BindingElement | undefined =
+        firstParam.name.elements.find((element: ts.BindingElement): boolean => {
+          const boundKey: string = element.propertyName
+            ? element.propertyName.getText(this.sourceFile)
+            : element.name.getText(this.sourceFile);
+          return boundKey === propName;
+        });
+
+      if (!binding || !ts.isIdentifier(binding.name)) {
+        return null;
+      }
+
+      const localName: string = binding.name.text;
+      const collect: (node: ts.Node) => void = (node: ts.Node): void => {
+        if (
+          ts.isIdentifier(node) &&
+          node.text === localName &&
+          !(
+            node.parent &&
+            ((ts.isPropertyAccessExpression(node.parent) &&
+              node.parent.name === node) ||
+              (ts.isPropertyAssignment(node.parent) &&
+                node.parent.name === node) ||
+              ts.isJsxAttribute(node.parent))
+          )
+        ) {
+          uses.push(node);
+        }
+        ts.forEachChild(node, collect);
+      };
+
+      collect(fn.body);
+    } else if (ts.isIdentifier(firstParam.name)) {
+      const propsName: string = firstParam.name.text;
+      const collect: (node: ts.Node) => void = (node: ts.Node): void => {
+        if (
+          ts.isPropertyAccessExpression(node) &&
+          ts.isIdentifier(node.expression) &&
+          node.expression.text === propsName &&
+          node.name.text === propName
+        ) {
+          uses.push(node);
+        }
+        ts.forEachChild(node, collect);
+      };
+
+      collect(fn.body);
+    }
+
+    if (uses.length === 0) {
+      return null;
+    }
+
+    for (const use of uses) {
+      const verdict: Verdict = this.judgePosition(use, depth + 1);
+      if (!verdict.ok) {
+        return {
+          ok: false,
+          where: `<${tag} ${propName}> -> ${verdict.where} (line ${lineOf(use, this.sourceFile)})`,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      where: `<${tag} ${propName}> (passes through to a plain button)`,
     };
   }
 
@@ -592,7 +752,10 @@ class FileScan {
     return { ok: true, where: "a plain <button>" };
   }
 
-  private judgeProperty(property: ts.PropertyAssignment): Verdict {
+  private judgeProperty(
+    property: ts.PropertyAssignment,
+    depth: number,
+  ): Verdict {
     const name: string = property.name.getText();
     const object: ts.Node = property.parent;
 
@@ -646,9 +809,104 @@ class FileScan {
       }
     }
 
+    if (depth < MAX_VARIABLE_DEPTH) {
+      const objectVerdict: Verdict | null = this.judgeObjectConstantProperty(
+        object,
+        name,
+        depth,
+      );
+
+      if (objectVerdict) {
+        return objectVerdict;
+      }
+    }
+
     return {
       ok: false,
       where: `the ${name} of an object this scan cannot judge`,
+    };
+  }
+
+  private judgeObjectConstantProperty(
+    object: ts.ObjectLiteralExpression,
+    propName: string,
+    depth: number,
+  ): Verdict | null {
+    let current: ts.Node = object;
+
+    while (
+      current.parent &&
+      (ts.isParenthesizedExpression(current.parent) ||
+        ts.isAsExpression(current.parent) ||
+        ts.isSatisfiesExpression(current.parent))
+    ) {
+      current = current.parent;
+    }
+
+    if (
+      !current.parent ||
+      !ts.isVariableDeclaration(current.parent) ||
+      current.parent.initializer !== current ||
+      !ts.isIdentifier(current.parent.name)
+    ) {
+      return null;
+    }
+
+    const declaration: ts.VariableDeclaration = current.parent;
+    const objName: string = declaration.name.getText(this.sourceFile);
+    const propUses: Array<ts.PropertyAccessExpression> = [];
+    let hasUntrackedUse: boolean = false;
+
+    const collect: (node: ts.Node) => void = (node: ts.Node): void => {
+      if (
+        ts.isIdentifier(node) &&
+        node.text === objName &&
+        node !== declaration.name &&
+        !(
+          node.parent &&
+          ((ts.isPropertyAccessExpression(node.parent) &&
+            node.parent.name === node) ||
+            (ts.isPropertyAssignment(node.parent) &&
+              node.parent.name === node) ||
+            ts.isJsxAttribute(node.parent) ||
+            ts.isExportSpecifier(node.parent))
+        )
+      ) {
+        if (
+          node.parent &&
+          ts.isPropertyAccessExpression(node.parent) &&
+          node.parent.expression === node
+        ) {
+          if (node.parent.name.text === propName) {
+            propUses.push(node.parent);
+          }
+        } else {
+          hasUntrackedUse = true;
+        }
+      }
+
+      ts.forEachChild(node, collect);
+    };
+
+    collect(this.sourceFile);
+
+    if (hasUntrackedUse || propUses.length === 0) {
+      return null;
+    }
+
+    for (const use of propUses) {
+      const verdict: Verdict = this.judgePosition(use, depth + 1);
+      if (!verdict.ok) {
+        return {
+          ok: false,
+          where: `${objName}.${propName}, used as ${verdict.where} (line ${lineOf(use, this.sourceFile)})`,
+        };
+      }
+    }
+
+    return {
+      ok: true,
+      where: `${objName}.${propName}, used only on plain buttons`,
     };
   }
 

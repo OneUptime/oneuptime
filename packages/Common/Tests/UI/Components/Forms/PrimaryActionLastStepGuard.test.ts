@@ -228,6 +228,43 @@ describe("the stepped footer detector", () => {
       expect(new Set(rulesOf(primary))).toEqual(new Set(["next-label"]));
     });
 
+    test("in a dictionary constant is judged by every place its property is used", () => {
+      const plain: string = `
+        const WORDS = { previous: translationKey("Previous"), next: translationKey("Next") };
+        const A = () => <Button title={WORDS.next} buttonStyle={ButtonStyleType.OUTLINE} />;`;
+
+      expect(rulesOf(plain)).toEqual([]);
+
+      const primary: string = `
+        const WORDS = { next: translationKey("Next") };
+        const A = () => <Button title={WORDS.next} buttonStyle={ButtonStyleType.PRIMARY} />;`;
+
+      expect(rulesOf(primary)).toEqual(["next-label"]);
+
+      const unused: string = `
+        export const WORDS = { next: translationKey("Next") };`;
+
+      expect(rulesOf(unused)).toEqual(["next-label"]);
+    });
+
+    test("passed to a local button wrapper is judged by the button it draws", () => {
+      const plain: string = `
+        const ScrollButton = ({ ariaLabel }: { ariaLabel: string }) => (
+          <button type="button" aria-label={ariaLabel} className="text-gray-700 hover:bg-gray-100" />
+        );
+        const A = () => <ScrollButton ariaLabel={t("Next")} />;`;
+
+      expect(rulesOf(plain)).toEqual([]);
+
+      const primary: string = `
+        const ScrollButton = ({ ariaLabel }: { ariaLabel: string }) => (
+          <button type="button" aria-label={ariaLabel} className="bg-indigo-600 text-white" />
+        );
+        const A = () => <ScrollButton ariaLabel={t("Next")} />;`;
+
+      expect(rulesOf(primary)).toEqual(["next-label"]);
+    });
+
     test("a translation key whose English is Next counts as Next", () => {
       const facts: SteppedFooterFacts = scan(
         `const A = () => <Button title={t("pages.wizard.next")} buttonStyle={ButtonStyleType.PRIMARY} />;`,
