@@ -162,6 +162,7 @@ export class WhatsAppService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        timeout: 30_000,
         sameServerRedirectsOnly: true,
       },
     });

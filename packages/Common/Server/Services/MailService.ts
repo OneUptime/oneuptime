@@ -20,6 +20,8 @@ import CaptureSpan from "../Utils/Telemetry/CaptureSpan";
 import BlockedProjectNotifications from "../Utils/Notification/BlockedProjectNotifications";
 import { NotificationDeliveryChannel } from "../Utils/Telemetry/NotificationDeliveryMetrics";
 
+export const DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS: number = 30_000;
+
 export class MailService extends BaseService {
   @CaptureSpan()
   public async sendMail(
@@ -229,7 +231,7 @@ export class MailService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
-        ...(options?.timeoutInMs ? { timeout: options.timeoutInMs } : {}),
+        timeout: options?.timeoutInMs || DEFAULT_MAIL_SERVICE_HTTP_TIMEOUT_MS,
         sameServerRedirectsOnly: true,
       },
     });

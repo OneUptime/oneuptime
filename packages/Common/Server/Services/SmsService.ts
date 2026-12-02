@@ -108,6 +108,7 @@ export class SmsService extends BaseService {
         ...ClusterKeyAuthorization.getClusterKeyHeaders(),
       },
       options: {
+        timeout: 30_000,
         sameServerRedirectsOnly: true,
       },
     });

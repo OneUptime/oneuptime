@@ -29,6 +29,7 @@ import EnterpriseLicenseSyncUtil, {
 import LicenseInputsUtil, { LicenseInputs } from "../LicenseInputs";
 import licenseProvider from "../LicenseProvider";
 import LicenseRanking, { GuardedLicenseUpdate } from "../LicenseRanking";
+import { LICENSE_SERVER_REQUEST_TIMEOUT_MS } from "../LicenseClient";
 import LicenseStore from "../LicenseStore";
 
 export const REPORT_USER_COUNT_JOB_NAME: string =
@@ -225,6 +226,7 @@ export const reportUserCount: () => Promise<void> =
           masterAdminEmails: masterAdminEmails,
         },
         options: {
+          timeout: LICENSE_SERVER_REQUEST_TIMEOUT_MS,
           /*
            * The licence key and the administrators' addresses go to the
            * licence server and nowhere else: a redirect is followed only
