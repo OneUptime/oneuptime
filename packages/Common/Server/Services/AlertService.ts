@@ -1,4 +1,7 @@
 import DatabaseConfig from "../DatabaseConfig";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+} from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import MonitorOpenRecords from "../Utils/Monitor/MonitorOpenRecords";
 import DataCheckHealthSync from "../Utils/DataObservability/DataCheckHealthSync";
 import MeasurementMetricWriter from "../Utils/Measurement/MeasurementMetricWriter";
@@ -2241,6 +2244,10 @@ ${FeedMarkdown.asMarkdown(alert.remediationNotes || "No remediation notes provid
           appendMessageBlocks: alertCreateMessageBlocks,
           sendWorkspaceNotification: true,
           announcesRecord: true,
+          keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+            WorkspaceLiveMessageAnnouncementRecordType.Alert,
+            alert.id!,
+          ),
         },
       });
     } catch (error) {

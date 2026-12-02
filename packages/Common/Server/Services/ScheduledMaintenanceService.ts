@@ -34,6 +34,9 @@ import SortOrder from "../../Types/BaseDatabase/SortOrder";
 import LIMIT_MAX, { LIMIT_PER_PROJECT } from "../../Types/Database/LimitMax";
 import BadDataException from "../../Types/Exception/BadDataException";
 import ObjectID from "../../Types/ObjectID";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+} from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import EmailPreheaderUtil from "../../Utils/Email/EmailPreheaderUtil";
 
 import StatusPageSubscriberNotificationStatus from "../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
@@ -2767,6 +2770,10 @@ ${FeedMarkdown.asMarkdown(scheduledMaintenance.description || "No description pr
           appendMessageBlocks: scheduledMaintenanceCreateMessageBlocks,
           sendWorkspaceNotification: true,
           announcesRecord: true,
+          keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+            WorkspaceLiveMessageAnnouncementRecordType.ScheduledMaintenance,
+            scheduledMaintenance.id!,
+          ),
         },
       });
     } catch (error) {

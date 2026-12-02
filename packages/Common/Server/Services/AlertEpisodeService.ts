@@ -32,6 +32,9 @@ import {
   Purple500,
 } from "../../Types/BrandColors";
 import URL from "../../Types/API/URL";
+import WorkspaceLiveMessageKey, {
+  WorkspaceLiveMessageAnnouncementRecordType,
+} from "../../Types/Workspace/WorkspaceLiveMessageKey";
 import DatabaseConfig from "../DatabaseConfig";
 import AlertSeverityService from "./AlertSeverityService";
 import ProjectScopedReferenceValidator, {
@@ -1057,6 +1060,10 @@ export class Service extends ProjectReferencesService<Model> {
         appendMessageBlocks: episodeCreateMessageBlocks,
         sendWorkspaceNotification: true,
         announcesRecord: true,
+        keepPostsAs: WorkspaceLiveMessageKey.forRecordAnnouncement(
+          WorkspaceLiveMessageAnnouncementRecordType.AlertEpisode,
+          episode.id,
+        ),
       },
     });
   }

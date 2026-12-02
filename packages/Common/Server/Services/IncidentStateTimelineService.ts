@@ -1,5 +1,7 @@
 import ProjectMilestoneService from "./ProjectMilestoneService";
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
 import CreateBy from "../Types/Database/CreateBy";
 import IncidentMeasurementValueService from "./IncidentMeasurementValueService";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -801,6 +803,23 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         ],
       },
     });
+
+    if (
+      !createdItem.endsAt &&
+      onCreate.carryForward.statusTimelineBeforeThisStatus &&
+      createdItem.projectId &&
+      createdItem.incidentId
+    ) {
+      WorkspaceRecordAnnouncementCard.refreshInBackground({
+        projectId: createdItem.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Incident,
+        recordId: createdItem.incidentId,
+        stateName: stateName,
+        stateEmoji: stateEmoji,
+        isAcknowledged: isAcknowledged,
+        isResolved: isResolved,
+      });
+    }
 
     // Auto-assign Incident Commander if not already assigned
     const stateChangeUserId: ObjectID | undefined =

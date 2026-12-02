@@ -8,6 +8,7 @@ import WorkspaceNotificationRuleService, {
 } from "../../../Services/WorkspaceNotificationRuleService";
 import logger from "../../Logger";
 import SlackAlertMessages from "../Slack/Messages/Alert";
+import { WorkspaceRecordActionState } from "../WorkspaceIncidentActions";
 import CaptureSpan from "../../Telemetry/CaptureSpan";
 import WorkspaceChannelName from "../../../../Utils/Workspace/WorkspaceChannelName";
 
@@ -55,25 +56,29 @@ export default class AlertWorkspaceMessages {
   public static async getAlertCreateMessageBlocks(data: {
     alertId: ObjectID;
     projectId: ObjectID;
+    state?: WorkspaceRecordActionState | undefined;
   }): Promise<Array<MessageBlocksByWorkspaceType>> {
-    const { alertId, projectId } = data;
+    const { alertId, projectId, state } = data;
 
     const slackBlocks: WorkspaceMessageBlock[] =
       await SlackAlertMessages.getAlertCreateMessageBlocks({
         alertId: alertId,
         projectId: projectId!,
+        state: state,
       });
 
     const microsoftTeamsBlocks: WorkspaceMessageBlock[] =
       await SlackAlertMessages.getAlertCreateMessageBlocks({
         alertId: alertId,
         projectId: projectId!,
+        state: state,
       });
 
     const mattermostBlocks: WorkspaceMessageBlock[] =
       await SlackAlertMessages.getAlertCreateMessageBlocks({
         alertId: alertId,
         projectId: projectId!,
+        state: state,
       });
 
     return [

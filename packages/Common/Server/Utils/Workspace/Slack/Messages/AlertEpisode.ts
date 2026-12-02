@@ -1,3 +1,4 @@
+import URL from "../../../../../Types/API/URL";
 import BadDataException from "../../../../../Types/Exception/BadDataException";
 import ObjectID from "../../../../../Types/ObjectID";
 import {
@@ -9,115 +10,97 @@ import {
 import AlertEpisodeService from "../../../../Services/AlertEpisodeService";
 import SlackActionType from "../../../../Utils/Workspace/Slack/Actions/ActionTypes";
 import CaptureSpan from "../../../Telemetry/CaptureSpan";
+import { WorkspaceRecordActionState } from "../../WorkspaceIncidentActions";
 
 export default class SlackAlertEpisodeMessages {
+  /*
+   * What follows an alert episode's created message in a channel: a divider,
+   * then the primary responder actions - Acknowledge, Resolve, Add Note,
+   * View - and an overflow menu (⋯) for secondary actions (Execute On-Call
+   * Policy, Change Episode State), matching WorkspaceIncidentActions.
+   */
   @CaptureSpan()
   public static async getAlertEpisodeCreateMessageBlocks(data: {
     alertEpisodeId: ObjectID;
     projectId: ObjectID;
+    state?: WorkspaceRecordActionState | undefined;
   }): Promise<Array<WorkspaceMessageBlock>> {
     if (!data.alertEpisodeId) {
       throw new BadDataException("Alert Episode ID is required");
     }
 
-    // Slack.
+    const value: string = data.alertEpisodeId.toString();
+    const isResolved: boolean = Boolean(data.state?.isResolved);
+    const isAcknowledged: boolean = Boolean(data.state?.isAcknowledged);
 
-    const blockSlack: Array<WorkspaceMessageBlock> = [];
-
-    // add divider.
+    const episodeLink: URL =
+      await AlertEpisodeService.getEpisodeLinkInDashboard(
+        data.projectId!,
+        data.alertEpisodeId!,
+      );
 
     const dividerBlock: WorkspacePayloadDivider = {
       _type: "WorkspacePayloadDivider",
     };
 
-    blockSlack.push(dividerBlock);
-
-    /*
-     * now add buttons.
-     * View data.
-     * Execute On-Call Policy.
-     * Acknowledge alert episode
-     * Resolve data.
-     * Change Alert Episode State.
-     * Add Note.
-     */
-
     const buttons: Array<WorkspaceMessagePayloadButton> = [];
 
-    // view data.
-    const viewAlertEpisodeButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "🔗 View Episode",
-      url: await AlertEpisodeService.getEpisodeLinkInDashboard(
-        data.projectId!,
-        data.alertEpisodeId!,
-      ),
-      value: data.alertEpisodeId?.toString() || "",
-      actionId: SlackActionType.ViewAlertEpisode,
-    };
+    if (!isResolved && !isAcknowledged) {
+      buttons.push({
+        _type: "WorkspaceMessagePayloadButton",
+        title: "👀 Acknowledge Episode",
+        value: value,
+        actionId: SlackActionType.AcknowledgeAlertEpisode,
+        isPrimary: true,
+      });
+    }
 
-    buttons.push(viewAlertEpisodeButton);
+    if (!isResolved) {
+      buttons.push({
+        _type: "WorkspaceMessagePayloadButton",
+        title: "✅ Resolve Episode",
+        value: value,
+        actionId: SlackActionType.ResolveAlertEpisode,
+        ...(isAcknowledged ? { isPrimary: true } : {}),
+      });
+    }
 
-    /*
-     * Execute On-Call Policy: named as the Actions menu of the record's feed
-     * in the Dashboard names it, and as the form it opens is titled.
-     */
-    const executeOnCallButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "📞 Execute On-Call Policy",
-      value: data.alertEpisodeId?.toString() || "",
-      actionId: SlackActionType.ViewExecuteAlertEpisodeOnCallPolicy,
-    };
-
-    buttons.push(executeOnCallButton);
-
-    // acknowledge data.
-    const acknowledgeAlertEpisodeButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "👀 Acknowledge Episode",
-      value: data.alertEpisodeId?.toString() || "",
-      actionId: SlackActionType.AcknowledgeAlertEpisode,
-    };
-
-    buttons.push(acknowledgeAlertEpisodeButton);
-
-    // resolve data.
-    const resolveAlertEpisodeButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "✅ Resolve Episode",
-      value: data.alertEpisodeId?.toString() || "",
-      actionId: SlackActionType.ResolveAlertEpisode,
-    };
-
-    buttons.push(resolveAlertEpisodeButton);
-
-    // change alert episode state.
-    const changeAlertEpisodeStateButton: WorkspaceMessagePayloadButton = {
-      _type: "WorkspaceMessagePayloadButton",
-      title: "➡️ Change Episode State",
-      value: data.alertEpisodeId?.toString() || "",
-      actionId: SlackActionType.ViewChangeAlertEpisodeState,
-    };
-
-    buttons.push(changeAlertEpisodeStateButton);
-
-    // add note.
-    const addNoteButton: WorkspaceMessagePayloadButton = {
+    buttons.push({
       _type: "WorkspaceMessagePayloadButton",
       title: "📄 Add Note",
-      value: data.alertEpisodeId?.toString() || "",
+      value: value,
       actionId: SlackActionType.ViewAddAlertEpisodeNote,
-    };
+    });
 
-    buttons.push(addNoteButton);
+    buttons.push({
+      _type: "WorkspaceMessagePayloadButton",
+      title: "🔗 View Episode",
+      url: episodeLink,
+      value: value,
+      actionId: SlackActionType.ViewAlertEpisode,
+    });
+
+    const menuButtons: Array<WorkspaceMessagePayloadButton> = [
+      {
+        _type: "WorkspaceMessagePayloadButton",
+        title: "📞 Execute On-Call Policy",
+        value: value,
+        actionId: SlackActionType.ViewExecuteAlertEpisodeOnCallPolicy,
+      },
+      {
+        _type: "WorkspaceMessagePayloadButton",
+        title: "➡️ Change Episode State",
+        value: value,
+        actionId: SlackActionType.ViewChangeAlertEpisodeState,
+      },
+    ];
 
     const workspacePayloadButtons: WorkspacePayloadButtons = {
-      buttons: buttons,
       _type: "WorkspacePayloadButtons",
+      buttons: buttons,
+      menuButtons: menuButtons,
     };
 
-    blockSlack.push(workspacePayloadButtons);
-
-    return blockSlack;
+    return [dividerBlock, workspacePayloadButtons];
   }
 }

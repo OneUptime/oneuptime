@@ -1,5 +1,7 @@
 import ProjectMilestoneService from "./ProjectMilestoneService";
 import ActivationMilestone from "../../Types/Analytics/ActivationMilestone";
+import { WorkspaceLiveMessageAnnouncementRecordType } from "../../Types/Workspace/WorkspaceLiveMessageKey";
+import WorkspaceRecordAnnouncementCard from "../Utils/Workspace/LiveMessages/WorkspaceRecordAnnouncementCard";
 import CreateBy from "../Types/Database/CreateBy";
 import AlertMeasurementValueService from "./AlertMeasurementValueService";
 import DeleteBy from "../Types/Database/DeleteBy";
@@ -598,6 +600,23 @@ ${FeedMarkdown.asMarkdown(createdItem.rootCause)}`.toString()
         ],
       },
     });
+
+    if (
+      !createdItem.endsAt &&
+      onCreate.carryForward.statusTimelineBeforeThisStatus &&
+      createdItem.projectId &&
+      createdItem.alertId
+    ) {
+      WorkspaceRecordAnnouncementCard.refreshInBackground({
+        projectId: createdItem.projectId,
+        recordType: WorkspaceLiveMessageAnnouncementRecordType.Alert,
+        recordId: createdItem.alertId,
+        stateName: stateName,
+        stateEmoji: stateEmoji,
+        isAcknowledged: isAcknowledged,
+        isResolved: isResolvedState,
+      });
+    }
 
     /*
      * The private notes that came with the change, which onBeforeCreate built
