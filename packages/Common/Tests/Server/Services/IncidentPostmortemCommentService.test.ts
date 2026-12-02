@@ -6,6 +6,7 @@ import {
   jest,
   test,
 } from "@jest/globals";
+import Incident from "../../../Models/DatabaseModels/Incident";
 import IncidentPostmortemComment from "../../../Models/DatabaseModels/IncidentPostmortemComment";
 import User from "../../../Models/DatabaseModels/User";
 import IncidentPostmortemCommentService, {
@@ -456,7 +457,7 @@ describe("a comment, as it is posted", () => {
       ]);
     });
 
-    test("may name its thread as the comment itself, by its _id", async () => {
+    test("may name its thread as the comment itself, by its _id, and clears the relation", async () => {
       const posted: IncidentPostmortemComment = await post(
         comment({
           thread: { _id: THREAD_ID.toString() } as IncidentPostmortemComment,
@@ -464,6 +465,42 @@ describe("a comment, as it is posted", () => {
       );
 
       expect(posted.threadId?.toString()).toBe(THREAD_ID.toString());
+      expect(posted.thread).toBeUndefined();
+    });
+
+    test("may name its incident as the relation itself, by its _id", async () => {
+      const data: IncidentPostmortemComment = comment({
+        threadId: THREAD_ID,
+        incident: { _id: INCIDENT_ID.toString() } as Incident,
+      });
+      delete data.incidentId;
+
+      const posted: IncidentPostmortemComment = await post(data);
+
+      expect(posted.incidentId?.toString()).toBe(INCIDENT_ID.toString());
+    });
+
+    test("with conflicting threadId and thread is refused", async () => {
+      await expect(
+        post(
+          comment({
+            threadId: THREAD_ID,
+            thread: { _id: REPLY_ID.toString() } as IncidentPostmortemComment,
+          }),
+        ),
+      ).rejects.toThrow("Conflicting Thread references were provided.");
+    });
+
+    test("with conflicting incidentId and incident is refused", async () => {
+      await expect(
+        post(
+          comment({
+            threadId: THREAD_ID,
+            incidentId: INCIDENT_ID,
+            incident: { _id: OTHER_INCIDENT_ID.toString() } as Incident,
+          }),
+        ),
+      ).rejects.toThrow("Conflicting Incident references were provided.");
     });
 
     test("to a comment that is not there is refused", async () => {
@@ -668,7 +705,10 @@ describe("changing a comment", () => {
 
   describe("whether it is resolved", () => {
     test("resolved: who resolved it and when, written by OneUptime", async () => {
-      const data: JSONObject = { isResolved: true };
+      const data: JSONObject = {
+        isResolved: true,
+        resolvedByUser: { _id: LEO },
+      };
 
       // Anyone who may change comments resolves a thread, not only its writer.
       await change(data, propsOf(ANA));
@@ -676,6 +716,7 @@ describe("changing a comment", () => {
       expect(data["isResolved"]).toBe(true);
       expect(data["resolvedAt"]).toEqual(NOW);
       expect(data["resolvedByUserId"]).toEqual(new ObjectID(ANA));
+      expect(data["resolvedByUser"]).toBeUndefined();
     });
 
     test("reopened: who resolved it and when are cleared", async () => {
@@ -683,6 +724,7 @@ describe("changing a comment", () => {
         isResolved: false,
         resolvedAt: new Date("2026-01-01T00:00:00.000Z"),
         resolvedByUserId: new ObjectID(LEO),
+        resolvedByUser: { _id: LEO },
       };
 
       await change(data, propsOf(ANA));
@@ -690,6 +732,7 @@ describe("changing a comment", () => {
       expect(data["isResolved"]).toBe(false);
       expect(data["resolvedAt"]).toBeNull();
       expect(data["resolvedByUserId"]).toBeNull();
+      expect(data["resolvedByUser"]).toBeUndefined();
     });
 
     test("anything but true reopens it", async () => {

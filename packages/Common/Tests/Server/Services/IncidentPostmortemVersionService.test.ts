@@ -289,6 +289,33 @@ describe("a version a person keeps", () => {
       "A version names the incident whose postmortem it keeps.",
     );
   });
+
+  test("may name its incident as the relation itself, by its _id", async () => {
+    const data: IncidentPostmortemVersion = version({
+      incident: { _id: INCIDENT_ID.toString() } as Incident,
+    });
+    delete data.incidentId;
+
+    const kept: IncidentPostmortemVersion = await keep(data);
+
+    expect(kept.incidentId?.toString()).toBe(INCIDENT_ID.toString());
+    expect(kept.markdown).toBe(NOTE);
+  });
+
+  test("with conflicting incidentId and incident is refused", async () => {
+    const otherIncidentId: ObjectID = new ObjectID(
+      "22222222-2222-4222-8222-000000000002",
+    );
+
+    await expect(
+      keep(
+        version({
+          incidentId: INCIDENT_ID,
+          incident: { _id: otherIncidentId.toString() } as Incident,
+        }),
+      ),
+    ).rejects.toThrow("Conflicting Incident references were provided.");
+  });
 });
 
 describe("a version OneUptime keeps", () => {
