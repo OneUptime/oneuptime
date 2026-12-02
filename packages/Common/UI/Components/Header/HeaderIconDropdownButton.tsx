@@ -269,7 +269,11 @@ const HeaderIconDropdownButton: FunctionComponent<ComponentProps> = (
   ) => void = (event: React.MouseEvent<HTMLDivElement>): void => {
     const item: HTMLElement | null = getItemOf(event.target);
 
-    if (item && item.getAttribute("role") === "menuitem") {
+    if (
+      item &&
+      item.getAttribute("role") === "menuitem" &&
+      !item.hasAttribute("aria-expanded")
+    ) {
       buttonRef.current?.focus();
     }
   };

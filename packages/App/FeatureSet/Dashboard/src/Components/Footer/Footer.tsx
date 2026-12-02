@@ -131,7 +131,7 @@ const DashboardFooter: () => JSX.Element = () => {
     ? [
         {
           title: (
-            <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-500">
+            <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-900 transition-colors">
               <Icon icon={IconProp.Help} className="h-3.5 w-3.5" />
               {t("footer.helpSupport")}
             </span>
@@ -145,7 +145,7 @@ const DashboardFooter: () => JSX.Element = () => {
   const oneUptimeLinks: Array<FooterLink> = [
     {
       title: (
-        <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-500">
+        <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-900 transition-colors">
           <Icon icon={IconProp.ShieldCheck} className="h-3.5 w-3.5" />
           {t("footer.legal")}
         </span>
@@ -167,7 +167,7 @@ const DashboardFooter: () => JSX.Element = () => {
           ...(isRenamed ? [] : oneUptimeLinks),
           {
             title: (
-              <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-500">
+              <span className="inline-flex items-center gap-1.5 text-gray-500 hover:text-gray-900 transition-colors">
                 <Icon icon={IconProp.Info} className="h-3.5 w-3.5" />
                 {t("footer.version")}
               </span>
