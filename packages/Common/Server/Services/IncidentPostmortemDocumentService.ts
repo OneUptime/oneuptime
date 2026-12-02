@@ -319,10 +319,10 @@ const readDeletedRanges: (
  * struct past the state's clocks. One whose earlier edits never arrived
  * counts - it is kept, waiting for them, as it always was.
  */
-export const addsContent: (update: Uint8Array, stored: Uint8Array) => boolean = (
+export const addsContent: (
   update: Uint8Array,
   stored: Uint8Array,
-): boolean => {
+) => boolean = (update: Uint8Array, stored: Uint8Array): boolean => {
   const beyond: Uint8Array = Y.diffUpdate(
     update,
     Y.encodeStateVectorFromUpdate(stored),
