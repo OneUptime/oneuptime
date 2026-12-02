@@ -3,13 +3,16 @@ import {
   Text,
   ActivityIndicator,
   Pressable,
+  StyleSheet,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
-import { radius, spacing, typography } from "../theme/tokens";
+import { elevation, radius, spacing, typography } from "../theme/tokens";
+import { withAlpha } from "../utils/color";
 
 export type ButtonVariant =
   | "primary"
@@ -117,12 +120,30 @@ export default function GradientButton({
       onPress={onPress}
       disabled={isDisabled}
       style={({ pressed }: { pressed: boolean }): StyleProp<ViewStyle> => {
+        const variantShadow: ViewStyle =
+          variant === "primary" && !isDisabled
+            ? {
+                boxShadow: theme.dark
+                  ? "0px 4px 14px rgba(142, 149, 251, 0.2)"
+                  : "0px 4px 14px rgba(79, 70, 229, 0.26), 0px 1px 2px rgba(79, 70, 229, 0.16)",
+              }
+            : variant === "tonal" && !isDisabled
+              ? {
+                  boxShadow: `0px 0px 0px 1px ${withAlpha(
+                    theme.colors.actionPrimary,
+                    theme.dark ? 0.28 : 0.16,
+                  )}`,
+                }
+              : variant === "secondary" && !isDisabled
+                ? elevation("card", theme.dark)
+                : {};
         return [
           {
             minHeight: size === "sm" ? 44 : 50,
             paddingHorizontal: size === "sm" ? spacing.md : spacing.lg + 2,
             paddingVertical: size === "sm" ? spacing.sm : spacing.md,
             borderRadius: radius.md,
+            overflow: "hidden",
             alignItems: "center",
             justifyContent: "center",
             backgroundColor:
@@ -130,11 +151,26 @@ export default function GradientButton({
             borderWidth: colors.border ? 1 : 0,
             borderColor: colors.border,
             opacity: isDisabled ? 0.55 : 1,
+            transform: pressed && !isDisabled ? [{ scale: 0.985 }] : undefined,
+            ...variantShadow,
           },
           style,
         ];
       }}
     >
+      {variant === "primary" && !isDisabled ? (
+        <LinearGradient
+          pointerEvents="none"
+          colors={
+            theme.dark
+              ? ["rgba(255, 255, 255, 0.16)", "rgba(0, 0, 0, 0.04)"]
+              : ["rgba(255, 255, 255, 0.16)", "rgba(0, 0, 0, 0.08)"]
+          }
+          start={{ x: 0.5, y: 0 }}
+          end={{ x: 0.5, y: 1 }}
+          style={StyleSheet.absoluteFill}
+        />
+      ) : null}
       <View
         style={{
           flexDirection: "row",

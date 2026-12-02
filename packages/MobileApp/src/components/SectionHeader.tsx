@@ -50,11 +50,13 @@ export default function SectionHeader({
       {count !== undefined ? (
         <View
           style={{
-            minWidth: 24,
+            minWidth: 22,
             paddingHorizontal: spacing.sm - 1,
             paddingVertical: 1,
             borderRadius: radius.pill,
             backgroundColor: theme.colors.backgroundTertiary,
+            borderWidth: 1,
+            borderColor: theme.colors.borderSubtle,
             alignItems: "center",
           }}
         >
