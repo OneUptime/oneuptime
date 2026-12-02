@@ -4868,5 +4868,8 @@
   "Not set (English)": "설정 안 됨 (영어)",
   "Preferred language for the Dashboard and notifications.": "대시보드 및 알림에 사용할 기본 언어입니다.",
   "Added by admin · Unverified": "관리자가 추가함 · 미인증",
-  "Unverified": "미인증"
+  "Unverified": "미인증",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "예약된 반복 cron 작업과 지연된 재시도를 포함하여 향후 실행 시점을 기다리는 작업입니다. 예약된 반복 작업 수와 일치하는 개수는 정상입니다.",
+  "{{count}} scheduled repeatable jobs": "예약된 반복 작업 {{count}}개",
+  "{{count}} scheduled repeatable jobs_one": "예약된 반복 작업 {{count}}개"
 }

@@ -4868,5 +4868,8 @@
   "Not set (English)": "Не выбран (английский)",
   "Preferred language for the Dashboard and notifications.": "Предпочитаемый язык панели управления и уведомлений.",
   "Added by admin · Unverified": "Добавлено администратором · Не подтверждено",
-  "Unverified": "Не подтверждено"
+  "Unverified": "Не подтверждено",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Задания, ожидающие будущего времени запуска, включая запланированные повторяющиеся cron-задания и отложенные повторные попытки. Количество, совпадающее с числом запланированных повторяющихся заданий, является нормой.",
+  "{{count}} scheduled repeatable jobs": "Запланированных повторяющихся заданий: {{count}}",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} запланированное повторяющееся задание"
 }

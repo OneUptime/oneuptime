@@ -4868,5 +4868,8 @@
   "Not set (English)": "Inte valt (engelska)",
   "Preferred language for the Dashboard and notifications.": "Föredraget språk för kontrollpanelen och aviseringar.",
   "Added by admin · Unverified": "Tillagd av administratör · Ej verifierad",
-  "Unverified": "Ej verifierad"
+  "Unverified": "Ej verifierad",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Jobb som väntar på en framtida körningstid, inklusive schemalagda återkommande cron-jobb och fördröjda omförsök. Ett antal som motsvarar dina schemalagda återkommande jobb är normalt.",
+  "{{count}} scheduled repeatable jobs": "{{count}} schemalagda återkommande jobb",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} schemalagt återkommande jobb"
 }

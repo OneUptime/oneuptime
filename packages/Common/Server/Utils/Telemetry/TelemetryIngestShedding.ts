@@ -538,9 +538,27 @@ export default class TelemetryIngestShedding {
     const settings: TelemetryIngestSheddingSettings = this.settings;
 
     try {
-      const client: ClientType | null = Redis.getClient();
+      const bullMqClient: ClientType | null =
+        typeof Redis.getBullMqClient === "function"
+          ? Redis.getBullMqClient()
+          : null;
+      const isSeparateQueueValkey: boolean =
+        typeof Redis.isQueueValkeySeparate === "function" &&
+        Redis.isQueueValkeySeparate();
 
-      if (!client || !Redis.isConnected()) {
+      let client: ClientType | null = null;
+
+      if (
+        bullMqClient &&
+        (typeof bullMqClient.status !== "string" ||
+          bullMqClient.status === "ready")
+      ) {
+        client = bullMqClient;
+      } else if (!isSeparateQueueValkey && Redis.isConnected()) {
+        client = Redis.getClient();
+      }
+
+      if (!client) {
         return;
       }
 

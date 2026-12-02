@@ -4868,5 +4868,8 @@
   "Not set (English)": "Sin definir (inglés)",
   "Preferred language for the Dashboard and notifications.": "Idioma preferido para el panel y las notificaciones.",
   "Added by admin · Unverified": "Añadido por un administrador · Sin verificar",
-  "Unverified": "Sin verificar"
+  "Unverified": "Sin verificar",
+  "Jobs waiting for a future run time, including scheduled repeatable cron jobs and delayed retries. A count matching your scheduled repeatable jobs is normal.": "Trabajos a la espera de una ejecución futura, incluidos los trabajos cron repetibles programados y los reintentos retrasados. Un recuento que coincida con tus trabajos repetibles programados es normal.",
+  "{{count}} scheduled repeatable jobs": "{{count}} trabajos repetibles programados",
+  "{{count}} scheduled repeatable jobs_one": "{{count}} trabajo repetible programado"
 }
