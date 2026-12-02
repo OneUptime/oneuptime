@@ -163,6 +163,12 @@ export default function ResponseRow({
         )
       : null;
 
+  const accentRailColor: string | null = muted
+    ? null
+    : severityPalette && severityPalette.text !== theme.colors.textSecondary
+      ? severityPalette.text
+      : readableStateColor;
+
   return (
     <Pressable
       onPress={onPress}
@@ -177,6 +183,7 @@ export default function ResponseRow({
           padding: spacing.lg - (selected ? 1 : 0),
           marginBottom: noBottomMargin ? 0 : spacing.md,
           borderRadius: radius.lg,
+          overflow: "hidden",
           borderWidth: selected ? 2 : 1,
           borderColor: selected
             ? theme.colors.actionPrimary
@@ -186,10 +193,25 @@ export default function ResponseRow({
             : pressed
               ? theme.colors.backgroundTertiary
               : theme.colors.backgroundElevated,
+          transform: pressed && !selected ? [{ scale: 0.992 }] : undefined,
           ...elevation(muted ? "none" : "card", theme.dark),
         };
       }}
     >
+      {accentRailColor ? (
+        <View
+          testID="response-accent-rail"
+          pointerEvents="none"
+          style={{
+            position: "absolute",
+            left: 0,
+            top: 0,
+            bottom: 0,
+            width: 3.5,
+            backgroundColor: accentRailColor,
+          }}
+        />
+      ) : null}
       <View
         style={{
           flexDirection: "row",
@@ -244,6 +266,11 @@ export default function ResponseRow({
                 paddingVertical: 2,
                 borderRadius: radius.pill,
                 backgroundColor: severityPalette.background,
+                borderWidth: 1,
+                borderColor: withAlpha(
+                  severityPalette.text,
+                  theme.dark ? 0.28 : 0.18,
+                ),
               }}
             >
               {readableSeverityDot ? (
@@ -291,8 +318,9 @@ export default function ResponseRow({
           numberOfLines={3}
           style={{
             ...typography.headline,
-            fontSize: 17,
-            lineHeight: 23,
+            fontSize: 16,
+            lineHeight: 22,
+            letterSpacing: -0.2,
             flex: 1,
             minWidth: 0,
             color: muted
@@ -323,89 +351,92 @@ export default function ResponseRow({
         />
       ) : null}
 
-      <View style={{ marginTop: spacing.sm, gap: spacing.xs }}>
-        <Text
-          numberOfLines={1}
-          style={{ ...typography.footnote, color: theme.colors.textSecondary }}
-        >
-          {meta}
-        </Text>
-        {context ? (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-start",
-              gap: spacing.xs + 2,
-            }}
-          >
-            <Ionicons
-              name={contextIcon}
-              size={14}
-              color={theme.colors.textTertiary}
-              style={{ marginTop: 2 }}
-            />
-            <Text
-              numberOfLines={2}
-              style={{
-                ...typography.footnote,
-                flex: 1,
-                color: theme.colors.textSecondary,
-              }}
-            >
-              {contextLabel ? `${contextLabel}: ${context}` : context}
-            </Text>
-          </View>
-        ) : null}
-        {secondaryContext ? (
-          <View
-            style={{
-              flexDirection: "row",
-              alignItems: "flex-start",
-              gap: spacing.xs + 2,
-            }}
-          >
-            <Ionicons
-              name={secondaryContextIcon}
-              size={14}
-              color={theme.colors.textTertiary}
-              style={{ marginTop: 2 }}
-            />
-            <Text
-              numberOfLines={1}
-              style={{
-                ...typography.footnote,
-                flex: 1,
-                color: theme.colors.textSecondary,
-              }}
-            >
-              {secondaryContext}
-            </Text>
-          </View>
-        ) : null}
-        {projectName ? (
+      <View
+        style={{
+          marginTop: spacing.sm,
+          flexDirection: footer ? "row" : "column",
+          alignItems: footer ? "flex-end" : "stretch",
+          justifyContent: footer ? "space-between" : "flex-start",
+          gap: spacing.sm,
+        }}
+      >
+        <View style={{ flex: footer ? 1 : undefined, minWidth: 0, gap: 3 }}>
           <Text
             numberOfLines={1}
             style={{
               ...typography.footnote,
               color: theme.colors.textSecondary,
+              fontVariant: ["tabular-nums"],
             }}
           >
-            {projectName}
+            {meta}
           </Text>
-        ) : null}
-      </View>
-      {footer ? (
-        <View
-          style={{
-            marginTop: spacing.md,
-            paddingTop: spacing.sm,
-            borderTopWidth: 1,
-            borderTopColor: theme.colors.borderSubtle,
-          }}
-        >
-          {footer}
+          {context ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: spacing.xs + 2,
+              }}
+            >
+              <Ionicons
+                name={contextIcon}
+                size={13}
+                color={theme.colors.textTertiary}
+                style={{ marginTop: 2 }}
+              />
+              <Text
+                numberOfLines={2}
+                style={{
+                  ...typography.footnote,
+                  flex: 1,
+                  color: theme.colors.textSecondary,
+                }}
+              >
+                {contextLabel ? `${contextLabel}: ${context}` : context}
+              </Text>
+            </View>
+          ) : null}
+          {secondaryContext ? (
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: spacing.xs + 2,
+              }}
+            >
+              <Ionicons
+                name={secondaryContextIcon}
+                size={13}
+                color={theme.colors.textTertiary}
+                style={{ marginTop: 2 }}
+              />
+              <Text
+                numberOfLines={1}
+                style={{
+                  ...typography.footnote,
+                  flex: 1,
+                  color: theme.colors.textSecondary,
+                }}
+              >
+                {secondaryContext}
+              </Text>
+            </View>
+          ) : null}
+          {projectName ? (
+            <Text
+              numberOfLines={1}
+              style={{
+                ...typography.footnote,
+                color: theme.colors.textSecondary,
+              }}
+            >
+              {projectName}
+            </Text>
+          ) : null}
         </View>
-      ) : null}
+        {footer ? <View style={{ flexShrink: 0 }}>{footer}</View> : null}
+      </View>
     </Pressable>
   );
 }
