@@ -41,6 +41,7 @@ import Field from "./Types/Field";
 import Fields from "./Types/Fields";
 import { FormStep } from "./Types/FormStep";
 import FormFieldSchemaType from "./Types/FormFieldSchemaType";
+import { FormType } from "./Types/FormType";
 import FormValues from "./Types/FormValues";
 import FormAnalyticsName from "./Utils/FormAnalyticsName";
 import {
@@ -128,10 +129,7 @@ export const isListRefusedForLackOfPermission: (err: unknown) => boolean = (
   return err instanceof HTTPErrorResponse && err.statusCode === 422;
 };
 
-export enum FormType {
-  Create,
-  Update,
-}
+export { FormType };
 
 /*
  * Runs on a Create form just before the request goes out, with the model built

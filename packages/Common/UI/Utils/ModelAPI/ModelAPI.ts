@@ -1,4 +1,4 @@
-import { FormType } from "../../Components/Forms/ModelForm";
+import { FormType } from "../../Components/Forms/Types/FormType";
 import { APP_API_URL } from "../../Config";
 import GroupBy from "../../../Types/BaseDatabase/GroupBy";
 import BaseListResult from "../../../Types/BaseDatabase/ListResult";
