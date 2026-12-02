@@ -3640,6 +3640,9 @@ video {
   --docs-important: #6d28d9;
   --docs-important-bg: #f5f3ff;
 
+  /* The dot grid under a diagram. */
+  --docs-diagram-dot: #e4e4e7;
+
   --docs-header-h: 3.5rem;
 }
 
@@ -3694,6 +3697,8 @@ html.dark {
   --docs-danger-bg: rgba(239, 68, 68, 0.1);
   --docs-important: #c4b5fd;
   --docs-important-bg: rgba(139, 92, 246, 0.12);
+
+  --docs-diagram-dot: #26262d;
 }
 
 /* --------------------------------------------------------------------------
@@ -5459,8 +5464,30 @@ html.dark .docs-screen {
   -webkit-overflow-scrolling: touch;
   border: 1px solid var(--docs-border);
   border-radius: 0.75rem;
-  background: var(--docs-bg-raised);
+  /*
+   * A faint dot grid under the drawing, as on a canvas. Its ground is the
+   * colour the diagram's labels are set on (Head.ejs), so a label still sits
+   * on its line without a patch around it.
+   */
+  background-color: var(--docs-bg-raised);
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    var(--docs-diagram-dot) 1px,
+    transparent 0
+  );
+  background-size: 18px 18px;
   direction: ltr;
+}
+/* Rounded boxes, as every other box on the page has. */
+.docs-diagram .mermaid .node rect.label-container,
+.docs-diagram .mermaid rect.actor,
+.docs-diagram .mermaid rect.note {
+  rx: 8px;
+  ry: 8px;
+}
+.docs-diagram .mermaid .cluster rect {
+  rx: 12px;
+  ry: 12px;
 }
 /*
  * Not a flex container: Mermaid's SVG sizes itself from its viewBox, and as a
