@@ -25,7 +25,10 @@ import MailTransportType from "../../../../Types/Email/MailTransportType";
 import SMTPAuthenticationType from "../../../../Types/Email/SMTPAuthenticationType";
 import Phone from "../../../../Types/Phone";
 import Port from "../../../../Types/Port";
-import { ServerSendingChannel } from "../../../../Types/ServerSending/ServerSendingStatus";
+import {
+  ServerExtendedSendingChannel,
+  ServerSendingChannel,
+} from "../../../../Types/ServerSending/ServerSendingStatus";
 import { TwilioMessageKind } from "../../../../Utils/Project/TwilioAccount";
 
 /*
@@ -847,7 +850,30 @@ describe("which channels a settings save starts again", () => {
 
   test.each([null, undefined, "text"])("%p writes nothing", (data: unknown) => {
     expect(ServerChannelSetup.getChannelsWrittenBy(data)).toEqual([]);
+    expect(ServerChannelSetup.getExtendedChannelsWrittenBy(data)).toEqual([]);
   });
+
+  test.each([
+    [
+      { metaWhatsAppAccessToken: "token" },
+      [ServerExtendedSendingChannel.WhatsApp],
+    ],
+    [
+      { telegramBotToken: "123456:TOKEN" },
+      [ServerExtendedSendingChannel.Telegram],
+    ],
+    [{ telegramWebhookSecretToken: "oneuptime_telegram_secret_01234567" }, []],
+  ] as Array<[Record<string, unknown>, Array<ServerExtendedSendingChannel>]>)(
+    "an extended write of %j starts %j again",
+    (
+      data: Record<string, unknown>,
+      expected: Array<ServerExtendedSendingChannel>,
+    ) => {
+      expect(ServerChannelSetup.getExtendedChannelsWrittenBy(data)).toEqual(
+        expected,
+      );
+    },
+  );
 
   test("every email setting GlobalConfig holds is one that starts email again", () => {
     const model: string = fs.readFileSync(

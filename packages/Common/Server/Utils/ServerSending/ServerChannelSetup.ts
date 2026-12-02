@@ -183,10 +183,16 @@ export const SERVER_EXTENDED_CHANNEL_SETTING_COLUMNS: Readonly<
     "metaWhatsAppAppId",
     "metaWhatsAppAppSecret",
   ],
+  /*
+   * Outbound Telegram sending uses the bot credentials, not the inbound
+   * webhook secret (`telegramWebhookSecretToken`), so rotating the webhook
+   * secret keeps Telegram's remembered outbound sending health intact while
+   * still invalidating Notification/Config's cache via
+   * NotificationGlobalConfigCacheGeneration.
+   */
   [ServerExtendedSendingChannel.Telegram]: [
     "telegramBotToken",
     "telegramBotUsername",
-    "telegramWebhookSecretToken",
   ],
 };
 
