@@ -265,33 +265,74 @@ describe("DataSourceOptions with DATABASE_PASSWORD_FILE", () => {
 });
 
 describe("PostgresAdminConnection with DATABASE_PASSWORD_FILE", () => {
-  test("connects backups and restores with the file's current password", () => {
+  interface AdminConnection {
+    getAppTarget: () => PostgresConnectionTarget;
+    getPassword: (target: PostgresConnectionTarget) => string;
+    getClientConfig: (target: PostgresConnectionTarget) => {
+      password?: unknown;
+    };
+  }
+
+  function loadAdminConnection(
+    env: Record<string, string | undefined>,
+  ): AdminConnection {
+    let loaded!: AdminConnection;
+
+    withEnv(env, () => {
+      /* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
+      const mod: {
+        default: AdminConnection;
+      } = require("../../../../Server/Infrastructure/Postgres/PostgresAdminConnection");
+      /* eslint-enable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
+      loaded = mod.default;
+    });
+
+    return loaded;
+  }
+
+  /*
+   * The backup engine makes its target once, when it is created, and keeps it
+   * for as long as the process runs (BackupAPI.runner, BackupScheduler), so a
+   * target made before a rotation must log in with the rotated password.
+   */
+  test("connects backups and restores with the file's current password, through a target made before the rotation", () => {
     const passwordFile: string = path.join(directory, "password");
     writePasswordFile(passwordFile, "before-rotation");
 
-    let getAppTarget!: () => PostgresConnectionTarget;
+    const admin: AdminConnection = loadAdminConnection({
+      DATABASE_PASSWORD: "stale-environment-value",
+      DATABASE_PASSWORD_FILE: passwordFile,
+    });
+    const target: PostgresConnectionTarget = admin.getAppTarget();
 
-    withEnv(
-      {
-        DATABASE_PASSWORD: "stale-environment-value",
-        DATABASE_PASSWORD_FILE: passwordFile,
-      },
-      () => {
-        /* eslint-disable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
-        const mod: {
-          default: { getAppTarget: () => PostgresConnectionTarget };
-        } = require("../../../../Server/Infrastructure/Postgres/PostgresAdminConnection");
-        /* eslint-enable @typescript-eslint/no-var-requires, @typescript-eslint/no-require-imports */
-        getAppTarget = (): PostgresConnectionTarget => {
-          return mod.default.getAppTarget();
-        };
-      },
-    );
-
-    expect(getAppTarget().password).toBe("before-rotation");
+    expect(admin.getPassword(target)).toBe("before-rotation");
+    expect(
+      connectionPassword(admin.getClientConfig(target).password),
+    ).toBe("before-rotation");
 
     writePasswordFile(passwordFile, "after-rotation");
 
-    expect(getAppTarget().password).toBe("after-rotation");
+    // What pg_dump and pg_restore are handed, and what a connection sends.
+    expect(admin.getPassword(target)).toBe("after-rotation");
+    expect(
+      connectionPassword(admin.getClientConfig(target).password),
+    ).toBe("after-rotation");
+    expect(
+      admin.getPassword(
+        // As the backup engine connects to the maintenance database.
+        { ...target, database: "postgres" },
+      ),
+    ).toBe("after-rotation");
+  });
+
+  test("without DATABASE_PASSWORD_FILE, a target carries DATABASE_PASSWORD as a string, as before", () => {
+    const admin: AdminConnection = loadAdminConnection({
+      DATABASE_PASSWORD: "from-the-environment",
+      DATABASE_PASSWORD_FILE: undefined,
+    });
+    const target: PostgresConnectionTarget = admin.getAppTarget();
+
+    expect(target.password).toBe("from-the-environment");
+    expect(admin.getPassword(target)).toBe("from-the-environment");
   });
 });
