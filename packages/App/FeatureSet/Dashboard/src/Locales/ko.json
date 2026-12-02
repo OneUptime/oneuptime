@@ -64011,14 +64011,14 @@
     "groups": {
       "general": "일반",
       "goTo": "이동",
-      "triage": "인시던트 및 알림 분류"
+      "triage": "인시던트 및 경고 분류"
     },
     "searchList": "이 페이지의 목록 검색",
     "showShortcuts": "키보드 단축키 보기",
     "then": "다음",
     "title": "키보드 단축키",
-    "triageAcknowledge": "인시던트 또는 알림 확인",
-    "triageResolve": "인시던트 또는 알림 해결",
+    "triageAcknowledge": "인시던트 또는 경고 확인",
+    "triageResolve": "인시던트 또는 경고 해결",
     "triagePostUpdate": "업데이트 게시 또는 메모 추가"
   },
   "keys": "키",

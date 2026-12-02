@@ -195,7 +195,7 @@ Du kan høre til så mange prosjekter du vil. Prosjektvelgeren øverst til venst
 | **Slik når man meg** | Hvilken metode som brukes, og etter hvor lang tid, når en vaktpolicy varsler deg. | [Eskaleringsregler](/docs/on-call/escalation-rules) |
 | **Varslingsinnstillinger** | Hvilke oppdateringer om hendelser, varsler, monitorer og mer du får, og på hvilken kanal. | |
 | **E-postinnstillinger** | Hvor mange e-poster du får: én om gangen, eller samlet. | [Varslingsoppsummering](/docs/emails/notification-rollup) |
-| **Vaktlogger** | Hvert varsel sendt til deg, og hva som skjedde med det. | |
+| **Vaktlogger** | Hver tilkalling sendt til deg, og hva som skjedde med den. | |
 | **Innkommende telefonnumre** | Nummeret en policy for innkommende anrop ringer deg på. | [Policy for innkommende anrop](/docs/on-call/incoming-call-policy) |
 | **Kalenderfeed** | Vaktene dine i Google Calendar, Apple Calendar eller Outlook. | [Kalenderfeeder](/docs/on-call/calendar-feeds) |
 
