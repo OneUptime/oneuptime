@@ -48,6 +48,7 @@ const EVERY_BUTTON: Array<string> = [
   "Outdent (Shift+Tab)",
   "Link",
   "Upload Image",
+  "Upload Video",
   "Code",
   "Table",
   "Horizontal Rule",
@@ -364,6 +365,7 @@ describe("the Markdown editor's toolbar on a line too short for every button", (
       "Outdent",
       "Link",
       "Upload Image",
+      "Upload Video",
       "Code",
       "Table",
       "Horizontal Rule",
@@ -413,6 +415,7 @@ describe("the Markdown editor's toolbar on a line too short for every button", (
       "---",
       "Link",
       "Upload Image",
+      "Upload Video",
       "Code",
       "---",
       "Table",
@@ -532,6 +535,8 @@ describe("the Markdown editor's toolbar on a line too short for every button", (
 
     expect(menuItemTexts(menu)).not.toContain("Upload Image");
     expect(screen.queryByTitle("Upload Image")).toBeNull();
+    expect(menuItemTexts(menu)).not.toContain("Upload Video");
+    expect(screen.queryByTitle("Upload Video")).toBeNull();
   });
 });
 
