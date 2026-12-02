@@ -2,40 +2,28 @@ import { beforeEach, describe, expect, jest, test } from "@jest/globals";
 
 /*
  * ---------------------------------------------------------------------------
- * The migration runners are DELIBERATELY NOT SERIALIZED.
+ * Both migration runners are serialized across processes with distinct
+ * deterministic 64-bit Postgres session advisory locks on dedicated
+ * QueryRunner connections (#12028).
  *
- * Both used to take a Postgres advisory lock -- the data-migration runner a
- * session-level `pg_advisory_lock` held across the whole loop, the
- * startup-migration runner a `pg_advisory_xact_lock` on a pinned QueryRunner.
- * Both are gone. Under the default Helm deployment a single migrate Job
- * (`migrate.enabled`) owns data migrations, so there is one runner and nothing
- * to exclude.
- *
- * This suite exists because that decision has a cost, and the cost is invisible
- * at the call sites. Two things are pinned here:
- *
- *   1. THE LOCKS ARE ACTUALLY GONE. No advisory-lock SQL, and no dedicated
- *      QueryRunner -- the runners used to pin a connection for the whole run,
- *      which is what made them care about PgBouncer pool modes at all.
- *
- *   2. THE BEHAVIOUR THE LOCK USED TO SIT INSIDE STILL WORKS. Removing a
- *      try/finally that wrapped an entire loop is exactly the kind of edit that
- *      quietly drops a `break` or an error propagation, so the halt-on-first-
- *      failure and re-throw contract is re-asserted here.
- *
- * If you are reintroducing mutual exclusion, delete this file rather than
- * editing it around the edges -- these assertions are the record of a
- * deliberate trade-off, not a description of desirable behaviour in general.
- * The trade-off: docker-compose and `migrate.enabled: false` run several
- * runners at once with nothing serializing them, so DATA MIGRATIONS MUST
- * TOLERATE BEING RUN CONCURRENTLY WITH THEMSELVES.
+ * This suite verifies:
+ *   1. DataMigration acquires `pg_advisory_lock($1::bigint)` with
+ *      DATA_MIGRATION_ADVISORY_LOCK_ID on a dedicated QueryRunner and always
+ *      unlocks + releases in `finally` (on success AND on failure).
+ *   2. StartupMigration acquires `pg_advisory_lock($1::bigint)` with a
+ *      distinct STARTUP_MIGRATION_ADVISORY_LOCK_ID and always unlocks +
+ *      releases in `finally`.
+ *   3. Concurrent DataMigration runners serialize cleanly so the second waits,
+ *      sees the already-executed row, and never runs migrate() twice or
+ *      inserts duplicate DataMigrations rows.
+ *   4. Concurrent StartupMigration runners serialize cleanly without
+ *      interleaving.
+ *   5. Halt-on-first-failure, rollback, error propagation (App/Migrate.ts
+ *      non-zero exit), and startup-migration non-fatal error isolation all
+ *      stay intact.
  * ---------------------------------------------------------------------------
  */
 
-/*
- * `any` rather than jest.Mock: the runner is driven through @jest/globals,
- * whose Mock<> generics do not line up with the ambient @types/jest ones.
- */
 interface FakeMigration {
   name: string;
   migrate: any;
@@ -54,7 +42,6 @@ jest.mock("../../../FeatureSet/Workers/StartupMigrations/Index", () => {
   return { __esModule: true, default: startupMigrations };
 });
 
-const createQueryRunner: any = jest.fn();
 let dataSource: unknown = null;
 
 jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
@@ -107,12 +94,20 @@ jest.mock("Common/Server/Utils/Logger", () => {
 
 /* eslint-disable @typescript-eslint/no-var-requires */
 /* eslint-disable @typescript-eslint/no-require-imports */
-const RunDatabaseMigrations: () => Promise<void> =
-  require("../../../FeatureSet/Workers/Utils/DataMigration").default;
-const RunStartupMigrations: () => Promise<void> =
-  require("../../../FeatureSet/Workers/Utils/StartupMigration").default;
+const DataMigrationModule: {
+  default: () => Promise<void>;
+  DATA_MIGRATION_ADVISORY_LOCK_ID: string;
+} = require("../../../FeatureSet/Workers/Utils/DataMigration");
+const StartupMigrationModule: {
+  default: () => Promise<void>;
+  STARTUP_MIGRATION_ADVISORY_LOCK_ID: string;
+} = require("../../../FeatureSet/Workers/Utils/StartupMigration");
 /* eslint-enable @typescript-eslint/no-require-imports */
 /* eslint-enable @typescript-eslint/no-var-requires */
+
+const RunDatabaseMigrations: () => Promise<void> = DataMigrationModule.default;
+const RunStartupMigrations: () => Promise<void> =
+  StartupMigrationModule.default;
 
 function buildMigration(data: {
   name: string;
@@ -133,54 +128,137 @@ function buildMigration(data: {
   };
 }
 
-describe("migration runners take no lock", () => {
+interface SimulatedAdvisoryLockPool {
+  dataSource: { createQueryRunner: any };
+  lockCalls: Array<string>;
+  unlockCalls: Array<string>;
+  releaseCalls: number;
+  connectCalls: number;
+}
+
+/*
+ * Simulates Postgres session-level `pg_advisory_lock($1::bigint)` /
+ * `pg_advisory_unlock($1::bigint)` mutex semantics across concurrent
+ * QueryRunners so tests can prove mutual exclusion end to end.
+ */
+function createAdvisoryLockDataSource(): SimulatedAdvisoryLockPool {
+  const heldLocks: Map<string, Array<() => void>> = new Map();
+  const state: SimulatedAdvisoryLockPool = {
+    dataSource: { createQueryRunner: null },
+    lockCalls: [],
+    unlockCalls: [],
+    releaseCalls: 0,
+    connectCalls: 0,
+  };
+
+  state.dataSource.createQueryRunner = jest.fn(() => {
+    const ownedByRunner: Set<string> = new Set();
+
+    return {
+      connect: jest.fn(async (): Promise<void> => {
+        state.connectCalls += 1;
+      }),
+      query: jest.fn(
+        async (sql: string, params?: Array<unknown>): Promise<unknown> => {
+          const lockId: string = String(params?.[0] ?? "");
+
+          if (sql.includes("pg_advisory_lock")) {
+            state.lockCalls.push(lockId);
+
+            if (heldLocks.has(lockId)) {
+              await new Promise<void>((resolve: () => void) => {
+                heldLocks.get(lockId)!.push(resolve);
+              });
+            } else {
+              heldLocks.set(lockId, []);
+            }
+
+            ownedByRunner.add(lockId);
+            return [{ pg_advisory_lock: "" }];
+          }
+
+          if (sql.includes("pg_advisory_unlock")) {
+            state.unlockCalls.push(lockId);
+            const wasOwned: boolean = ownedByRunner.delete(lockId);
+            if (wasOwned) {
+              const waiters: Array<() => void> = heldLocks.get(lockId) || [];
+              const next: (() => void) | undefined = waiters.shift();
+              if (next) {
+                next();
+              } else {
+                heldLocks.delete(lockId);
+              }
+            }
+            return [{ pg_advisory_unlock: wasOwned }];
+          }
+
+          return [];
+        },
+      ),
+      release: jest.fn(async (): Promise<void> => {
+        state.releaseCalls += 1;
+      }),
+    };
+  });
+
+  return state;
+}
+
+describe("migration runners are serialized with Postgres advisory locks", () => {
+  let pool: SimulatedAdvisoryLockPool;
+
   beforeEach(() => {
     dataMigrations.length = 0;
     startupMigrations.length = 0;
-    createQueryRunner.mockReset();
     findOneBy.mockReset();
     create.mockReset();
 
     findOneBy.mockResolvedValue(null);
     create.mockResolvedValue(undefined);
 
-    /*
-     * A DataSource that screams if anyone asks it for a connection. The runners
-     * only ever needed one to hold an advisory lock; every other query goes
-     * through the services.
-     */
-    createQueryRunner.mockImplementation((): never => {
-      throw new Error("createQueryRunner must not be called any more");
-    });
+    pool = createAdvisoryLockDataSource();
+    dataSource = pool.dataSource;
+  });
 
-    dataSource = { createQueryRunner };
+  test("DataMigration and StartupMigration use distinct deterministic 64-bit lock IDs", () => {
+    expect(DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID).toMatch(
+      /^\d+$/,
+    );
+    expect(StartupMigrationModule.STARTUP_MIGRATION_ADVISORY_LOCK_ID).toMatch(
+      /^\d+$/,
+    );
+    expect(DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID).not.toBe(
+      StartupMigrationModule.STARTUP_MIGRATION_ADVISORY_LOCK_ID,
+    );
+    // Verify values exceed 32-bit range (true 64-bit deterministic IDs).
+    expect(
+      BigInt(DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID),
+    ).toBeGreaterThan(BigInt(0xffffffff));
+    expect(
+      BigInt(StartupMigrationModule.STARTUP_MIGRATION_ADVISORY_LOCK_ID),
+    ).toBeGreaterThan(BigInt(0xffffffff));
   });
 
   describe("data migrations", () => {
-    test("never opens a dedicated connection", async () => {
-      dataMigrations.push(buildMigration({ name: "one" }));
-
-      await RunDatabaseMigrations();
-
-      /*
-       * The session-level pg_advisory_lock had to be taken and released on the
-       * SAME pinned connection, which is why this used to be a QueryRunner at
-       * all. No lock, no pinned connection.
-       */
-      expect(createQueryRunner).not.toHaveBeenCalled();
-    });
-
-    test("still runs a pending migration and records it", async () => {
+    test("acquires and releases a dedicated advisory lock around the migration loop", async () => {
       const migration: FakeMigration = buildMigration({ name: "one" });
       dataMigrations.push(migration);
 
       await RunDatabaseMigrations();
 
+      expect(pool.connectCalls).toBe(1);
+      expect(pool.lockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.unlockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
       expect(migration.migrate).toHaveBeenCalledTimes(1);
       expect(create).toHaveBeenCalledTimes(1);
     });
 
-    test("still skips a migration already recorded as executed", async () => {
+    test("skips a migration already recorded as executed", async () => {
       const migration: FakeMigration = buildMigration({ name: "one" });
       dataMigrations.push(migration);
       findOneBy.mockResolvedValue({ name: "one", executed: true });
@@ -188,9 +266,13 @@ describe("migration runners take no lock", () => {
       await RunDatabaseMigrations();
 
       expect(migration.migrate).not.toHaveBeenCalled();
+      expect(pool.unlockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
     });
 
-    test("still halts the chain at the first failure", async () => {
+    test("halts the chain at the first failure, rolls back, unlocks, releases, and re-throws", async () => {
       const first: FakeMigration = buildMigration({
         name: "one",
         fails: true,
@@ -198,14 +280,16 @@ describe("migration runners take no lock", () => {
       const second: FakeMigration = buildMigration({ name: "two" });
       dataMigrations.push(first, second);
 
-      await expect(RunDatabaseMigrations()).rejects.toThrow(/one/);
+      await expect(RunDatabaseMigrations()).rejects.toThrow(
+        /halting the migration chain/,
+      );
 
-      /*
-       * The `break` lived inside the try that the advisory lock opened. If
-       * unwrapping the lock had dropped it, every later migration would run
-       * against a schema the failed one never produced.
-       */
+      expect(first.rollback).toHaveBeenCalledTimes(1);
       expect(second.migrate).not.toHaveBeenCalled();
+      expect(pool.unlockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
     });
 
     test("never records a migration whose migrate() rejected as executed, so it runs again next time", async () => {
@@ -218,86 +302,61 @@ describe("migration runners take no lock", () => {
 
       await expect(RunDatabaseMigrations()).rejects.toThrow(/two/);
 
-      /*
-       * A migration that throws to be retried (a transient database error,
-       * say) relies on this: an executed row would skip it on every later
-       * run, and whatever it had not finished would stay unfinished.
-       */
       expect(failed.migrate).toHaveBeenCalledTimes(1);
       expect(
         create.mock.calls.map((call: Array<unknown>): unknown => {
           return (call[0] as { data: { name: string } }).data.name;
         }),
       ).toEqual(["one"]);
+      expect(pool.unlockCalls).toEqual([
+        DataMigrationModule.DATA_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
     });
 
-    test("still rolls back the migration that failed", async () => {
-      const migration: FakeMigration = buildMigration({
-        name: "one",
-        fails: true,
-      });
-      dataMigrations.push(migration);
-
-      await expect(RunDatabaseMigrations()).rejects.toThrow();
-
-      expect(migration.rollback).toHaveBeenCalledTimes(1);
-    });
-
-    test("still re-throws so the migrate Job exits non-zero", async () => {
-      dataMigrations.push(buildMigration({ name: "one", fails: true }));
-
-      /*
-       * App/Migrate.ts turns this rejection into process.exit(1). Swallowing it
-       * makes a broken migration look like a successful deploy.
-       */
-      await expect(RunDatabaseMigrations()).rejects.toThrow(
-        /halting the migration chain/,
-      );
-    });
-
-    test("resolves quietly when every migration succeeds", async () => {
-      dataMigrations.push(
-        buildMigration({ name: "one" }),
-        buildMigration({ name: "two" }),
-      );
-
-      await expect(RunDatabaseMigrations()).resolves.toBeUndefined();
-    });
-
-    test("skips cleanly when Postgres is not connected", async () => {
+    test("skips cleanly without opening a QueryRunner when Postgres is not connected", async () => {
       dataSource = null;
       dataMigrations.push(buildMigration({ name: "one" }));
 
       await expect(RunDatabaseMigrations()).resolves.toBeUndefined();
       expect(dataMigrations[0]!.migrate).not.toHaveBeenCalled();
+      expect(pool.dataSource.createQueryRunner).not.toHaveBeenCalled();
     });
 
-    test("two concurrent runners both proceed -- nothing excludes them", async () => {
-      /*
-       * This asserts the ABSENCE of mutual exclusion, on purpose. It is the
-       * docker-compose / migrate.enabled=false shape: both containers boot,
-       * both find the migration unexecuted, both run it. The migrate Job is
-       * what prevents this in the default deployment -- not the runner.
-       */
-      const migration: FakeMigration = buildMigration({ name: "one" });
+    test("serializes two concurrent runners so migrate() runs once and no duplicate DataMigrations row is inserted", async () => {
+      const executedRows: Set<string> = new Set();
+
+      findOneBy.mockImplementation(
+        async (args: { query: { name: string } }) => {
+          return executedRows.has(args.query.name)
+            ? { name: args.query.name, executed: true }
+            : null;
+        },
+      );
+      create.mockImplementation(async (args: { data: { name: string } }) => {
+        executedRows.add(args.data.name);
+      });
+
+      const migration: FakeMigration = buildMigration({ name: "once-only" });
+      migration.migrate.mockImplementation(async (): Promise<void> => {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 15);
+        });
+      });
       dataMigrations.push(migration);
 
       await Promise.all([RunDatabaseMigrations(), RunDatabaseMigrations()]);
 
-      expect(migration.migrate).toHaveBeenCalledTimes(2);
+      expect(migration.migrate).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(pool.lockCalls).toHaveLength(2);
+      expect(pool.unlockCalls).toHaveLength(2);
+      expect(pool.releaseCalls).toBe(2);
     });
   });
 
   describe("startup migrations", () => {
-    test("never opens a dedicated connection", async () => {
-      startupMigrations.push(buildMigration({ name: "one" }));
-
-      await RunStartupMigrations();
-
-      expect(createQueryRunner).not.toHaveBeenCalled();
-    });
-
-    test("runs every migration in order", async () => {
+    test("acquires and releases its own distinct advisory lock around startup migrations", async () => {
       const order: Array<string> = [];
       const first: FakeMigration = buildMigration({ name: "one" });
       const second: FakeMigration = buildMigration({ name: "two" });
@@ -314,9 +373,16 @@ describe("migration runners take no lock", () => {
       await RunStartupMigrations();
 
       expect(order).toEqual(["one", "two"]);
+      expect(pool.lockCalls).toEqual([
+        StartupMigrationModule.STARTUP_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.unlockCalls).toEqual([
+        StartupMigrationModule.STARTUP_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
     });
 
-    test("a failing migration never blocks the ones after it", async () => {
+    test("a failing migration never blocks the ones after it and still releases the lock", async () => {
       const failing: FakeMigration = buildMigration({
         name: "one",
         fails: true,
@@ -326,12 +392,54 @@ describe("migration runners take no lock", () => {
 
       await expect(RunStartupMigrations()).resolves.toBeUndefined();
 
-      /*
-       * Unlike data migrations these must never halt the chain or crash the
-       * pod: they sync env-driven state on every boot, and a bad one would
-       * otherwise wedge the whole worker tier.
-       */
       expect(healthy.migrate).toHaveBeenCalledTimes(1);
+      expect(pool.unlockCalls).toEqual([
+        StartupMigrationModule.STARTUP_MIGRATION_ADVISORY_LOCK_ID,
+      ]);
+      expect(pool.releaseCalls).toBe(1);
+    });
+
+    test("serializes concurrent startup migration runners without interleaving", async () => {
+      const events: Array<string> = [];
+      let runCounter: number = 0;
+
+      const migration: FakeMigration = buildMigration({ name: "sync-state" });
+      migration.migrate.mockImplementation(async (): Promise<void> => {
+        const id: number = ++runCounter;
+        events.push(`start:${id}`);
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 15);
+        });
+        events.push(`end:${id}`);
+      });
+      startupMigrations.push(migration);
+
+      await Promise.all([RunStartupMigrations(), RunStartupMigrations()]);
+
+      expect(events).toEqual(["start:1", "end:1", "start:2", "end:2"]);
+      expect(pool.unlockCalls).toHaveLength(2);
+      expect(pool.releaseCalls).toBe(2);
+    });
+
+    test("does not crash pod boot when advisory lock acquisition fails", async () => {
+      dataSource = {
+        createQueryRunner: jest.fn(() => {
+          return {
+            connect: jest.fn(async () => {
+              throw new Error("connection lost");
+            }),
+            query: jest.fn(),
+            release: jest.fn(async () => {
+              return undefined;
+            }),
+          };
+        }),
+      };
+      const migration: FakeMigration = buildMigration({ name: "one" });
+      startupMigrations.push(migration);
+
+      await expect(RunStartupMigrations()).resolves.toBeUndefined();
+      expect(migration.migrate).not.toHaveBeenCalled();
     });
 
     test("skips cleanly when Postgres is not connected", async () => {
@@ -340,22 +448,7 @@ describe("migration runners take no lock", () => {
 
       await expect(RunStartupMigrations()).resolves.toBeUndefined();
       expect(startupMigrations[0]!.migrate).not.toHaveBeenCalled();
-    });
-
-    test("concurrent replicas both run them -- this one is by design", async () => {
-      /*
-       * RunStartupMigrations is deliberately NOT gated on
-       * RUN_DATABASE_MIGRATIONS_ON_BOOT (see Workers/Index.ts), so the migrate
-       * Job does not cover it either: every worker replica runs these on every
-       * boot, and a rolling deploy runs them N-at-a-time. That was true with
-       * the advisory lock too -- the lock only made them take turns.
-       */
-      const migration: FakeMigration = buildMigration({ name: "one" });
-      startupMigrations.push(migration);
-
-      await Promise.all([RunStartupMigrations(), RunStartupMigrations()]);
-
-      expect(migration.migrate).toHaveBeenCalledTimes(2);
+      expect(pool.dataSource.createQueryRunner).not.toHaveBeenCalled();
     });
   });
 });
