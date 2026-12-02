@@ -1206,7 +1206,7 @@ describe("ping and IP checks", () => {
     (probePage: ProbePage) => {
       const fallback: string = sourceBetween(
         readRepoFile(PROBE_MONITOR_FILE),
-        'if (LocalCache.getString("PROBE", "PING_MONITORING") === "PORT") {',
+        "if (ProbeCapabilityCheck.isIcmpFallbackActive()) {",
         "} else {",
       );
 
