@@ -474,7 +474,14 @@ export default function AlertEpisodeDetailScreen({
         ],
       );
     },
-    [projectId, refetchNotes, refetchFeed, successFeedback, errorFeedback, showToast],
+    [
+      projectId,
+      refetchNotes,
+      refetchFeed,
+      successFeedback,
+      errorFeedback,
+      showToast,
+    ],
   );
 
   const handleSaveMarkdownField: (value: string) => Promise<void> = useCallback(

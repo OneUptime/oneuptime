@@ -1249,3 +1249,94 @@ describe("Expandable and selectable failure cause", () => {
     expect(screen.queryByTestId("monitor-failure-cause-toggle")).toBeNull();
   });
 });
+
+describe("Monitor summary polish (#11956)", () => {
+  test("SSL Certificate (server enum value with space) renders Website/API summary", async () => {
+    await renderSummary("SSL Certificate", [probeWith(ONLINE_WEBSITE)]);
+
+    expect(screen.getByText("Status Code")).toBeTruthy();
+    expect(screen.getByText("200")).toBeTruthy();
+    expect(screen.getByText("https://api.example.com")).toBeTruthy();
+  });
+
+  test("probe picker chips surface live health dots and latency", async () => {
+    const east: MonitorProbeItem = probeWith(
+      { isOnline: true, responseCode: 200, responseTimeInMs: 120 },
+      { _id: "mp-east", probe: { _id: "p-east", name: "US East" } },
+    );
+    const west: MonitorProbeItem = probeWith(
+      { isOnline: false, responseCode: 502, responseTimeInMs: 8000 },
+      { _id: "mp-west", probe: { _id: "p-west", name: "EU West" } },
+    );
+
+    await renderSummary("Website", [east, west]);
+
+    expect(screen.getByTestId("monitor-probe-dot-0")).toHaveStyle({
+      backgroundColor: lightColors.statusSuccess,
+    });
+    expect(screen.getByTestId("monitor-probe-dot-1")).toHaveStyle({
+      backgroundColor: lightColors.statusError,
+    });
+    expect(screen.getByTestId("monitor-probe-latency-0")).toHaveTextContent(
+      "120ms",
+    );
+    expect(screen.getByTestId("monitor-probe-latency-1")).toHaveTextContent(
+      "8.00s",
+    );
+  });
+
+  test("expanding a failure cause on one probe resets when switching to another probe", async () => {
+    const longCause: string =
+      "TLS handshake failed while connecting to https://api.example.com/v2/health: " +
+      "certificate has expired on 2026-11-30T00:00:00Z and fallback verification against " +
+      "intermediate CA chain also returned X509_V_ERR_CERT_HAS_EXPIRED.";
+    const p1: MonitorProbeItem = probeWith(
+      { ...ONLINE_WEBSITE, isOnline: false, failureCause: longCause },
+      { _id: "mp-1", probe: { _id: "p-1", name: "US East" } },
+    );
+    const p2: MonitorProbeItem = probeWith(
+      { ...ONLINE_WEBSITE, isOnline: false, failureCause: longCause },
+      { _id: "mp-2", probe: { _id: "p-2", name: "EU West" } },
+    );
+
+    await renderSummary("Website", [p1, p2]);
+    await fireEvent.press(screen.getByTestId("monitor-failure-cause-toggle"));
+    expect(
+      screen.getByTestId("monitor-failure-cause-text").props.numberOfLines,
+    ).toBeUndefined();
+
+    await fireEvent.press(screen.getByText("EU West"));
+    expect(
+      screen.getByTestId("monitor-failure-cause-text").props.numberOfLines,
+    ).toBe(4);
+  });
+
+  test("server metrics show cores, memory capacity, and amber warning at 70-80%", async () => {
+    await renderSummary("Server", [
+      serverProbe({
+        cpuMetrics: { percentUsed: 75, cores: 8 },
+        memoryMetrics: { percentUsed: 45, totalInGB: 32 },
+        diskMetrics: [{ diskPath: "/", percentUsed: 92, totalInGB: 250 }],
+      }),
+    ]);
+
+    expect(screen.getByText("8 cores")).toBeTruthy();
+    expect(screen.getByText("32 GB")).toBeTruthy();
+    expect(screen.getByText("250 GB")).toBeTruthy();
+    expect(flatStyle(screen.getByText("75")).color).toBe(
+      lightColors.statusWarning,
+    );
+    expect(flatStyle(screen.getByText("92")).color).toBe(
+      lightColors.statusError,
+    );
+  });
+
+  test("non-probe monitor types explain their own check source when empty", async () => {
+    await renderSummary("Manual", []);
+    expect(
+      screen.getByText(
+        "Manual monitors do not run automated checks. Update status manually or from an incident.",
+      ),
+    ).toBeTruthy();
+  });
+});

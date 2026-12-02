@@ -3,11 +3,7 @@ import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { radius, spacing, typography } from "../theme/tokens";
-import {
-  getReadableIndicatorColor,
-  rgbToHex,
-  withAlpha,
-} from "../utils/color";
+import { getReadableIndicatorColor, rgbToHex, withAlpha } from "../utils/color";
 import { ResponseSection } from "./ResponseDetailLayout";
 import type { EpisodeMemberSummary } from "../api/incidentCommander";
 
@@ -141,7 +137,9 @@ export default function EpisodeMembersSection({
                         color: theme.colors.textSecondary,
                       }}
                     >
-                      {member.number ? `· ${member.stateName}` : member.stateName}
+                      {member.number
+                        ? `· ${member.stateName}`
+                        : member.stateName}
                     </Text>
                   ) : null}
                   {member.severityName ? (
