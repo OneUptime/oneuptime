@@ -2236,6 +2236,118 @@
       });
    }
 
+   /* -------------------------------------------- permissions explorer -- */
+
+   function setUpPermissionsExplorer() {
+      var root = document.querySelector('[data-permissions-explorer]');
+      if (!root) {
+         return;
+      }
+      var input = root.querySelector('[data-permissions-filter]');
+      var clearBtn = root.querySelector('[data-permissions-filter-clear]');
+      var emptyMsg = root.querySelector('[data-permissions-filter-empty]');
+      var jumpBox = root.querySelector('[data-permissions-jump-box]');
+      var groups = root.querySelectorAll('[data-permission-group]');
+
+      function apply() {
+         var query = input ? input.value.trim().toLowerCase() : '';
+         if (clearBtn) {
+            clearBtn.hidden = query.length === 0;
+         }
+         if (jumpBox) {
+            jumpBox.hidden = query.length > 0;
+         }
+
+         var totalVisible = 0;
+         Array.prototype.forEach.call(groups, function (group) {
+            var rows = group.querySelectorAll('[data-permission-row]');
+            var groupMatches = 0;
+            Array.prototype.forEach.call(rows, function (row) {
+               var hay = row.getAttribute('data-permission-search') || '';
+               var show = !query || hay.indexOf(query) !== -1;
+               row.hidden = !show;
+               if (show) {
+                  groupMatches++;
+                  totalVisible++;
+               }
+            });
+            group.hidden = groupMatches === 0;
+         });
+
+         if (emptyMsg) {
+            emptyMsg.hidden = totalVisible > 0;
+         }
+      }
+
+      if (input) {
+         input.addEventListener('input', apply);
+         input.addEventListener('keydown', function (event) {
+            if (event.key === 'Escape' && input.value) {
+               event.preventDefault();
+               event.stopPropagation();
+               input.value = '';
+               apply();
+            }
+         });
+      }
+      if (clearBtn && input) {
+         clearBtn.addEventListener('click', function () {
+            input.value = '';
+            apply();
+            input.focus();
+         });
+      }
+   }
+
+   /* ----------------------------------------------- OpenAPI URL builder -- */
+
+   function setUpOpenApiBuilder() {
+      var builder = document.querySelector('[data-openapi-builder]');
+      if (!builder) {
+         return;
+      }
+      var baseUrl = builder.getAttribute('data-openapi-base') || '';
+      var checkboxes = builder.querySelectorAll('[data-openapi-group]');
+      var fullSpecBtn = builder.querySelector('[data-openapi-select-all]');
+      var urlEl = document.getElementById('openapi-builder-url');
+      var downloadLink = document.getElementById('openapi-builder-download');
+      var openLink = document.getElementById('openapi-builder-open');
+
+      function updateSpecUrl() {
+         var selected = [];
+         Array.prototype.forEach.call(checkboxes, function (cb) {
+            if (cb.checked) {
+               selected.push(cb.value);
+            }
+         });
+         var nextUrl = selected.length > 0
+            ? baseUrl + '?group=' + encodeURIComponent(selected.join(','))
+            : baseUrl;
+         if (urlEl) {
+            urlEl.textContent = nextUrl;
+         }
+         if (downloadLink) {
+            downloadLink.setAttribute('href', nextUrl);
+         }
+         if (openLink) {
+            openLink.setAttribute('href', nextUrl);
+         }
+      }
+
+      Array.prototype.forEach.call(checkboxes, function (cb) {
+         cb.addEventListener('change', updateSpecUrl);
+      });
+
+      if (fullSpecBtn) {
+         fullSpecBtn.addEventListener('click', function () {
+            Array.prototype.forEach.call(checkboxes, function (cb) {
+               cb.checked = false;
+            });
+            updateSpecUrl();
+         });
+      }
+   }
+
    onReady(function () {
       setUpTheme();
       setUpShortcutBadges();
@@ -2252,6 +2364,8 @@
       setUpPermissionToggles();
       setUpSearch();
       setUpTryItPlayground();
+      setUpPermissionsExplorer();
+      setUpOpenApiBuilder();
    });
 })();
 </script>

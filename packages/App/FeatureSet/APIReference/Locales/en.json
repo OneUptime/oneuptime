@@ -183,7 +183,18 @@
       "authWithApiKey": "Authentication with API Key",
       "authWithApiKeyBody": "Pass your OneUptime API Key in the <code>ApiKey</code> request header on every API call.",
       "exampleApiRequest": "Example request with API Key",
-      "warning": "Please don't commit your OneUptime API Key to GitHub, or on any other source control project. Please regenerate a new API Key if your API Key is committed by mistake."
+      "warning": "Please don't commit your OneUptime API Key to GitHub, or on any other source control project. Please regenerate a new API Key if your API Key is committed by mistake.",
+      "step1Title": "Generate Key",
+      "step1Body": "Open Project Settings, navigate to API Keys, and create a new key.",
+      "step2Title": "Assign Permissions",
+      "step2Body": "Grant only the read, create, update, or delete permissions your script needs.",
+      "step3Title": "Send ApiKey Header",
+      "step3Body": "Include ApiKey: YOUR_API_KEY and Content-Type: application/json on every call.",
+      "troubleshootingTitle": "Common Authentication Errors",
+      "err401Title": "Unauthorized",
+      "err401Body": "Your ApiKey header is missing, expired, revoked, or belongs to a different instance.",
+      "err403Title": "Forbidden",
+      "err403Body": "Your API key is valid, but it lacks the permission required for this resource or action."
     },
     "pagination": {
       "metaTitle": "Pagination",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "Example Pagination Request",
       "exampleResponseTitle": "Example Pagination Response",
       "typeNumber": "Number",
-      "typeJsonArray": "JSON Array"
+      "typeJsonArray": "JSON Array",
+      "statDefaultLimit": "Default limit",
+      "statMaxLimit": "Max limit",
+      "statOffsetParam": "Offset param",
+      "statTotalField": "Total count",
+      "loopHeading": "Paginating All Records",
+      "loopBody": "To iterate through every matching record reliably, increment skip by the number of returned items until skip reaches count.",
+      "loopCodeTitle": "Fetch All Pages (TypeScript)"
     },
     "permissions": {
       "metaTitle": "Permissions",
@@ -211,7 +229,10 @@
       "badge": "Guide",
       "title": "Permissions",
       "intro": "Your API Token needs permissions to create, update, read or delete any resource. If you do not have permissions to make a request a <code>4xx</code> status will be sent as response. You can manage permissions for your API Key in Project Settings > Advanced > API Keys.",
-      "jumpToCategory": "Jump to a category"
+      "jumpToCategory": "Jump to a category",
+      "filterPlaceholder": "Filter permissions by key, title, description, or category...",
+      "filterClear": "Clear permission filter",
+      "filterEmpty": "No permissions match your search."
     },
     "errors": {
       "metaTitle": "Errors",
@@ -235,7 +256,16 @@
       "errorMessages": "Error Messages",
       "errorMessagesBody": "Unsuccessful responses return a JSON object with a human-readable <code>message</code> explaining what happened and what to do next. For common domain refusals (such as duplicate names), the response also includes a stable <code>refusalCode</code> string so your client can handle the condition without parsing prose.",
       "errorMessagesExample": "Here is an example error response:",
-      "exampleResponseTitle": "Example error response"
+      "exampleResponseTitle": "Example error response",
+      "refusalCodesTitle": "Common refusalCode Values",
+      "refusalCodesBody": "When an operation is refused, check refusalCode in the JSON body so your client can react programmatically instead of matching prose.",
+      "refusalNameTaken": "Another resource in this project already uses the same unique name or slug.",
+      "refusalInUse": "The record cannot be deleted because active resources still reference it.",
+      "refusalInvalidInput": "One or more request fields failed schema validation or type checks.",
+      "refusalPermissionDenied": "The authenticated API key does not hold the required permission for this action.",
+      "retryTitle": "Retry & Exponential Backoff",
+      "retryBody": "Retry transient 429 and 5xx responses using exponential backoff, honoring the Retry-After header whenever present.",
+      "retryCodeTitle": "Exponential Backoff Helper (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI Specification",
@@ -262,7 +292,12 @@
       "benefit3Title": "Validation:",
       "benefit3Body": "Ensure your requests match the expected schema",
       "benefit4Title": "Import to Tools:",
-      "benefit4Body": "Use with Postman, Insomnia, or other API testing tools"
+      "benefit4Body": "Use with Postman, Insomnia, or other API testing tools",
+      "builderTitle": "Build a Scoped Spec URL",
+      "builderSubtitle": "Select one or more product domains to generate a smaller, faster OpenAPI 3.0 spec URL for code generators and API clients.",
+      "builderFullSpec": "Full Spec (All)",
+      "builderDownload": "Download JSON",
+      "builderOpenJson": "Open JSON"
     },
     "dataTypesGuide": {
       "metaTitle": "Data Types",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "Less Than or Null",
       "lessThanOrNullBody": "Here is how to use <code>less than or null</code> to match records whose field is less than a value or is null:",
       "lessThanOrNullDescription": "Matches records where the field is less than the given value or is null.",
-      "exampleLessThanOrNullTitle": "Example LessThanOrNull Request Body"
+      "exampleLessThanOrNullTitle": "Example LessThanOrNull Request Body",
+      "quickJumpAria": "Jump to query operator",
+      "quickJumpHeading": "Quick Jump — Query & Select Operators",
+      "catalogTitle": "All Data Types",
+      "catalogSubtitle": "Browse every typed wrapper and structured object accepted by OneUptime API endpoints."
     },
     "model": {
       "badge": "Resource",
@@ -494,7 +533,7 @@
       "queueNamesBody": "The <code>{queueName}</code> path parameter has to be one of <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> or <code>Runbook</code>. Anything else is rejected with a <code>400</code>.",
       "editions": "Editions",
       "editionsBody": "Most master admin APIs are part of the OneUptime Enterprise Edition, and match the OneUptime Health dashboard they back. On a Community instance they return <code>402 Payment Required</code> instead of data.",
-      "editionsCommunityBody": "<code>/migrations</code> and <code>/support-bundle</code> are deliberately available on every edition, Community included: confirming your schema is migrated and collecting a support bundle are exactly what you need when an upgrade goes wrong.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code>, and <code>/support-bundle</code> are deliberately available on every edition, Community included, so self-hosted operators can diagnose problems, monitor storage capacity, confirm migrations, and collect support bundles.",
       "exampleResponse": "Example response",
       "exampleResponseBody": "Each endpoint returns a plain JSON object. The datastore probes fail soft — an unreachable datastore comes back as <code>connected: false</code> with null fields rather than failing the whole request — so one dead component never blanks out the rest of the response.",
       "exampleResponseNote": "This is the overview endpoint. The other endpoints return their own shapes, and the support bundle nests most of them under one document.",

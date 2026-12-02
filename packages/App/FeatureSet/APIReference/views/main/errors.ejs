@@ -121,5 +121,76 @@
             <%- include('../partials/code', {title: t('pages.errors.exampleResponseTitle'), requestUrl: "", requestType: "", code: "{\n  \"message\": \"A monitor with this name already exists. Choose another name.\",\n  \"refusalCode\": \"name_taken\"\n}" }) -%>
          </div>
       </div>
+
+      <!-- Common Machine-Readable refusalCode Reference -->
+      <h2 id="refusal-codes" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+         <%= t('pages.errors.refusalCodesTitle') %>
+      </h2>
+      <p class="mb-6 leading-relaxed text-ink-muted"><%= t('pages.errors.refusalCodesBody') %></p>
+      <div class="overflow-hidden rounded-xl border border-line bg-surface">
+         <ul role="list" class="m-0 list-none divide-y divide-line-soft p-0">
+            <li class="m-0 px-5 py-3.5">
+               <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <dt class="sr-only"><%= t('ui.srValue') %></dt>
+                  <dd><code class="inline-code">name_taken</code></dd>
+                  <dt class="sr-only"><%= t('ui.srType') %></dt>
+                  <dd class="font-mono text-xs text-warn">400 / 409</dd>
+                  <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                  <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%= t('pages.errors.refusalNameTaken') %></dd>
+               </dl>
+            </li>
+            <li class="m-0 px-5 py-3.5">
+               <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <dt class="sr-only"><%= t('ui.srValue') %></dt>
+                  <dd><code class="inline-code">cannot_delete_in_use</code></dd>
+                  <dt class="sr-only"><%= t('ui.srType') %></dt>
+                  <dd class="font-mono text-xs text-warn">400 / 422</dd>
+                  <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                  <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%= t('pages.errors.refusalInUse') %></dd>
+               </dl>
+            </li>
+            <li class="m-0 px-5 py-3.5">
+               <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <dt class="sr-only"><%= t('ui.srValue') %></dt>
+                  <dd><code class="inline-code">invalid_input</code></dd>
+                  <dt class="sr-only"><%= t('ui.srType') %></dt>
+                  <dd class="font-mono text-xs text-warn">400 / 422</dd>
+                  <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                  <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%= t('pages.errors.refusalInvalidInput') %></dd>
+               </dl>
+            </li>
+            <li class="m-0 px-5 py-3.5">
+               <dl class="m-0 flex flex-wrap items-center gap-x-3 gap-y-1">
+                  <dt class="sr-only"><%= t('ui.srValue') %></dt>
+                  <dd><code class="inline-code">permission_denied</code></dd>
+                  <dt class="sr-only"><%= t('ui.srType') %></dt>
+                  <dd class="font-mono text-xs text-danger">403</dd>
+                  <dt class="sr-only"><%= t('ui.srDescription') %></dt>
+                  <dd class="mt-1 w-full flex-none text-sm text-ink-muted"><%= t('pages.errors.refusalPermissionDenied') %></dd>
+               </dl>
+            </li>
+         </ul>
+      </div>
+
+      <!-- Exponential Backoff Retry Pattern -->
+      <%
+         const retryCode = `async function fetchWithRetry(url: string, init: RequestInit, maxAttempts = 4) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetch(url, init);
+    if (res.status !== 429 && res.status < 500) {
+      return res;
+    }
+    const retryAfter = Number(res.headers.get("Retry-After") || "0");
+    const delayMs = retryAfter > 0 ? retryAfter * 1000 : Math.min(1000 * 2 ** attempt, 16000);
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+  }
+  throw new Error("Request failed after maximum retry attempts");
+}`;
+      %>
+      <h2 id="retry-strategy" class="mt-12 mb-4 scroll-mt-24 border-t border-line pt-8 text-xl font-semibold text-ink">
+         <%= t('pages.errors.retryTitle') %>
+      </h2>
+      <p class="leading-relaxed text-ink-muted"><%= t('pages.errors.retryBody') %></p>
+      <%- include('../partials/code', {title: t('pages.errors.retryCodeTitle'), requestUrl: "", requestType: "", code: retryCode, language: "typescript" }) -%>
    </article>
 </div>

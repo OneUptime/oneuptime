@@ -183,7 +183,18 @@
       "authWithApiKey": "API Key를 통한 인증",
       "authWithApiKeyBody": "요청을 보낼 때 OneUptime API Key를 Request Header에 사용할 수 있습니다. 요청 시 API Key와 함께 <code>ApiKey</code> 헤더를 사용할 수 있습니다.",
       "exampleApiRequest": "API Key를 사용한 요청 예시",
-      "warning": "OneUptime API Key를 GitHub 또는 다른 소스 컨트롤 프로젝트에 커밋하지 마세요. 실수로 API Key가 커밋된 경우, 새 API Key를 다시 생성하시기 바랍니다."
+      "warning": "OneUptime API Key를 GitHub 또는 다른 소스 컨트롤 프로젝트에 커밋하지 마세요. 실수로 API Key가 커밋된 경우, 새 API Key를 다시 생성하시기 바랍니다.",
+      "step1Title": "키 생성",
+      "step1Body": "프로젝트 설정에서 API 키 메뉴로 이동해 새 키를 생성하세요.",
+      "step2Title": "권한 부여",
+      "step2Body": "스크립트에 꼭 필요한 읽기, 생성, 수정, 삭제 권한만 최소한으로 부여하세요.",
+      "step3Title": "ApiKey 헤더 전송",
+      "step3Body": "모든 호출에 ApiKey: YOUR_API_KEY 및 Content-Type: application/json 헤더를 포함하세요.",
+      "troubleshootingTitle": "자주 발생하는 인증 오류",
+      "err401Title": "인증 실패",
+      "err401Body": "ApiKey 헤더가 누락되었거나 만료·폐기되었거나 다른 인스턴스의 키입니다.",
+      "err403Title": "권한 없음",
+      "err403Body": "API 키는 유효하지만 해당 리소스 또는 작업에 필요한 권한이 없습니다."
     },
     "pagination": {
       "metaTitle": "페이지네이션",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "페이지네이션 요청 예시",
       "exampleResponseTitle": "페이지네이션 응답 예시",
       "typeNumber": "숫자",
-      "typeJsonArray": "JSON 배열"
+      "typeJsonArray": "JSON 배열",
+      "statDefaultLimit": "기본 제한",
+      "statMaxLimit": "최대 제한",
+      "statOffsetParam": "오프셋",
+      "statTotalField": "전체 개수",
+      "loopHeading": "전체 레코드 페이지네이션",
+      "loopBody": "일치하는 모든 레코드를 안정적으로 가져오려면 반환된 항목 수만큼 skip을 증가시키며 count에 도달할 때까지 반복하세요.",
+      "loopCodeTitle": "모든 페이지 가져오기 (TypeScript)"
     },
     "permissions": {
       "metaTitle": "권한",
@@ -211,7 +229,10 @@
       "badge": "가이드",
       "title": "권한",
       "intro": "API 토큰은 리소스를 생성, 업데이트, 읽기 또는 삭제하기 위한 권한이 필요합니다. 요청을 보낼 권한이 없는 경우 응답으로 <code>4xx</code> 상태가 전송됩니다. 프로젝트 설정 > 고급 > API 키에서 API Key의 권한을 관리할 수 있습니다.",
-      "jumpToCategory": "카테고리로 이동"
+      "jumpToCategory": "카테고리로 이동",
+      "filterPlaceholder": "키, 제목, 설명 또는 카테고리로 권한 필터링...",
+      "filterClear": "권한 필터 지우기",
+      "filterEmpty": "검색과 일치하는 권한이 없습니다."
     },
     "errors": {
       "metaTitle": "오류",
@@ -235,7 +256,16 @@
       "status402": "Payment Required: 요청한 기능이나 할당량에는 활성 구독 또는 상위 플랜이 필요합니다.",
       "status404": "Not Found: 요청한 레코드나 엔드포인트가 존재하지 않거나 다른 프로젝트에 속해 있거나 현재 API 키로 읽을 수 없습니다.",
       "status413": "Content Too Large: 요청 페이로드가 50 MB 제한을 초과했습니다. 더 작은 배치로 나누거나 본문 크기를 줄이세요.",
-      "status422": "Unprocessable Entity: API 키 또는 세션이 누락되었거나 유효하지 않거나 만료되었거나 이 작업에 대한 권한이 없습니다. <code>ApiKey</code> 헤더와 API 키 권한을 확인하세요."
+      "status422": "Unprocessable Entity: API 키 또는 세션이 누락되었거나 유효하지 않거나 만료되었거나 이 작업에 대한 권한이 없습니다. <code>ApiKey</code> 헤더와 API 키 권한을 확인하세요.",
+      "refusalCodesTitle": "주요 refusalCode 값",
+      "refusalCodesBody": "작업이 거부되면 문장을 파싱하는 대신 JSON 본문의 refusalCode를 확인하여 클라이언트가 프로그래밍 방식으로 대응하도록 하세요.",
+      "refusalNameTaken": "이 프로젝트의 다른 리소스가 이미 동일한 고유 이름 또는 슬러그를 사용 중입니다.",
+      "refusalInUse": "활성 리소스가 여전히 이 레코드를 참조하고 있어 삭제할 수 없습니다.",
+      "refusalInvalidInput": "하나 이상의 요청 필드가 스키마 검증 또는 타입 검사를 통과하지 못했습니다.",
+      "refusalPermissionDenied": "인증된 API 키에 이 작업을 수행하는 데 필요한 권한이 없습니다.",
+      "retryTitle": "재시도 및 지수 백오프",
+      "retryBody": "일시적인 429 및 5xx 응답은 지수 백오프로 재시도하며 Retry-After 헤더가 있으면 이를 우선 준수하세요.",
+      "retryCodeTitle": "지수 백오프 헬퍼 (TypeScript)"
     },
     "openapi": {
       "metaTitle": "OneUptime OpenAPI 명세",
@@ -262,7 +292,12 @@
       "benefit4Title": "도구로 가져오기:",
       "benefit4Body": "Postman, Insomnia 또는 다른 API 테스트 도구와 함께 사용할 수 있습니다",
       "scopedSpecsHeading": "범위 지정 사양 URL(권장)",
-      "scopedSpecsBody": "<code>?group=&lt;category&gt;</code>(또는 <code>?group=incidents,monitors,telemetry</code> 같은 쉼표로 구분된 목록)를 전달해 필요한 엔드포인트와 스키마만 불러오세요:"
+      "scopedSpecsBody": "<code>?group=&lt;category&gt;</code>(또는 <code>?group=incidents,monitors,telemetry</code> 같은 쉼표로 구분된 목록)를 전달해 필요한 엔드포인트와 스키마만 불러오세요:",
+      "builderTitle": "도메인별 OpenAPI URL 빌더",
+      "builderSubtitle": "하나 이상의 제품 도메인을 선택하여 코드 생성기와 API 클라이언트용으로 더 작고 빠른 OpenAPI 3.0 URL을 생성하세요.",
+      "builderFullSpec": "전체 명세 (모두)",
+      "builderDownload": "JSON 다운로드",
+      "builderOpenJson": "JSON 열기"
     },
     "dataTypesGuide": {
       "metaTitle": "데이터 타입",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "작거나 Null",
       "lessThanOrNullBody": "필드가 지정된 값보다 작거나 null인 레코드를 조회할 때 <code>less than or null</code>을 사용하는 방법입니다:",
       "lessThanOrNullDescription": "필드가 지정된 값보다 작거나 null인 레코드와 일치합니다.",
-      "exampleLessThanOrNullTitle": "LessThanOrNull 요청 본문 예시"
+      "exampleLessThanOrNullTitle": "LessThanOrNull 요청 본문 예시",
+      "quickJumpAria": "쿼리 연산자로 이동",
+      "quickJumpHeading": "빠른 이동 — 쿼리 및 선택 연산자",
+      "catalogTitle": "모든 데이터 유형",
+      "catalogSubtitle": "OneUptime API 엔드포인트에서 지원하는 모든 타입 래퍼와 구조화된 객체를 살펴보세요."
     },
     "model": {
       "badge": "리소스",
@@ -494,7 +533,7 @@
       "queueNamesBody": "<code>{queueName}</code> 경로 파라미터는 <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> 또는 <code>Runbook</code> 중 하나여야 합니다. 그 외의 값은 <code>400</code>으로 거부됩니다.",
       "editions": "에디션",
       "editionsBody": "대부분의 Master Admin API는 OneUptime Enterprise Edition의 일부이며, 이들이 뒷받침하는 OneUptime Health 대시보드와 대응됩니다. Community 인스턴스에서는 데이터 대신 <code>402 Payment Required</code>를 반환합니다.",
-      "editionsCommunityBody": "<code>/migrations</code>와 <code>/support-bundle</code>은 Community를 포함한 모든 에디션에서 의도적으로 사용할 수 있습니다. 스키마가 마이그레이션되었는지 확인하고 지원 번들을 수집하는 것은 업그레이드가 잘못되었을 때 바로 필요한 작업이기 때문입니다.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code> 및 <code>/support-bundle</code>은 Community를 포함한 모든 에디션에서 의도적으로 제공되어 자체 호스팅 운영자가 장애 진단, 용량 모니터링, 마이그레이션 확인 및 지원 번들 수집을 수행할 수 있습니다.",
       "exampleResponse": "응답 예시",
       "exampleResponseBody": "각 엔드포인트는 일반 JSON 객체를 반환합니다. 데이터스토어 프로브는 소프트 실패합니다. 연결할 수 없는 데이터스토어는 요청 전체를 실패시키는 대신 필드가 null인 <code>connected: false</code>로 반환되므로, 하나의 컴포넌트가 죽더라도 나머지 응답이 비워지는 일은 없습니다.",
       "exampleResponseNote": "이것은 overview 엔드포인트입니다. 다른 엔드포인트는 각자의 형태를 반환하며, 지원 번들은 그 대부분을 하나의 문서 안에 중첩합니다.",

@@ -183,7 +183,18 @@
       "authWithApiKey": "Authentification avec une clé API",
       "authWithApiKeyBody": "Vous pouvez utiliser la clé API OneUptime dans l'en-tête de la requête lorsque vous effectuez une requête. Vous pouvez utiliser l'en-tête <code>ApiKey</code> avec votre clé API lors de l'envoi d'une requête.",
       "exampleApiRequest": "Exemple de requête avec une clé API",
-      "warning": "Veuillez ne pas valider votre clé API OneUptime sur GitHub ou tout autre projet de gestion de versions. Veuillez régénérer une nouvelle clé API si la vôtre est validée par erreur."
+      "warning": "Veuillez ne pas valider votre clé API OneUptime sur GitHub ou tout autre projet de gestion de versions. Veuillez régénérer une nouvelle clé API si la vôtre est validée par erreur.",
+      "step1Title": "Générer une clé",
+      "step1Body": "Ouvrez les paramètres du projet, accédez à Clés API et créez une nouvelle clé.",
+      "step2Title": "Attribuer des permissions",
+      "step2Body": "Accordez uniquement les droits de lecture, création, mise à jour ou suppression nécessaires.",
+      "step3Title": "Envoyer l’en-tête ApiKey",
+      "step3Body": "Ajoutez ApiKey: YOUR_API_KEY et Content-Type: application/json à chaque appel.",
+      "troubleshootingTitle": "Erreurs d’authentification courantes",
+      "err401Title": "Non autorisé",
+      "err401Body": "Votre en-tête ApiKey est absent, expiré, révoqué ou appartient à une autre instance.",
+      "err403Title": "Interdit",
+      "err403Body": "Votre clé API est valide, mais ne dispose pas de la permission requise pour cette ressource ou action."
     },
     "pagination": {
       "metaTitle": "Pagination",
@@ -203,7 +214,14 @@
       "exampleRequestTitle": "Exemple de requête de pagination",
       "exampleResponseTitle": "Exemple de réponse de pagination",
       "typeNumber": "Nombre",
-      "typeJsonArray": "Tableau JSON"
+      "typeJsonArray": "Tableau JSON",
+      "statDefaultLimit": "Limite par défaut",
+      "statMaxLimit": "Limite max.",
+      "statOffsetParam": "Décalage",
+      "statTotalField": "Total",
+      "loopHeading": "Paginer tous les enregistrements",
+      "loopBody": "Pour parcourir de manière fiable tous les résultats correspondants, incrémentez skip du nombre d’éléments retournés jusqu’à atteindre count.",
+      "loopCodeTitle": "Récupérer toutes les pages (TypeScript)"
     },
     "permissions": {
       "metaTitle": "Autorisations",
@@ -211,7 +229,10 @@
       "badge": "Guide",
       "title": "Autorisations",
       "intro": "Votre jeton API a besoin d'autorisations pour créer, mettre à jour, lire ou supprimer une ressource. Si vous ne disposez pas des autorisations nécessaires pour effectuer une requête, un statut <code>4xx</code> sera renvoyé en réponse. Vous pouvez gérer les autorisations de votre clé API dans Paramètres du projet > Avancé > Clés API.",
-      "jumpToCategory": "Aller à une catégorie"
+      "jumpToCategory": "Aller à une catégorie",
+      "filterPlaceholder": "Filtrer les permissions par clé, titre, description ou catégorie...",
+      "filterClear": "Effacer le filtre des permissions",
+      "filterEmpty": "Aucune permission ne correspond à votre recherche."
     },
     "errors": {
       "metaTitle": "Erreurs",
@@ -235,7 +256,16 @@
       "status402": "Payment Required : la fonctionnalité ou le quota demandé nécessite un abonnement actif ou un forfait supérieur.",
       "status404": "Not Found : l'enregistrement ou le point de terminaison demandé n'existe pas, appartient à un autre projet ou n'est pas lisible avec la clé API actuelle.",
       "status413": "Content Too Large : la charge utile de la requête dépasse la limite de 50 Mo. Envoyez des lots plus petits ou réduisez la taille du corps.",
-      "status422": "Unprocessable Entity : la clé API ou la session est absente, invalide, expirée ou ne dispose pas des autorisations requises. Vérifiez l'en-tête <code>ApiKey</code> et les autorisations de votre clé API."
+      "status422": "Unprocessable Entity : la clé API ou la session est absente, invalide, expirée ou ne dispose pas des autorisations requises. Vérifiez l'en-tête <code>ApiKey</code> et les autorisations de votre clé API.",
+      "refusalCodesTitle": "Valeurs courantes de refusalCode",
+      "refusalCodesBody": "Lorsqu’une opération est refusée, vérifiez refusalCode dans le corps JSON afin que votre client réagisse de façon programmatique.",
+      "refusalNameTaken": "Une autre ressource de ce projet utilise déjà ce nom unique ou cet identifiant.",
+      "refusalInUse": "L’enregistrement ne peut pas être supprimé car des ressources actives y font encore référence.",
+      "refusalInvalidInput": "Un ou plusieurs champs de la requête ont échoué à la validation du schéma ou des types.",
+      "refusalPermissionDenied": "La clé API authentifiée ne possède pas la permission requise pour cette action.",
+      "retryTitle": "Nouvelles tentatives et backoff exponentiel",
+      "retryBody": "Réessayez les réponses temporaires 429 et 5xx avec un délai exponentiel tout en respectant l’en-tête Retry-After lorsqu’il est présent.",
+      "retryCodeTitle": "Assistant de backoff exponentiel (TypeScript)"
     },
     "openapi": {
       "metaTitle": "Spécification OpenAPI de OneUptime",
@@ -262,7 +292,12 @@
       "benefit4Title": "Importation dans des outils :",
       "benefit4Body": "Utilisable avec Postman, Insomnia ou d'autres outils de test d'API",
       "scopedSpecsHeading": "URL de spécification ciblées (Recommandé)",
-      "scopedSpecsBody": "Ajoutez <code>?group=&lt;category&gt;</code> (ou une liste séparée par des virgules comme <code>?group=incidents,monitors,telemetry</code>) pour ne charger que les endpoints et schémas dont vous avez besoin :"
+      "scopedSpecsBody": "Ajoutez <code>?group=&lt;category&gt;</code> (ou une liste séparée par des virgules comme <code>?group=incidents,monitors,telemetry</code>) pour ne charger que les endpoints et schémas dont vous avez besoin :",
+      "builderTitle": "Construire une URL de spécification ciblée",
+      "builderSubtitle": "Sélectionnez un ou plusieurs domaines produit pour générer une URL OpenAPI 3.0 plus légère et plus rapide pour vos clients et générateurs SDK.",
+      "builderFullSpec": "Spécification complète (Tout)",
+      "builderDownload": "Télécharger JSON",
+      "builderOpenJson": "Ouvrir JSON"
     },
     "dataTypesGuide": {
       "metaTitle": "Types de données",
@@ -330,7 +365,11 @@
       "lessThanOrNull": "Inférieur à ou nul",
       "lessThanOrNullBody": "Voici comment utiliser <code>less than or null</code> pour sélectionner les enregistrements dont le champ est inférieur à une valeur ou est nul :",
       "lessThanOrNullDescription": "Correspond aux enregistrements dont le champ est inférieur à la valeur indiquée ou est nul.",
-      "exampleLessThanOrNullTitle": "Exemple de corps de requête LessThanOrNull"
+      "exampleLessThanOrNullTitle": "Exemple de corps de requête LessThanOrNull",
+      "quickJumpAria": "Accéder à l’opérateur de requête",
+      "quickJumpHeading": "Accès rapide — Opérateurs de requête et de sélection",
+      "catalogTitle": "Tous les types de données",
+      "catalogSubtitle": "Parcourez chaque wrapper typé et objet structuré accepté par les points d’accès de l’API OneUptime."
     },
     "model": {
       "badge": "Ressource",
@@ -494,7 +533,7 @@
       "queueNamesBody": "Le paramètre de chemin <code>{queueName}</code> doit être l'une des valeurs suivantes : <code>Workflow</code>, <code>Worker</code>, <code>Telemetry</code> ou <code>Runbook</code>. Toute autre valeur est rejetée avec un <code>400</code>.",
       "editions": "Éditions",
       "editionsBody": "La plupart des API d'administration principale font partie de OneUptime Enterprise Edition et correspondent au tableau de bord OneUptime Health qu'elles alimentent. Sur une instance Community, elles renvoient <code>402 Payment Required</code> au lieu de données.",
-      "editionsCommunityBody": "<code>/migrations</code> et <code>/support-bundle</code> sont délibérément disponibles dans toutes les éditions, Community incluse : confirmer que votre schéma est migré et collecter un bundle d'assistance sont exactement ce dont vous avez besoin lorsqu'une mise à niveau se passe mal.",
+      "editionsCommunityBody": "<code>/doctor</code>, <code>/clickhouse-capacity</code>, <code>/instance-health-logs</code>, <code>/migrations</code> et <code>/support-bundle</code> sont volontairement disponibles dans toutes les éditions, y compris Community, afin que les opérateurs auto-hébergés puissent diagnostiquer les pannes, surveiller la capacité, vérifier les migrations et collecter un pack de support.",
       "exampleResponse": "Exemple de réponse",
       "exampleResponseBody": "Chaque point de terminaison renvoie un simple objet JSON. Les sondes des banques de données échouent en douceur — une banque de données injoignable est renvoyée avec <code>connected: false</code> et des champs nuls plutôt que de faire échouer toute la requête — de sorte qu'un composant hors service n'efface jamais le reste de la réponse.",
       "exampleResponseNote": "Il s'agit du point de terminaison de vue d'ensemble. Les autres points de terminaison renvoient leurs propres structures, et le bundle d'assistance en imbrique la plupart dans un seul document.",
