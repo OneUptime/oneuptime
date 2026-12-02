@@ -1,5 +1,5 @@
 import "@testing-library/jest-dom";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import fs from "fs";
 import path from "path";
 import * as React from "react";
@@ -9,6 +9,8 @@ import MatchedText, {
 } from "../../../../UI/Components/CommandPalette/MatchedText";
 import PaletteRow from "../../../../UI/Components/CommandPalette/PaletteRow";
 import ProjectPickerMenuItem from "../../../../UI/Components/Header/ProjectPicker/ProjectPickerMenuItem";
+import NavBarMenuModal from "../../../../UI/Components/Navbar/NavBarMenuModal";
+import Route from "../../../../Types/API/Route";
 import IconProp from "../../../../Types/Icon/IconProp";
 import Project from "../../../../Models/DatabaseModels/Project";
 
@@ -173,6 +175,39 @@ describe("a match looks the same in Search and in the project list", () => {
     expect(row).toHaveTextContent("Sample: Acme Shop");
     expect(mark).toHaveTextContent("Acme");
     expect(mark!.className).toBe(MATCHED_TEXT_MARK_CLASS_NAME);
+  });
+
+  test("the products menu marks its cards with the same mark", () => {
+    Element.prototype.scrollIntoView = (): void => {};
+
+    render(
+      <NavBarMenuModal
+        items={[
+          {
+            title: "Kubernetes",
+            description: "Monitor Kubernetes clusters.",
+            route: new Route("/products/kubernetes"),
+            icon: IconProp.Kubernetes,
+            category: "Infrastructure",
+          },
+        ]}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.change(screen.getByRole("combobox"), {
+      target: { value: "kube" },
+    });
+
+    const option: HTMLElement = screen.getByRole("option");
+    const marks: Array<HTMLElement> = Array.from(
+      option.querySelectorAll("mark"),
+    );
+
+    expect(marksOf(option)).toEqual(["Kube", "Kube"]);
+    for (const mark of marks) {
+      expect(mark.className).toBe(MATCHED_TEXT_MARK_CLASS_NAME);
+    }
   });
 
   test("a project's row with no search, or no name, draws no mark", () => {

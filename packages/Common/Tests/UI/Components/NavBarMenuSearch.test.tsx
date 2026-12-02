@@ -19,6 +19,7 @@ import { Mock } from "jest-mock";
 import React from "react";
 import Route from "../../../Types/API/Route";
 import IconProp from "../../../Types/Icon/IconProp";
+import { MATCHED_TEXT_MARK_CLASS_NAME } from "../../../UI/Components/CommandPalette/MatchedText";
 import { MoreMenuItem } from "../../../UI/Components/Navbar/NavBar";
 import NavBarMenuModal from "../../../UI/Components/Navbar/NavBarMenuModal";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -522,6 +523,211 @@ describe.each(MENU_KINDS)(
       fireEvent.click(action);
       expect(onClose).toHaveBeenCalledTimes(1);
       expect(onAction).toHaveBeenCalledWith("INC-42");
+    });
+
+    test("ranks title matches first, surfaces their category and selects them for Enter", () => {
+      const onClose: Mock<() => void> = jest.fn<() => void>();
+      const catalog: Array<MoreMenuItem> = [
+        {
+          title: "Metrics",
+          description: "Monitor system metrics across your services.",
+          route: new Route("/products/metrics"),
+          icon: IconProp.ChartBar,
+          category: "Observability",
+        },
+        {
+          title: "Traces",
+          description: "Track requests across your services.",
+          route: new Route("/products/traces"),
+          icon: IconProp.Logs,
+          category: "Observability",
+        },
+        {
+          title: "Hosts",
+          description: "Server health.",
+          route: new Route("/products/hosts"),
+          icon: IconProp.Server,
+          category: "Infrastructure",
+          hub: { id: "hosts-and-network", title: "Hosts & Network" },
+        },
+        {
+          title: "Network",
+          description: "Monitor network devices via SNMP.",
+          route: new Route("/products/network"),
+          icon: IconProp.Globe,
+          category: "Infrastructure",
+          hub: { id: "hosts-and-network", title: "Hosts & Network" },
+        },
+        {
+          title: "App Platforms",
+          description: "Monitor apps on managed platforms.",
+          route: new Route("/products/app-platforms"),
+          icon: IconProp.Cloud,
+          category: "Cloud",
+        },
+        {
+          title: "Services",
+          description: "Catalog every service you run.",
+          route: new Route("/products/services"),
+          icon: IconProp.Cube,
+          category: "Resources",
+        },
+        {
+          title: "Forms",
+          description: "Intake forms for incidents.",
+          route: new Route("/products/forms"),
+          icon: IconProp.Document,
+          category: "Automation",
+        },
+      ];
+
+      renderMenu(catalog, onClose);
+
+      // Exact title match surfaces Resources above Observability.
+      queryFor("services");
+      expect(
+        screen
+          .getAllByRole("heading", { level: 3 })
+          .map((h: HTMLElement): string | null => {
+            return h.textContent;
+          }),
+      ).toEqual(["Resources", "Observability"]);
+      expect(resultTitles()).toEqual(["Services", "Metrics", "Traces"]);
+      expect(selectedOption()).toHaveTextContent("Services");
+
+      // Exact title match beats hub match within the same category.
+      queryFor("network");
+      expect(resultTitles()).toEqual(["Network", "Hosts"]);
+      expect(selectedOption()).toHaveTextContent("Network");
+
+      // Exact title match beats mid-word title substring ("App Platforms").
+      queryFor("forms");
+      expect(resultTitles()).toEqual(["Forms", "App Platforms"]);
+      expect(selectedOption()).toHaveTextContent("Forms");
+
+      // Pressing Enter opens the top-ranked product.
+      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" });
+      expect(Navigation.navigate).toHaveBeenCalledWith(
+        new Route("/products/forms"),
+      );
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    test("highlights matches using MatchedText across accents, hyphens and word order", () => {
+      const catalog: Array<MoreMenuItem> = [
+        {
+          title: "On-Call",
+          description: "Who gets paged.",
+          route: new Route("/products/on-call"),
+          icon: IconProp.Call,
+          category: "Essentials",
+        },
+        {
+          title: "Métricas",
+          description: "Supervisa las métricas del sistema.",
+          route: new Route("/products/metrics"),
+          icon: IconProp.ChartBar,
+          category: "Observability",
+        },
+        {
+          title: "Real User Monitoring",
+          description: "Understand actual visitor behavior.",
+          route: new Route("/products/rum"),
+          icon: IconProp.Globe,
+          category: "Resources",
+        },
+      ];
+
+      renderMenu(catalog);
+
+      queryFor("oncall");
+      const onCallMark: HTMLElement | null = screen
+        .getByRole("option")
+        .querySelector("mark");
+      expect(onCallMark).toHaveTextContent("On-Call");
+      expect(onCallMark?.className).toBe(MATCHED_TEXT_MARK_CLASS_NAME);
+
+      queryFor("metricas");
+      expect(
+        Array.from(screen.getByRole("option").querySelectorAll("mark")).map(
+          (mark: Element): string => {
+            return mark.textContent || "";
+          },
+        ),
+      ).toEqual(["Métricas", "métricas"]);
+
+      queryFor("monitoring user");
+      expect(
+        Array.from(screen.getByRole("option").querySelectorAll("mark")).map(
+          (mark: Element): string => {
+            return mark.textContent || "";
+          },
+        ),
+      ).toEqual(["User Monitoring"]);
+    });
+
+    test("typo and initials fallbacks find products when no direct match exists, without marking stray letters", () => {
+      renderMenu();
+
+      queryFor("kubernets");
+      expect(resultTitles()).toEqual(["Kubernetes"]);
+      expect(selectedOption()).toHaveTextContent("Kubernetes");
+      expect(screen.getByRole("option").querySelector("mark")).toBeNull();
+
+      queryFor("rb");
+      expect(resultTitles()).toEqual(["Reports [beta]"]);
+      expect(screen.getByRole("option").querySelector("mark")).toBeNull();
+    });
+
+    test("hidden products still rank first when matched by exact title, under More products", () => {
+      const listed: Array<MoreMenuItem> = [
+        {
+          title: "Metrics",
+          description: "System metrics across your services.",
+          route: new Route("/products/metrics"),
+          icon: IconProp.ChartBar,
+          category: "Observability",
+        },
+      ];
+      const hidden: Array<MoreMenuItem> = [
+        {
+          title: "Services",
+          description: "Catalog every service you run.",
+          route: new Route("/products/services"),
+          icon: IconProp.Cube,
+          category: "Resources",
+        },
+      ];
+
+      render(
+        <NavBarMenuModal
+          items={listed}
+          hiddenItems={hidden}
+          categoriesOpenByDefault={categoriesOpenByDefault}
+          onClose={() => {}}
+        />,
+      );
+
+      queryFor("services");
+      expect(resultTitles()).toEqual(["Services", "Metrics"]);
+      expect(selectedOption()).toHaveTextContent("Services");
+      expect(
+        screen
+          .getAllByRole("heading", { level: 3 })
+          .map((h: HTMLElement): string | null => {
+            return h.textContent;
+          }),
+      ).toEqual(["More products", "Observability"]);
+    });
+
+    test("resets listbox scroll position to top when the query changes", () => {
+      renderMenu();
+
+      const listbox: HTMLElement = screen.getByRole("listbox");
+      listbox.scrollTop = 240;
+
+      queryFor("k8s");
+      expect(listbox.scrollTop).toBe(0);
     });
   },
 );
