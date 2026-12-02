@@ -3025,7 +3025,7 @@ app:
   # fetches once a minute, so this is the ceiling on how fast that probe's
   # fleet can be polled, whatever the devices' configured intervals say.
   # Unset uses the server default (250). Raise it together with the probe's
-  # probe.<name>.networkDevicePollConcurrency for fleets of many hundreds of
+  # probes.<name>.networkDevicePollConcurrency for fleets of many hundreds of
   # devices; handing a probe more than it can walk in a cycle skips devices
   # rather than polling them sooner.
   networkDevicePollFetchLimit:
