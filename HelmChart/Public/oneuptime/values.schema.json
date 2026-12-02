@@ -574,10 +574,12 @@
                     "type": "object",
                     "properties": {
                         "http": {
-                            "type": "integer"
+                            "type": "integer",
+                            "description": "Port the gateway's Service serves OneUptime on. On a port other than 80, put it in host as well."
                         },
                         "https": {
-                            "type": "integer"
+                            "type": "integer",
+                            "description": "Port the gateway's Service serves HTTPS on: status pages on custom domains, and OneUptime itself with ssl.provision."
                         }
                     },
                     "additionalProperties": false

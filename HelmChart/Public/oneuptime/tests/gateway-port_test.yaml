@@ -1,0 +1,104 @@
+# Serving OneUptime on a port other than 80 (docs/installation.md, "Serve
+# OneUptime on another port"): nginx.ports.http and nginx.ports.https are the
+# ports the gateway's Service listens on, and host carries the port people
+# type. host_test.yaml holds how host, port included, reaches the pods.
+#
+# The gateway itself always listens on 7849 and 7850 in its pod, so only the
+# Service's ports move; its targetPorts stay. An Ingress in front forwards to
+# nginx.ports.http by itself, and takes its rule from ingress.hosts, where the
+# docs have people write the name without the port host carries: Kubernetes
+# refuses an Ingress rule whose host has a port.
+suite: gateway on another port
+release:
+  name: oneuptime
+  namespace: oneuptime
+tests:
+  - it: listens on 80 and 443 when nothing is chosen
+    templates:
+      - templates/nginx.yaml
+    documentSelector:
+      path: kind
+      value: Service
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - port: 80
+              targetPort: 7849
+              name: oneuptime-http
+            - port: 443
+              targetPort: 7850
+              name: statuspage-ssl
+
+  - it: moves the Service to nginx.ports and keeps the gateway's own ports
+    templates:
+      - templates/nginx.yaml
+    set:
+      host: oneuptime.example.com:8080
+      nginx.ports.http: 8080
+      nginx.ports.https: 8443
+    asserts:
+      - equal:
+          path: spec.ports
+          value:
+            - port: 8080
+              targetPort: 7849
+              name: oneuptime-http
+            - port: 8443
+              targetPort: 7850
+              name: statuspage-ssl
+        documentSelector:
+          path: kind
+          value: Service
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 7849
+            protocol: TCP
+            name: oneuptime-http
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 7850
+            protocol: TCP
+            name: statuspage-ssl
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: tells the installer to open OneUptime at host with its port
+    templates:
+      - templates/NOTES.txt
+    set:
+      host: oneuptime.example.com:8080
+      nginx.ports.http: 8080
+    asserts:
+      - matchRegexRaw:
+          pattern: 'Then open http://oneuptime\.example\.com:8080 and sign up\.'
+
+  - it: forwards an Ingress to the gateway on nginx.ports.http, under the name ingress.hosts gives without the port
+    templates:
+      - templates/ingress.yaml
+    set:
+      host: oneuptime.example.com:8080
+      nginx.ports.http: 8080
+      ingress.enabled: true
+      ingress.hosts:
+        - host: oneuptime.example.com
+    asserts:
+      - equal:
+          path: spec.rules
+          value:
+            - host: oneuptime.example.com
+              http:
+                paths:
+                  - path: /
+                    pathType: Prefix
+                    backend:
+                      service:
+                        name: oneuptime-nginx
+                        port:
+                          number: 8080

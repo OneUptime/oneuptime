@@ -29,6 +29,10 @@ host: oneuptime.example.com
 OneUptime serves its own pages only at `host`: any other address is taken for
 a status page's custom domain, and shows a page that says which `host` to set.
 
+If people will open OneUptime on a port other than 80 (or 443 over HTTPS),
+`host` includes it, as in `oneuptime.example.com:8080`: see
+[Serve OneUptime on another port](#serve-oneuptime-on-another-port).
+
 Keep `httpProtocol: http`, the chart's default, until people reach OneUptime
 over HTTPS. Then set it to `https`, so OneUptime builds HTTPS links and keeps
 its sign-in cookies on HTTPS:
@@ -65,6 +69,70 @@ helm install my-oneuptime oneuptime/oneuptime -f values.yaml
 (`kubectl get pods`), open it and sign up: the first account becomes the admin
 of this OneUptime. For the full list of settings you can put in `values.yaml`,
 see the [Configuration reference](configuration.md).
+
+## Serve OneUptime on another port
+
+The chart's gateway Service, `my-oneuptime-nginx`, listens on ports 80 and
+443. To serve OneUptime on other ports, for example because something else in
+your cluster already holds 80 and 443, set them under `nginx.ports`, and put
+the HTTP port in `host` as well:
+
+```yaml
+# The address people type, with its port, without http://
+host: oneuptime.example.com:8080
+
+nginx:
+  ports:
+    http: 8080   # default 80
+    https: 8443  # default 443
+```
+
+You need both:
+
+- `nginx.ports.http` is the port the Service listens on. The gateway itself
+  always listens on port 7849 in its pod, and the Service forwards your port
+  to it. `nginx.ports.https` does the same for port 7850, where status pages
+  on custom domains are served over HTTPS.
+- `host` carries the port because OneUptime builds every link it sends from
+  it: emails, invitations, password resets, single sign-on callbacks and
+  status page links. Without `:8080` those links lead to port 80. The gateway
+  and the app ignore the port when they compare a request's address with
+  `host`, so OneUptime still tells its own address apart from a status page's
+  custom domain.
+
+Install or upgrade with these values. Helm then prints the address to open,
+`http://oneuptime.example.com:8080`, and the Service's ports start with 8080:
+
+```console
+kubectl get service my-oneuptime-nginx
+```
+
+Before you settle on another port, check these:
+
+- **A `NodePort` Service.** With `nginx.service.type: NodePort`, people reach
+  OneUptime on the node port Kubernetes picks (from 30000 to 32767 by
+  default), and the chart has no setting to choose it. Install, read the node
+  port from `kubectl get service my-oneuptime-nginx` (`8080:31234/TCP` means
+  31234), then set `host` to a node's address with that port, such as
+  `host: 192.0.2.10:31234`, and upgrade.
+- **An Ingress.** With `ingress.enabled: true`, people come in through your
+  Ingress controller, on its ports, and the Ingress forwards them to
+  `nginx.ports.http` by itself. When `host` has a port, also list the name
+  without it under `ingress.hosts` (`- host: oneuptime.example.com`):
+  otherwise the Ingress takes its rule from `host`, and Kubernetes refuses a
+  rule with a port.
+- **Let's Encrypt.** Let's Encrypt checks that you own a name by connecting to
+  it on port 80, so `ssl.provision: true` and certificates for status pages
+  on custom domains work only while port 80 reaches the gateway. For HTTPS on
+  another port, end TLS at a load balancer or proxy in front of OneUptime (see
+  [HTTPS](configuration.md#https) and
+  [Trusted proxies](configuration.md#trusted-proxies)), set
+  `httpProtocol: https`, and put the HTTPS port in `host`, such as
+  `host: oneuptime.example.com:8443`. Browsers then keep to HTTPS for that
+  name on every port, so serve nothing else under it over plain HTTP.
+- **Clients outside the cluster.** OpenTelemetry exporters, probes you run
+  yourself and the Kubernetes agent chart (its `oneuptime.url`) use the same
+  address with the port, such as `http://oneuptime.example.com:8080`.
 
 ## Upgrading
 
