@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouse storage capacity: total data size, per-node disk usage, the largest tables, and per-shard local table sizes.",
       "clickhouseClusterDesc": "ClickHouse cluster health: shard reachability, the distributed DDL queue, replica and replication-queue state, and the Keeper connection. This is what reveals a wedged ON CLUSTER schema sync.",
       "clickhouseTelemetryIngestionDesc": "Telemetry ingestion throughput — how many log, metric and trace rows landed in ClickHouse over the last minute, hour and day. Useful for spotting a stalled or flooding pipeline.",
+      "clickhouseTelemetryIngestionByProjectDesc": "Telemetry ingestion throughput broken down by project — how many log, metric and trace rows each project wrote to ClickHouse. Useful for identifying noisy tenants or unexpected ingestion spikes.",
       "postgresClusterDesc": "Postgres cluster health: replication lag, slot health, connection saturation, lock and blocking pressure, cache-hit ratio, and transaction-ID wraparound headroom.",
       "redisDesc": "Valkey connection state and used / max memory.",
       "instanceHealthLogsDesc": "The 50 most recent instance health events, newest first — for example ClickHouse capacity evaluation and reclamation runs.",

@@ -318,3 +318,88 @@ tests:
           name: ou-ingest-scaledobject
           namespace: oneuptime
           any: true
+
+  - it: wires nginx SERVER_INGEST_HOSTNAME and probe ONEUPTIME_URL to ingest when ingest.enabled is true
+    templates:
+      - templates/nginx.yaml
+      - templates/probe.yaml
+    set:
+      ingest.enabled: true
+    asserts:
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_INGEST_HOSTNAME
+            value: ou-ingest.oneuptime.svc.cluster.local
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: INGEST_PORT
+            value: "3002"
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://ou-ingest.oneuptime.svc.cluster.local:3002
+
+  - it: wires nginx and probe to ingest automatically under scale large and petabyte
+    templates:
+      - templates/nginx.yaml
+      - templates/probe.yaml
+    set:
+      scale: large
+    asserts:
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_INGEST_HOSTNAME
+            value: ou-ingest.oneuptime.svc.cluster.local
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://ou-ingest.oneuptime.svc.cluster.local:3002
+
+  - it: leaves SERVER_INGEST_HOSTNAME unset on nginx and keeps probe on app when ingest is disabled
+    templates:
+      - templates/nginx.yaml
+      - templates/probe.yaml
+    asserts:
+      - template: templates/nginx.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVER_INGEST_HOSTNAME
+          any: true
+      - template: templates/probe.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_URL
+            value: http://ou-app.oneuptime.svc.cluster.local:3002

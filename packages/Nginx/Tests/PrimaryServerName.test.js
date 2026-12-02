@@ -313,10 +313,19 @@ function namesListedTwice(names) {
  * test below hold the model to the script.
  */
 function renderModelled(host, listens, overrides = {}) {
+  const containerEnv = containerEnvironment({ HOST: host });
   const environment = {
-    ...containerEnvironment({ HOST: host }),
+    ...containerEnv,
+    SERVER_INGEST_HOSTNAME:
+      overrides.SERVER_INGEST_HOSTNAME ||
+      overrides.SERVER_APP_HOSTNAME ||
+      containerEnv.SERVER_APP_HOSTNAME,
+    INGEST_PORT:
+      overrides.INGEST_PORT || overrides.APP_PORT || containerEnv.APP_PORT,
     BACKEND_APP_TARGET: "$backend_app",
     BACKEND_APP_GRPC_TARGET: "$backend_app_grpc",
+    BACKEND_INGEST_TARGET: "$backend_ingest",
+    BACKEND_INGEST_GRPC_TARGET: "$backend_ingest_grpc",
     PROVISION_SSL_CERTIFICATE_DIRECTIVE: "",
     PROVISION_SSL_CERTIFICATE_KEY_DIRECTIVE: "",
     ...ingressListenEnvironment(listens),

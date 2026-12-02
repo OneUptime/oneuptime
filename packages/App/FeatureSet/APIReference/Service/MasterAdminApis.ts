@@ -77,6 +77,11 @@ export const MasterAdminApis: Array<MasterAdminApiDocumentation> = [
     isEnterpriseEdition: true,
   },
   {
+    path: "/clickhouse-telemetry-ingestion-by-project",
+    key: "clickhouseTelemetryIngestionByProject",
+    isEnterpriseEdition: true,
+  },
+  {
     path: "/postgres-cluster",
     key: "postgresCluster",
     isEnterpriseEdition: true,

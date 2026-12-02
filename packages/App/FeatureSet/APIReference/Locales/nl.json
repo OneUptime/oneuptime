@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouse-opslagcapaciteit: totale datagrootte, schijfgebruik per node, de grootste tabellen en de lokale tabelgroottes per shard.",
       "clickhouseClusterDesc": "ClickHouse-clustergezondheid: bereikbaarheid van shards, de gedistribueerde DDL-wachtrij, de status van replica's en de replicatiewachtrij, en de Keeper-verbinding. Dit is wat een vastgelopen ON CLUSTER-schemasynchronisatie zichtbaar maakt.",
       "clickhouseTelemetryIngestionDesc": "Doorvoer van telemetrie-ingestie — hoeveel log-, metriek- en tracerijen er in de laatste minuut, het laatste uur en de laatste dag in ClickHouse zijn beland. Handig om een vastgelopen of overstromende pipeline te signaleren.",
+      "clickhouseTelemetryIngestionByProjectDesc": "Doorvoer van telemetrie-ingestie uitgesplitst per project — hoeveel log-, metriek- en tracerijen elk project naar ClickHouse heeft geschreven. Handig om luidruchtige tenants of onverwachte pieken in de ingestie op te sporen.",
       "postgresClusterDesc": "Postgres-clustergezondheid: replicatievertraging, slotgezondheid, verzadiging van verbindingen, lock- en blokkeringsdruk, cache-hitratio en speelruimte voor transactie-ID-wraparound.",
       "redisDesc": "Valkey-verbindingsstatus en gebruikt/maximaal geheugen.",
       "instanceHealthLogsDesc": "De 50 meest recente instantiegezondheidsgebeurtenissen, nieuwste eerst — bijvoorbeeld runs voor ClickHouse-capaciteitsevaluatie en -terugwinning.",
