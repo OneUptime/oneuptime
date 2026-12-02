@@ -364,16 +364,17 @@ test(
 
     // One per operator-controllable ingest location: /telemetry, /otlp,
     // /opamp/, /kubernetes-cost, /security-events, /session-replay,
-    // /pyroscope, /source-maps, /dsyms and /services/collector (Splunk HEC's root
+    // /pyroscope, /source-maps, /dsyms, ^~ /opentelemetry.proto.collector.,
+    // /fluentd/logs, /syslog/v1/logs and /services/collector (Splunk HEC's root
     // paths) in the primary ingress, plus /otlp and /telemetry in each of the
-    // two status-page servers (GH#3978).
+    // two status-page servers (GH#3978, #12032).
     assert.equal(
       (
         rendered.match(
           /access_log \/var\/log\/nginx\/access\.log main buffer=64k flush=10s if=\$ingest_access_log;/g,
         ) || []
       ).length,
-      14,
+      17,
     );
 
     // The {8,} repetition quantifier in the immutable location's regex must not
@@ -546,14 +547,15 @@ test(
   () => {
     const rendered = render(baseEnvironment());
 
-    // AI /api regex (300s), custom-domain /api regex (300s), /mqtt (300s), and /mcp (120s).
+    // AI /api regex (300s), custom-domain /api regex (300s), /realtime (300s),
+    // /mqtt (300s), and /mcp (120s).
     assert.equal(
       (rendered.match(/proxy_read_timeout\s+\S+;/g) || []).length,
-      4,
+      5,
     );
     assert.equal(
       (rendered.match(/proxy_send_timeout\s+\S+;/g) || []).length,
-      4,
+      5,
     );
 
     const aiMarker =
@@ -1569,7 +1571,6 @@ test(
 
     assert.ok(forwardedProtoLines.length > 60);
     assert.deepEqual([...new Set(forwardedProtoLines)].sort(), [
-      "proxy_set_header X-Forwarded-Proto $forwarded_proto;",
       "proxy_set_header X-Forwarded-Proto $visitor_scheme;",
     ]);
   },

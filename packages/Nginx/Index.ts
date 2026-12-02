@@ -1,6 +1,7 @@
 import AcmeWriteCertificatesJob from "./Jobs/AcmeWriteCertificates";
 import WriteCustomCertsToDiskJob from "./Jobs/WriteCustomCertsToDisk";
 import WriteServerCertToDiskJob from "./Jobs/WriteServerCertToDisk";
+import NginxHealthCheck from "./Utils/NginxHealthCheck";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import PostgresAppInstance from "Common/Server/Infrastructure/PostgresDatabase";
 import InfrastructureStatus from "Common/Server/Infrastructure/Status";
@@ -23,13 +24,20 @@ const init: PromiseVoidFunction = async (): Promise<void> => {
       serviceName: APP_NAME,
     });
     const readyCheck: PromiseVoidFunction = async (): Promise<void> => {
-      // Ready only while Postgres, which the certificate jobs read, is reachable.
-      return await InfrastructureStatus.checkStatusWithRetry({
+      /*
+       * Decoupled from PostgreSQL (issue #12032): nginx continues proxying
+       * traffic and serving cached TLS certificates from disk during a brief
+       * Postgres hiccup, so a transient DB blip must never eject the entire
+       * ingress tier from the LoadBalancer. Certificate sync jobs retry
+       * Postgres on their own schedule.
+       */
+      await InfrastructureStatus.checkStatusWithRetry({
         checkClickhouseStatus: false,
-        checkPostgresStatus: true,
+        checkPostgresStatus: false,
         checkRedisStatus: false,
-        retryCount: 3,
+        retryCount: 1,
       });
+      await NginxHealthCheck.checkLocalNginxReady();
     };
 
     // init the app

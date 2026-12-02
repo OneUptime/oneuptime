@@ -94,7 +94,7 @@ const TYPICAL_MAX_OTLP_GZIP_RATIO = 15;
 
 const OTLP_HTTP_LOCATION = "/otlp";
 const TELEMETRY_LOCATION = "/telemetry";
-const OTLP_GRPC_LOCATION = "~ /opentelemetry.proto.collector*";
+const OTLP_GRPC_LOCATION = "^~ /opentelemetry.proto.collector.";
 const OTLP_LOCATIONS = [
   OTLP_HTTP_LOCATION,
   TELEMETRY_LOCATION,
@@ -3127,7 +3127,7 @@ describe(
         tls: true,
         withoutBodyLimitIn: [
           {
-            location: "location ~ /opentelemetry.proto.collector*",
+            location: "location ^~ /opentelemetry.proto.collector.",
             server: RENDERED_SERVERS.primary,
           },
         ],
