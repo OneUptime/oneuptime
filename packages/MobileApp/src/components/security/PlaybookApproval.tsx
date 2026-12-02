@@ -66,10 +66,10 @@ export function PlaybookApprovalCard({
       testID="playbook-approval-card"
       style={{
         marginBottom: spacing.xl,
-        padding: spacing.lg - 1,
+        padding: spacing.lg,
         gap: spacing.lg,
         borderRadius: radius.lg,
-        borderWidth: 2,
+        borderWidth: 1,
         borderColor: withAlpha(theme.colors.statusWarning, 0.55),
         backgroundColor: theme.colors.backgroundElevated,
         ...elevation("card", theme.dark),
@@ -94,7 +94,8 @@ export function PlaybookApprovalCard({
           <Text
             accessibilityRole="header"
             style={{
-              ...typography.overline,
+              ...typography.footnote,
+              fontWeight: "600",
               color: theme.colors.statusWarning,
             }}
           >
