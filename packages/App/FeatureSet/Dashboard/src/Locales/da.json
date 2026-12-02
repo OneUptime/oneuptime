@@ -63165,7 +63165,10 @@
       "systemTheme": "Skift til systemets tema",
       "signOut": "Log ud",
       "myOnCallPolicies": "Mine vagtpolitikker",
-      "projectInvitations": "Projektinvitationer"
+      "projectInvitations": "Projektinvitationer",
+      "themeLight": "Tema: Lyst",
+      "themeDark": "Tema: Mørkt",
+      "themeSystem": "Tema: System"
     },
     "categories": {
       "account": "Konto",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Vis uløste undtagelser",
     "aiInsightsNewOne": "{{count}} Ny AI-indsigt",
     "aiInsightsNewOther": "{{count}} Nye AI-indsigter",
-    "aiInsightsTooltip": "Vis nye AI-indsigter"
+    "aiInsightsTooltip": "Vis nye AI-indsigter",
+    "quickCreate": "Hurtig oprettelse"
   },
   "health insurance numbers": "sygesikringsnumre",
   "healthy": "sund",
@@ -70882,5 +70886,12 @@
   "Test progress": "Testforløb",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Venter på, at sonden kører kontrollen og rapporterer tilbage. Resultaterne vises her automatisk.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktivér for at filtrere monitorlisten nedenfor til disse monitorer.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlisten nedenfor filtreres — aktivér for at fjerne dette filter."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlisten nedenfor filtreres — aktivér for at fjerne dette filter.",
+  "Switch language: {{language}}": "Skift sprog: {{language}}",
+  "Invite Team Member": "Inviter teammedlem",
+  "to open in new tab": "for at åbne i ny fane",
+  "Search projects…": "Søg i projekter…",
+  "You're all caught up": "Du er helt opdateret",
+  "No active incidents, alerts, or pending items.": "Ingen aktive hændelser, advarsler eller ventende elementer.",
+  "Notification settings": "Notifikationsindstillinger"
 }

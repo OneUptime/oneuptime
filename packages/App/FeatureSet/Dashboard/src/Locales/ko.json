@@ -63165,7 +63165,10 @@
       "systemTheme": "시스템 테마로 전환",
       "signOut": "로그아웃",
       "myOnCallPolicies": "내 온콜 정책",
-      "projectInvitations": "프로젝트 초대"
+      "projectInvitations": "프로젝트 초대",
+      "themeLight": "테마: 라이트",
+      "themeDark": "테마: 다크",
+      "themeSystem": "테마: 시스템"
     },
     "categories": {
       "account": "계정",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "미해결 예외 보기",
     "aiInsightsNewOne": "{{count}}개의 새로운 AI 인사이트",
     "aiInsightsNewOther": "{{count}}개의 새로운 AI 인사이트",
-    "aiInsightsTooltip": "새로운 AI 인사이트 보기"
+    "aiInsightsTooltip": "새로운 AI 인사이트 보기",
+    "quickCreate": "빠른 만들기"
   },
   "health insurance numbers": "건강 보험 번호",
   "healthy": "정상",
@@ -70882,5 +70886,12 @@
   "Test progress": "테스트 진행 상황",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "프로브가 점검을 실행하고 결과를 보고할 때까지 기다리고 있습니다. 결과는 여기에 자동으로 표시됩니다.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. 아래 모니터 목록을 이 모니터로 필터링하려면 활성화하세요.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. 아래 모니터 목록을 필터링하는 중 - 이 필터를 제거하려면 활성화하세요."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. 아래 모니터 목록을 필터링하는 중 - 이 필터를 제거하려면 활성화하세요.",
+  "Switch language: {{language}}": "언어 전환: {{language}}",
+  "Invite Team Member": "팀원 초대",
+  "to open in new tab": "새 탭에서 열기",
+  "Search projects…": "프로젝트 검색…",
+  "You're all caught up": "모두 확인했습니다",
+  "No active incidents, alerts, or pending items.": "활성 인시던트, 경고 또는 대기 중인 항목이 없습니다.",
+  "Notification settings": "알림 설정"
 }

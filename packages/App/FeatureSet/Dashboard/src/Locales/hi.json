@@ -63165,7 +63165,10 @@
       "systemTheme": "सिस्टम थीम पर जाएँ",
       "signOut": "साइन आउट करें",
       "myOnCallPolicies": "मेरी ऑन-कॉल नीतियाँ",
-      "projectInvitations": "प्रोजेक्ट आमंत्रण"
+      "projectInvitations": "प्रोजेक्ट आमंत्रण",
+      "themeLight": "थीम: हल्की",
+      "themeDark": "थीम: गहरी",
+      "themeSystem": "थीम: सिस्टम"
     },
     "categories": {
       "account": "खाता",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "अनसुलझे अपवाद देखें",
     "aiInsightsNewOne": "{{count}} नया एआई इनसाइट",
     "aiInsightsNewOther": "{{count}} नए एआई इनसाइट्स",
-    "aiInsightsTooltip": "नए एआई इनसाइट्स देखें"
+    "aiInsightsTooltip": "नए एआई इनसाइट्स देखें",
+    "quickCreate": "त्वरित निर्माण"
   },
   "health insurance numbers": "स्वास्थ्य बीमा नंबर",
   "healthy": "स्वस्थ",
@@ -70882,5 +70886,12 @@
   "Test progress": "परीक्षण प्रगति",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "प्रोब द्वारा जाँच चलाने और परिणाम भेजने की प्रतीक्षा है। परिणाम यहाँ अपने आप दिखाई देंगे।",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. नीचे दी गई मॉनिटर सूची को इन मॉनिटर तक फ़िल्टर करने के लिए सक्रिय करें।",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. नीचे दी गई मॉनिटर सूची फ़िल्टर हो रही है — यह फ़िल्टर हटाने के लिए सक्रिय करें।"
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. नीचे दी गई मॉनिटर सूची फ़िल्टर हो रही है — यह फ़िल्टर हटाने के लिए सक्रिय करें।",
+  "Switch language: {{language}}": "भाषा बदलें: {{language}}",
+  "Invite Team Member": "टीम सदस्य को आमंत्रित करें",
+  "to open in new tab": "नए टैब में खोलने के लिए",
+  "Search projects…": "प्रोजेक्ट खोजें…",
+  "You're all caught up": "आप पूरी तरह अप-टू-डेट हैं",
+  "No active incidents, alerts, or pending items.": "कोई सक्रिय घटनाएं, अलर्ट या लंबित आइटम नहीं हैं।",
+  "Notification settings": "सूचना सेटिंग्स"
 }

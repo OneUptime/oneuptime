@@ -63165,7 +63165,10 @@
       "systemTheme": "Переключиться на системную тему",
       "signOut": "Выйти",
       "myOnCallPolicies": "Мои политики дежурства",
-      "projectInvitations": "Приглашения в проект"
+      "projectInvitations": "Приглашения в проект",
+      "themeLight": "Тема: Светлая",
+      "themeDark": "Тема: Тёмная",
+      "themeSystem": "Тема: Система"
     },
     "categories": {
       "account": "Аккаунт",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Посмотреть нерешённые исключения",
     "aiInsightsNewOne": "{{count}} Новый инсайт ИИ",
     "aiInsightsNewOther": "{{count}} Новых инсайтов ИИ",
-    "aiInsightsTooltip": "Посмотреть новую аналитику ИИ"
+    "aiInsightsTooltip": "Посмотреть новую аналитику ИИ",
+    "quickCreate": "Быстрое создание"
   },
   "health insurance numbers": "номера медицинского страхования",
   "healthy": "исправен",
@@ -70882,5 +70886,12 @@
   "Test progress": "Ход тестирования",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Ожидание, пока зонд выполнит проверку и вернёт результат. Результаты появятся здесь автоматически.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Активируйте, чтобы отфильтровать список мониторов ниже по этим мониторам.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Список мониторов ниже отфильтрован — активируйте, чтобы снять этот фильтр."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Список мониторов ниже отфильтрован — активируйте, чтобы снять этот фильтр.",
+  "Switch language: {{language}}": "Сменить язык: {{language}}",
+  "Invite Team Member": "Пригласить участника команды",
+  "to open in new tab": "открыть в новой вкладке",
+  "Search projects…": "Поиск проектов…",
+  "You're all caught up": "Всё просмотрено",
+  "No active incidents, alerts, or pending items.": "Нет активных инцидентов, оповещений или ожидающих элементов.",
+  "Notification settings": "Настройки уведомлений"
 }

@@ -63165,7 +63165,10 @@
       "systemTheme": "Mudar para o tema do sistema",
       "signOut": "Sair",
       "myOnCallPolicies": "Minhas Políticas de Plantão",
-      "projectInvitations": "Convites do projeto"
+      "projectInvitations": "Convites do projeto",
+      "themeLight": "Tema: Claro",
+      "themeDark": "Tema: Escuro",
+      "themeSystem": "Tema: Sistema"
     },
     "categories": {
       "account": "Conta",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Ver exceções não resolvidas",
     "aiInsightsNewOne": "{{count}} Novo insight de IA",
     "aiInsightsNewOther": "{{count}} Novos insights de IA",
-    "aiInsightsTooltip": "Ver novos insights de IA"
+    "aiInsightsTooltip": "Ver novos insights de IA",
+    "quickCreate": "Criação rápida"
   },
   "health insurance numbers": "números de plano de saúde",
   "healthy": "saudável",
@@ -70882,5 +70886,12 @@
   "Test progress": "Progresso do teste",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Aguardando a sonda executar a verificação e enviar o resultado. Os resultados aparecem aqui automaticamente.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Ative para filtrar a lista de monitores abaixo para estes monitores.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtrando a lista de monitores abaixo — ative para remover este filtro."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtrando a lista de monitores abaixo — ative para remover este filtro.",
+  "Switch language: {{language}}": "Alterar idioma: {{language}}",
+  "Invite Team Member": "Convidar membro da equipe",
+  "to open in new tab": "para abrir em nova aba",
+  "Search projects…": "Pesquisar projetos…",
+  "You're all caught up": "Tudo em dia",
+  "No active incidents, alerts, or pending items.": "Nenhum incidente ativo, alerta ou item pendente.",
+  "Notification settings": "Configurações de notificação"
 }

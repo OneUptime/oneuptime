@@ -63165,7 +63165,10 @@
       "systemTheme": "切換至系統主題",
       "signOut": "登出",
       "myOnCallPolicies": "我的待命策略",
-      "projectInvitations": "專案邀請"
+      "projectInvitations": "專案邀請",
+      "themeLight": "主題：淺色",
+      "themeDark": "主題：深色",
+      "themeSystem": "主題：系統"
     },
     "categories": {
       "account": "帳戶",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "檢視未解決的例外",
     "aiInsightsNewOne": "{{count}} 則新的 AI 洞察",
     "aiInsightsNewOther": "{{count}} 則新的 AI 洞察",
-    "aiInsightsTooltip": "檢視新的 AI 洞察"
+    "aiInsightsTooltip": "檢視新的 AI 洞察",
+    "quickCreate": "快速建立"
   },
   "health insurance numbers": "健康保險號碼",
   "healthy": "健康",
@@ -70882,5 +70886,12 @@
   "Test progress": "測試進度",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "正在等待探測器執行檢查並回報結果。結果會自動顯示於此。",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}：{{count}}。啟用後會將下方的監測器清單篩選為這些監測器。",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}：{{count}}。正在篩選下方的監測器清單 - 啟用即可移除此篩選。"
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}：{{count}}。正在篩選下方的監測器清單 - 啟用即可移除此篩選。",
+  "Switch language: {{language}}": "切換語言：{{language}}",
+  "Invite Team Member": "邀請團隊成員",
+  "to open in new tab": "在新分頁中開啟",
+  "Search projects…": "搜尋專案…",
+  "You're all caught up": "已全部處理完畢",
+  "No active incidents, alerts, or pending items.": "沒有作用中的事件、警示或待處理項目。",
+  "Notification settings": "通知設定"
 }

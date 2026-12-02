@@ -63165,7 +63165,10 @@
       "systemTheme": "Zum System-Design wechseln",
       "signOut": "Abmelden",
       "myOnCallPolicies": "Meine Bereitschaftsrichtlinien",
-      "projectInvitations": "Projekteinladungen"
+      "projectInvitations": "Projekteinladungen",
+      "themeLight": "Design: Hell",
+      "themeDark": "Design: Dunkel",
+      "themeSystem": "Design: System"
     },
     "categories": {
       "account": "Konto",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Ungelöste Ausnahmen anzeigen",
     "aiInsightsNewOne": "{{count}} Neuer KI-Einblick",
     "aiInsightsNewOther": "{{count}} Neue KI-Einblicke",
-    "aiInsightsTooltip": "Neue KI-Einblicke anzeigen"
+    "aiInsightsTooltip": "Neue KI-Einblicke anzeigen",
+    "quickCreate": "Schnell erstellen"
   },
   "health insurance numbers": "Krankenversicherungsnummern",
   "healthy": "fehlerfrei",
@@ -70882,5 +70886,12 @@
   "Test progress": "Testfortschritt",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Warten darauf, dass die Sonde die Prüfung ausführt und das Ergebnis meldet. Die Ergebnisse erscheinen hier automatisch.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktivieren, um die Monitorliste unten auf diese Monitore zu filtern.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Die Monitorliste unten wird gefiltert – aktivieren, um diesen Filter zu entfernen."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Die Monitorliste unten wird gefiltert – aktivieren, um diesen Filter zu entfernen.",
+  "Switch language: {{language}}": "Sprache wechseln: {{language}}",
+  "Invite Team Member": "Teammitglied einladen",
+  "to open in new tab": "in neuem Tab öffnen",
+  "Search projects…": "Projekte durchsuchen…",
+  "You're all caught up": "Alles erledigt",
+  "No active incidents, alerts, or pending items.": "Keine aktiven Vorfälle, Warnungen oder ausstehenden Elemente.",
+  "Notification settings": "Benachrichtigungseinstellungen"
 }

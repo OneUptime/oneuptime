@@ -63165,7 +63165,10 @@
       "systemTheme": "切换到系统主题",
       "signOut": "退出登录",
       "myOnCallPolicies": "我的值班策略",
-      "projectInvitations": "项目邀请"
+      "projectInvitations": "项目邀请",
+      "themeLight": "主题：浅色",
+      "themeDark": "主题：深色",
+      "themeSystem": "主题：系统"
     },
     "categories": {
       "account": "账户",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "查看未解决的异常",
     "aiInsightsNewOne": "{{count}} 条新的 AI 洞察",
     "aiInsightsNewOther": "{{count}} 条新的 AI 洞察",
-    "aiInsightsTooltip": "查看新的 AI 洞察"
+    "aiInsightsTooltip": "查看新的 AI 洞察",
+    "quickCreate": "快速创建"
   },
   "health insurance numbers": "健康保险号码",
   "healthy": "健康",
@@ -70882,5 +70886,12 @@
   "Test progress": "测试进度",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "正在等待探测器执行检查并返回结果。结果将自动显示在此处。",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}：{{count}}。激活后将下方的监视器列表筛选为这些监视器。",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}：{{count}}。正在筛选下方的监视器列表 - 激活即可移除此筛选。"
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}：{{count}}。正在筛选下方的监视器列表 - 激活即可移除此筛选。",
+  "Switch language: {{language}}": "切换语言：{{language}}",
+  "Invite Team Member": "邀请团队成员",
+  "to open in new tab": "在新标签页中打开",
+  "Search projects…": "搜索项目…",
+  "You're all caught up": "已全部处理完毕",
+  "No active incidents, alerts, or pending items.": "没有活跃的事件、警报或待处理项目。",
+  "Notification settings": "通知设置"
 }

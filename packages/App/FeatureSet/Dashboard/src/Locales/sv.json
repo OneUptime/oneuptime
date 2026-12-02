@@ -63165,7 +63165,10 @@
       "systemTheme": "Byt till systemets tema",
       "signOut": "Logga ut",
       "myOnCallPolicies": "Mina jourpolicyer",
-      "projectInvitations": "Projektinbjudningar"
+      "projectInvitations": "Projektinbjudningar",
+      "themeLight": "Tema: Ljust",
+      "themeDark": "Tema: Mörkt",
+      "themeSystem": "Tema: System"
     },
     "categories": {
       "account": "Konto",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Visa olösta undantag",
     "aiInsightsNewOne": "{{count}} Ny AI-insikt",
     "aiInsightsNewOther": "{{count}} Nya AI-insikter",
-    "aiInsightsTooltip": "Visa nya AI-insikter"
+    "aiInsightsTooltip": "Visa nya AI-insikter",
+    "quickCreate": "Snabbskapa"
   },
   "health insurance numbers": "sjukförsäkringsnummer",
   "healthy": "frisk",
@@ -70882,5 +70886,12 @@
   "Test progress": "Testförlopp",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Väntar på att sonden ska köra kontrollen och rapportera tillbaka. Resultaten visas här automatiskt.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktivera för att filtrera monitorlistan nedan till dessa monitorer.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlistan nedan filtreras — aktivera för att ta bort filtret."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlistan nedan filtreras — aktivera för att ta bort filtret.",
+  "Switch language: {{language}}": "Byt språk: {{language}}",
+  "Invite Team Member": "Bjud in teammedlem",
+  "to open in new tab": "för att öppna i ny flik",
+  "Search projects…": "Sök projekt…",
+  "You're all caught up": "Allt är klart",
+  "No active incidents, alerts, or pending items.": "Inga aktiva incidenter, larm eller väntande objekt.",
+  "Notification settings": "Aviseringsinställningar"
 }

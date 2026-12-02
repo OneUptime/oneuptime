@@ -63165,7 +63165,10 @@
       "systemTheme": "Overschakelen naar systeemthema",
       "signOut": "Afmelden",
       "myOnCallPolicies": "Mijn bereikbaarheidsbeleid",
-      "projectInvitations": "Projectuitnodigingen"
+      "projectInvitations": "Projectuitnodigingen",
+      "themeLight": "Thema: Licht",
+      "themeDark": "Thema: Donker",
+      "themeSystem": "Thema: Systeem"
     },
     "categories": {
       "account": "Account",
@@ -63811,7 +63814,8 @@
     "unresolvedExceptionsTooltip": "Onopgeloste uitzonderingen bekijken",
     "aiInsightsNewOne": "{{count}} Nieuw AI-inzicht",
     "aiInsightsNewOther": "{{count}} Nieuwe AI-inzichten",
-    "aiInsightsTooltip": "Nieuwe AI-inzichten bekijken"
+    "aiInsightsTooltip": "Nieuwe AI-inzichten bekijken",
+    "quickCreate": "Snel aanmaken"
   },
   "health insurance numbers": "zorgverzekeringsnummers",
   "healthy": "gezond",
@@ -70882,5 +70886,12 @@
   "Test progress": "Testvoortgang",
   "Waiting for the probe to run the check and report back. Results appear here automatically.": "Wachten tot de sonde de controle uitvoert en terugmeldt. De resultaten verschijnen hier automatisch.",
   "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Activeer om de monitorlijst hieronder op deze monitoren te filteren.",
-  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. De monitorlijst hieronder wordt gefilterd — activeer om dit filter te verwijderen."
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. De monitorlijst hieronder wordt gefilterd — activeer om dit filter te verwijderen.",
+  "Switch language: {{language}}": "Taal wijzigen: {{language}}",
+  "Invite Team Member": "Teamlid uitnodigen",
+  "to open in new tab": "om in een nieuw tabblad te openen",
+  "Search projects…": "Projecten zoeken…",
+  "You're all caught up": "Je bent helemaal bij",
+  "No active incidents, alerts, or pending items.": "Geen actieve incidenten, waarschuwingen of openstaande items.",
+  "Notification settings": "Meldingsinstellingen"
 }
