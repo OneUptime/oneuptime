@@ -42,6 +42,7 @@ import Form from "../../../Models/DatabaseModels/Form";
 import FormSubmission from "../../../Models/DatabaseModels/FormSubmission";
 import Incident from "../../../Models/DatabaseModels/Incident";
 import CustomFieldType from "../../../Types/CustomField/CustomFieldType";
+import Email from "../../../Types/Email";
 import {
   FormField,
   FormFieldSource,
@@ -51,7 +52,7 @@ import {
 import { FormRecordOption } from "../../../Types/Form/FormPublic";
 import { FormTargetOptionsSource } from "../../../Types/Form/FormTargetCatalog";
 import FormTargetType from "../../../Types/Form/FormTargetType";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Permission from "../../../Types/Permission";
 import { createTranslator, Translator } from "../../../Types/Translator";
@@ -140,8 +141,12 @@ function makeSubmission(options: {
 }): FormSubmission {
   const sub: FormSubmission = new FormSubmission();
   sub._id = options.id;
-  sub.submitterName = options.name;
-  sub.submitterEmail = options.email;
+  if (options.name !== undefined) {
+    sub.submitterName = options.name;
+  }
+  if (options.email !== undefined) {
+    sub.submitterEmail = new Email(options.email);
+  }
   sub.createdAt = options.createdAt;
   if (options.incidentNumber !== undefined) {
     const incident: Incident = new Incident();
@@ -239,7 +244,7 @@ describe("QuestionCard adaptive Conditional Visibility picker & collapsed previe
   });
 
   test("collapsed conditional card shows human-readable rule preview & stored ObjectID matches isFormFieldVisible", () => {
-    const translator: Translator = createTranslator({ language: "en" });
+    const translator: Translator = createTranslator(undefined, "en");
     const severityField: FormField = makeSeverityField();
     const serviceField: FormField = makeDropdownField();
     const boolField: FormField = makeBooleanField();
@@ -425,7 +430,7 @@ describe("FormSubmissionsTable Answers Modal, Stepping, Copy & CSV Export", () =
   ];
 
   test("flattens dynamic question labels into CSV columns safely and formats copy text", () => {
-    const translator: Translator = createTranslator({ language: "en" });
+    const translator: Translator = createTranslator(undefined, "en");
 
     const csv: string = buildFormSubmissionsAnswersCsv({
       submissions,
@@ -456,7 +461,7 @@ describe("FormSubmissionsTable Answers Modal, Stepping, Copy & CSV Export", () =
   test("FormSubmissionAnswersModal shows metadata header, copies answers, and steps with buttons & arrow keys", async () => {
     const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
 
     goTo(`/dashboard/${PROJECT_ID}/forms/${FORM_ID}/submissions`);
 
@@ -607,7 +612,7 @@ describe("FormShareEmbedSection & FormPreviewModal viewport toggle", () => {
     jest.spyOn(QRCodeLoader, "loadQRCodeImage").mockResolvedValue(fakeDataUrl);
     const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
 
     const createObjectUrlSpy: Mock = jest
       .fn()
@@ -722,14 +727,23 @@ describe("FormBuilder delete Undo toast (with dependent warning) & Cmd+S shortcu
     form._id = FORM_ID;
     form.name = "Report Outage";
     form.targetType = FormTargetType.Incident;
-    form.fields = [severityField, dependentField];
+    form.fields = [severityField, dependentField] as unknown as JSONArray;
 
     jest.spyOn(ModelAPI, "getItem").mockResolvedValue(form as never);
-    let savedPayload: JSONObject | null = null;
+    const captured: {
+      savedPayload: JSONObject | null;
+      lastToast: {
+        title: string;
+        options?: ToastOptions | undefined;
+      } | null;
+    } = {
+      savedPayload: null,
+      lastToast: null,
+    };
     jest.spyOn(ModelAPI, "updateById").mockImplementation((async (args: {
       data: JSONObject;
     }) => {
-      savedPayload = args.data;
+      captured.savedPayload = args.data;
       return {} as never;
     }) as unknown as typeof ModelAPI.updateById);
 
@@ -740,14 +754,10 @@ describe("FormBuilder delete Undo toast (with dependent warning) & Cmd+S shortcu
         RECORD_OPTIONS[FormTargetOptionsSource.IncidentSeverity]!,
       );
 
-    let lastToast: {
-      title: string;
-      options?: ToastOptions | undefined;
-    } | null = null;
     jest
       .spyOn(Toast, "info")
       .mockImplementation((title: string, options?: ToastOptions) => {
-        lastToast = { title, options };
+        captured.lastToast = { title, options };
         return "form-undo-toast";
       });
 
@@ -783,15 +793,15 @@ describe("FormBuilder delete Undo toast (with dependent warning) & Cmd+S shortcu
         `form-question-conditional-badge-${dependentField.id}`,
       ),
     ).not.toBeInTheDocument();
-    expect(lastToast?.title).toBe("Question removed");
-    expect(lastToast?.options?.description).toBe(
+    expect(captured.lastToast?.title).toBe("Question removed");
+    expect(captured.lastToast?.options?.description).toBe(
       "Conditional visibility was cleared on 1 dependent question.",
     );
-    expect(lastToast?.options?.action?.title).toBe("Undo");
+    expect(captured.lastToast?.options?.action?.title).toBe("Undo");
 
     // Click Undo -> restores BOTH the controlling question AND the dependent conditional badge!
     act(() => {
-      lastToast?.options?.action?.onClick();
+      captured.lastToast?.options?.action?.onClick();
     });
 
     expect(
@@ -813,8 +823,10 @@ describe("FormBuilder delete Undo toast (with dependent warning) & Cmd+S shortcu
     fireEvent.keyDown(window, { key: "s", metaKey: true });
 
     await waitFor(() => {
-      expect(savedPayload).not.toBeNull();
+      expect(captured.savedPayload).not.toBeNull();
     });
-    expect((savedPayload?.["fields"] as Array<FormField>).length).toBe(3);
+    expect(
+      (captured.savedPayload?.["fields"] as unknown as Array<FormField>).length,
+    ).toBe(3);
   });
 });

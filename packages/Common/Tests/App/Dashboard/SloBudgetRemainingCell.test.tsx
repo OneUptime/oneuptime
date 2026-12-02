@@ -11,9 +11,9 @@ import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelOb
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import Column from "../../../UI/Components/ModelTable/Column";
 
-function makeSlo(
-  overrides: Partial<ServiceLevelObjective>,
-): ServiceLevelObjective {
+function makeSlo(overrides: {
+  [K in keyof ServiceLevelObjective]?: ServiceLevelObjective[K] | undefined;
+}): ServiceLevelObjective {
   return Object.assign(new ServiceLevelObjective(), {
     _id: "0193c0de-5555-4aaa-8bbb-000000000201",
     name: "Checkout API Availability",
@@ -159,13 +159,7 @@ describe("SloBudgetRemainingCell and inline SLO list budget bars (#11993)", () =
       errorBudgetTotalEvents: true,
     });
 
-    const columns: Array<Column<ServiceLevelObjective>> = getSloTableColumns({
-      getOwnersForResource: () => {
-        return [];
-      },
-      isLoadingOwners: false,
-      isArchivedView: false,
-    });
+    const columns: Array<Column<ServiceLevelObjective>> = getSloTableColumns();
 
     const budgetColumn: Column<ServiceLevelObjective> | undefined =
       columns.find((column: Column<ServiceLevelObjective>): boolean => {

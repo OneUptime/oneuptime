@@ -575,7 +575,7 @@ describe("AI insight detail — human actions", () => {
   });
 
   test("Ask AI button opens the Ask AI panel in context", async () => {
-    const dispatchSpy: jest.SpyInstance = jest.spyOn(
+    const dispatchSpy: ReturnType<typeof jest.spyOn> = jest.spyOn(
       GlobalEvents,
       "dispatchEvent",
     );

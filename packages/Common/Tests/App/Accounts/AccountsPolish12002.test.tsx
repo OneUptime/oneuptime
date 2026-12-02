@@ -39,10 +39,11 @@ import AccountsFooter from "../../../../App/FeatureSet/Accounts/src/Components/F
 import i18n from "../../../../App/FeatureSet/Accounts/src/Utils/i18n";
 
 jest.mock("../../../UI/Config", () => {
-  const URLClass: typeof import("../../../Types/API/URL").default =
-    jest.requireActual<typeof import("../../../Types/API/URL")>(
+  const URLClass: typeof import("../../../Types/API/URL").default = (
+    jest.requireActual(
       "../../../Types/API/URL",
-    ).default;
+    ) as typeof import("../../../Types/API/URL")
+  ).default;
   const host: string = "https://oneuptime.test";
   return {
     __esModule: true,

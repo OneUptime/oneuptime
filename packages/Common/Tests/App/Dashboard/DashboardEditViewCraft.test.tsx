@@ -179,12 +179,34 @@ beforeEach(() => {
   LeaveGuard.reset();
   UnsavedChanges.reset();
   jest.spyOn(Toast, "success").mockImplementation(() => {
-    return undefined;
+    return "";
   });
   jest.spyOn(Toast, "error").mockImplementation(() => {
-    return undefined;
+    return "";
   });
 });
+
+function makeShortcutKeyEvent(opts: {
+  key: string;
+  metaKey: boolean;
+  ctrlKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+  target: EventTarget | null;
+}): KeyboardEvent {
+  const event: KeyboardEvent = new KeyboardEvent("keydown", {
+    key: opts.key,
+    metaKey: opts.metaKey,
+    ctrlKey: opts.ctrlKey,
+    shiftKey: opts.shiftKey,
+    altKey: opts.altKey,
+  });
+  Object.defineProperty(event, "target", {
+    value: opts.target,
+    configurable: true,
+  });
+  return event;
+}
 
 afterEach(() => {
   cleanup();
@@ -195,69 +217,81 @@ afterEach(() => {
 describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
   test("maps Cmd/Ctrl+S to save, Cmd/Ctrl+D to duplicate, and Delete/Backspace to delete", () => {
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "s",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "s",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("save");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "S",
-        metaKey: false,
-        ctrlKey: true,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "S",
+          metaKey: false,
+          ctrlKey: true,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("save");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "d",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "d",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("duplicate");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "D",
-        metaKey: false,
-        ctrlKey: true,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "D",
+          metaKey: false,
+          ctrlKey: true,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("duplicate");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Delete",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Delete",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("delete");
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Backspace",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: null,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Backspace",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: null,
+        }),
+      ),
     ).toBe("delete");
   });
 
@@ -272,25 +306,29 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
 
     for (const target of [input, textarea, editable]) {
       expect(
-        getDashboardHistoryShortcutAction({
-          key: "Backspace",
-          metaKey: false,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          target,
-        }),
+        getDashboardHistoryShortcutAction(
+          makeShortcutKeyEvent({
+            key: "Backspace",
+            metaKey: false,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            target,
+          }),
+        ),
       ).toBeNull();
 
       expect(
-        getDashboardHistoryShortcutAction({
-          key: "d",
-          metaKey: true,
-          ctrlKey: false,
-          shiftKey: false,
-          altKey: false,
-          target,
-        }),
+        getDashboardHistoryShortcutAction(
+          makeShortcutKeyEvent({
+            key: "d",
+            metaKey: true,
+            ctrlKey: false,
+            shiftKey: false,
+            altKey: false,
+            target,
+          }),
+        ),
       ).toBeNull();
     }
 
@@ -301,38 +339,44 @@ describe("DashboardHistoryShortcuts extended edit shortcuts", () => {
     document.body.appendChild(dialog);
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Delete",
-        metaKey: false,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: document.body,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Delete",
+          metaKey: false,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: document.body,
+        }),
+      ),
     ).toBeNull();
 
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "d",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: document.body,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "d",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: document.body,
+        }),
+      ),
     ).toBeNull();
 
     // Modified Delete/Backspace is also ignored.
     dialog.remove();
     expect(
-      getDashboardHistoryShortcutAction({
-        key: "Backspace",
-        metaKey: true,
-        ctrlKey: false,
-        shiftKey: false,
-        altKey: false,
-        target: document.body,
-      }),
+      getDashboardHistoryShortcutAction(
+        makeShortcutKeyEvent({
+          key: "Backspace",
+          metaKey: true,
+          ctrlKey: false,
+          shiftKey: false,
+          altKey: false,
+          target: document.body,
+        }),
+      ),
     ).toBeNull();
 
     input.remove();
@@ -385,10 +429,22 @@ describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", (
     render(
       <div onPointerDown={onParentPointerDown}>
         <DashboardBaseComponentElement
+          key={widget.componentId.toString()}
           componentId={widget.componentId}
           dashboardViewConfig={config}
           isEditMode={true}
           isSelected={true}
+          onComponentUpdate={() => {}}
+          totalCurrentDashboardWidthInPx={1200}
+          dashboardCanvasTopInPx={0}
+          dashboardCanvasLeftInPx={0}
+          dashboardCanvasWidthInPx={1200}
+          dashboardCanvasHeightInPx={800}
+          metricTypes={[]}
+          dndActiveMode={null}
+          isAnyGestureActive={false}
+          onMovePointerDown={() => {}}
+          onResizePointerDown={() => {}}
           onClick={onSelect}
           onEditWidgetClick={onEdit}
           onDuplicateWidgetClick={onDuplicate}
@@ -396,7 +452,6 @@ describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", (
           dashboardStartAndEndDate={RANGE}
           dashboardComponentWidthInPx={400}
           dashboardComponentHeightInPx={200}
-          metrics={{ metricTypes: [], telemetryAttributes: [] }}
           refreshTick={0}
         />
       </div>,
@@ -438,17 +493,28 @@ describe("DashboardBaseComponent drag-bar Duplicate and Delete quick actions", (
 
     render(
       <DashboardBaseComponentElement
+        key={widget.componentId.toString()}
         componentId={widget.componentId}
         dashboardViewConfig={config}
         isEditMode={false}
         isSelected={false}
+        onComponentUpdate={() => {}}
+        totalCurrentDashboardWidthInPx={1200}
+        dashboardCanvasTopInPx={0}
+        dashboardCanvasLeftInPx={0}
+        dashboardCanvasWidthInPx={1200}
+        dashboardCanvasHeightInPx={800}
+        metricTypes={[]}
+        dndActiveMode={null}
+        isAnyGestureActive={false}
+        onMovePointerDown={() => {}}
+        onResizePointerDown={() => {}}
         onClick={() => {}}
         onDuplicateWidgetClick={() => {}}
         onDeleteWidgetClick={() => {}}
         dashboardStartAndEndDate={RANGE}
         dashboardComponentWidthInPx={400}
         dashboardComponentHeightInPx={200}
-        metrics={{ metricTypes: [], telemetryAttributes: [] }}
         refreshTick={0}
       />,
     );

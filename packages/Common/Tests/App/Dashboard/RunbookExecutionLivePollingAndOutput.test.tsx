@@ -27,6 +27,8 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Runbook/RunbookDuration";
 import ExecutionView from "../../../../App/FeatureSet/Dashboard/src/Pages/Runbook/View/ExecutionView";
 import RunbookExecution from "../../../Models/DatabaseModels/RunbookExecution";
+import Route from "../../../Types/API/Route";
+import { JSONArray } from "../../../Types/JSON";
 import RunbookExecutionStatus from "../../../Types/Runbook/RunbookExecutionStatus";
 import { RunbookStepExecutionState } from "../../../Types/Runbook/RunbookStepExecution";
 import RunbookStepExecutionStatus from "../../../Types/Runbook/RunbookStepExecutionStatus";
@@ -61,9 +63,13 @@ function makeExecution(options: {
   const execution: RunbookExecution = new RunbookExecution();
   execution._id = EXECUTION_ID;
   execution.status = options.status;
-  execution.startedAt = options.startedAt;
-  execution.completedAt = options.completedAt;
-  execution.stepExecutions = options.stepExecutions || [
+  if (options.startedAt !== undefined) {
+    execution.startedAt = options.startedAt;
+  }
+  if (options.completedAt !== undefined) {
+    execution.completedAt = options.completedAt;
+  }
+  execution.stepExecutions = (options.stepExecutions || [
     {
       step: {
         id: "step-1",
@@ -75,7 +81,7 @@ function makeExecution(options: {
       status: RunbookStepExecutionStatus.Running,
       startedAt: new Date(NOW.getTime() - 4_500).toISOString(),
     },
-  ];
+  ]) as unknown as JSONArray;
   return execution;
 }
 
@@ -142,7 +148,7 @@ describe("RunbookDuration helpers", () => {
   test("computes non-negative durations and formats in reader's language", () => {
     const start: string = "2026-10-27T10:00:00.000Z";
     const end: string = "2026-10-27T10:02:15.000Z";
-    const translator: Translator = createTranslator({ language: "en" });
+    const translator: Translator = createTranslator(undefined, "en");
 
     expect(getDurationBetweenMs(start, end)).toBe(135_000);
     expect(getDurationBetweenMs(end, start)).toBeNull();
@@ -171,7 +177,11 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
 
     render(
       <MemoryRouter>
-        <ExecutionView pageRoute={{} as never} />
+        <ExecutionView
+          pageRoute={new Route("/runbooks/executions")}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
       </MemoryRouter>,
     );
 
@@ -237,7 +247,11 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
 
     render(
       <MemoryRouter>
-        <ExecutionView pageRoute={{} as never} />
+        <ExecutionView
+          pageRoute={new Route("/runbooks/executions")}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
       </MemoryRouter>,
     );
 
@@ -262,7 +276,7 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
   test("shows per-step duration pills, retains total elapsed duration after completion, and copies terminal & AI outputs", async () => {
     const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
 
     const execution: RunbookExecution = makeExecution({
       status: RunbookExecutionStatus.Completed,
@@ -304,7 +318,11 @@ describe("ExecutionView adaptive polling, durations and output copy", () => {
 
     render(
       <MemoryRouter>
-        <ExecutionView pageRoute={{} as never} />
+        <ExecutionView
+          pageRoute={new Route("/runbooks/executions")}
+          currentProject={null}
+          hasPaymentMethod={true}
+        />
       </MemoryRouter>,
     );
 

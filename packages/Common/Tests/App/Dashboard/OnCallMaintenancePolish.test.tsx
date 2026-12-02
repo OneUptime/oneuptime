@@ -228,7 +228,6 @@ describe("LayersPreview actionable calendar shift popovers (issue #11994)", () =
         allLayerUsers={{
           [LAYER_ID]: [makeLayerUser(alice, 1), makeLayerUser(bob, 2)],
         }}
-        showField={true}
         timezone="UTC"
       />,
     );

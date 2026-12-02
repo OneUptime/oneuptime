@@ -695,7 +695,7 @@ describe("Hero Test Monitor CTA and automated quick actions (#11993)", () => {
   });
 
   test("Pause Monitoring asks for confirmation, writes disableActiveMonitoring=true, and notifies onStatusChanged", async () => {
-    const updateSpy: MockFunction = getJestSpyOn(
+    const updateSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
       ModelAPI,
       "updateById",
     ).mockResolvedValue(undefined as never);
@@ -733,7 +733,7 @@ describe("Hero Test Monitor CTA and automated quick actions (#11993)", () => {
   });
 
   test("Resume Monitoring immediately writes disableActiveMonitoring=false and notifies onStatusChanged", async () => {
-    const updateSpy: MockFunction = getJestSpyOn(
+    const updateSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
       ModelAPI,
       "updateById",
     ).mockResolvedValue(undefined as never);
@@ -764,7 +764,7 @@ describe("Hero Test Monitor CTA and automated quick actions (#11993)", () => {
   });
 
   test("Declare Incident navigates to the incident create page pre-filled with monitorId, and Edit Criteria opens Criteria settings", () => {
-    const navigateSpy: MockFunction = getJestSpyOn(
+    const navigateSpy: ReturnType<typeof getJestSpyOn> = getJestSpyOn(
       Navigation,
       "navigate",
     ).mockImplementation(() => {});

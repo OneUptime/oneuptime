@@ -26,10 +26,11 @@ import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Runbook from "../../../Models/DatabaseModels/Runbook";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import Route from "../../../Types/API/Route";
-import { JSONObject } from "../../../Types/JSON";
+import { JSONArray, JSONObject } from "../../../Types/JSON";
 import Permission from "../../../Types/Permission";
 import { RunbookStep } from "../../../Types/Runbook/RunbookStep";
 import RunbookStepType from "../../../Types/Runbook/RunbookStepType";
+import { RunbookVariableScope } from "../../../Types/Runbook/RunbookVariableReference";
 import {
   RunbookVariableChoice,
   RunbookVariableChoices,
@@ -54,6 +55,7 @@ function makeInitialSteps(): Array<RunbookStep> {
       title: "Check nginx",
       config: {
         script: "echo custom-user-script",
+        agentId: "",
       },
     },
     {
@@ -61,9 +63,8 @@ function makeInitialSteps(): Array<RunbookStep> {
       order: 1,
       type: RunbookStepType.Manual,
       title: "Confirm recovery",
-      config: {
-        instructions: "Verify traffic is healthy.",
-      },
+      description: "Verify traffic is healthy.",
+      config: {},
     },
   ];
 }
@@ -139,7 +140,7 @@ beforeEach(() => {
     const runbook: Runbook = new Runbook();
     runbook._id = RUNBOOK_ID;
     runbook.isEnabled = true;
-    runbook.steps = mockSteps;
+    runbook.steps = mockSteps as unknown as JSONArray;
     return runbook;
   }) as unknown as typeof ModelAPI.getItem);
 
@@ -373,17 +374,18 @@ describe("RunbookVariableChips expand, filter and click-to-insert", () => {
     (_: unknown, idx: number): RunbookVariableChoice => {
       return {
         name: `VAR_${idx + 1}`,
-        scope: "global",
+        scope: RunbookVariableScope.Global,
         isSecret: false,
         reference: `{{global.variables.VAR_${idx + 1}}}`,
+        runnerIds: [],
+        isAvailableToGlobalRunners: true,
       };
     },
   );
 
   const choices: RunbookVariableChoices = {
     variables: manyVariables,
-    canReadGlobal: true,
-    canReadLocal: true,
+    isReadable: true,
   };
 
   test("expands +N more with filter box and inserts reference when onInsert is provided", () => {
@@ -436,7 +438,7 @@ describe("RunbookVariableChips expand, filter and click-to-insert", () => {
   test("falls back to Clipboard.copyToClipboard when onInsert is omitted", async () => {
     const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
-      .mockResolvedValue(undefined);
+      .mockResolvedValue(true);
 
     render(
       <RunbookVariableChips choices={choices} dataTestId="test-vars-copy" />,

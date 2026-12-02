@@ -30,6 +30,7 @@ import AIInsightStatus from "../../../Types/AI/AIInsightStatus";
 import AIInsightType from "../../../Types/AI/AIInsightType";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
+import Route from "../../../Types/API/Route";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import API from "../../../UI/Utils/API/API";
@@ -75,7 +76,9 @@ function buildInsight(options: {
   insight.insightType = AIInsightType.TraceLatencyRegression;
   insight.severity = AIInsightSeverity.High;
   insight.status = options.status || AIInsightStatus.ActionRequired;
-  insight.humanVerdict = options.verdict;
+  if (options.verdict !== undefined) {
+    insight.humanVerdict = options.verdict;
+  }
   insight.occurrenceCount = options.index + 2;
   insight.firstSeenAt = new Date("2026-10-01T00:00:00.000Z");
   insight.lastSeenAt = new Date("2026-10-08T11:48:00.000Z");
@@ -88,7 +91,11 @@ let failInsightIds: Set<string> = new Set();
 function renderInbox(): void {
   render(
     <MemoryRouter>
-      <AIInsightsPage {...({} as never)} />
+      <AIInsightsPage
+        pageRoute={new Route("/ai/insights")}
+        currentProject={null}
+        hasPaymentMethod={true}
+      />
     </MemoryRouter>,
   );
 }

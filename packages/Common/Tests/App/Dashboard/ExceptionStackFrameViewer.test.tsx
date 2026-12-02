@@ -447,7 +447,7 @@ describe("StackFrameViewer", () => {
   });
 
   test("copies the source-map-resolved stack trace by default and offers Copy raw when resolved frames exist", async () => {
-    const copySpy: SpyInstance = jest
+    const copySpy: SpyInstance<typeof Clipboard.copyToClipboard> = jest
       .spyOn(Clipboard, "copyToClipboard")
       .mockResolvedValue(true);
 

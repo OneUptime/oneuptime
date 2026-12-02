@@ -135,6 +135,7 @@ jest.mock(
     return {
       __esModule: true,
       default: (props: {
+        value: RangeStartAndEndDateTime;
         onChange: (value: RangeStartAndEndDateTime) => void;
       }): React.ReactElement => {
         return (
