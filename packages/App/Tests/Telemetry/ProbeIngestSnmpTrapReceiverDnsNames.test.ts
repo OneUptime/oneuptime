@@ -259,6 +259,8 @@ beforeEach(() => {
 afterEach(() => {
   jest.restoreAllMocks();
   jest.clearAllMocks();
+  // Each test's users from its own read, not another test's shared one.
+  SnmpTrapReceiverUsers.clearSharedUsers();
 });
 
 describe("on a global probe serving Acme and Globex", () => {

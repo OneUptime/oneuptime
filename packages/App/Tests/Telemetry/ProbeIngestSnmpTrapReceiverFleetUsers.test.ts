@@ -17,6 +17,7 @@ import NetworkSnmpCredentialProfileService from "Common/Server/Services/NetworkS
 import ProbeService from "Common/Server/Services/ProbeService";
 import DnsResolutionCache from "Common/Server/Utils/Monitor/DnsResolutionCache";
 import NetworkDeviceHydrationUtil from "Common/Server/Utils/Monitor/NetworkDeviceHydrationUtil";
+import SnmpTrapReceiverUsers from "Common/Server/Utils/Monitor/SnmpTrapReceiverUsers";
 import Response from "Common/Server/Utils/Response";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
@@ -183,6 +184,8 @@ afterEach(() => {
   responseUtil.sendJsonObjectResponse.mockReset();
   internals.dnsCache = productionCache;
   NetworkDeviceHydrationUtil.clearSourceMatchCache();
+  // Each test's users read afresh, not from another test's shared read.
+  SnmpTrapReceiverUsers.clearSharedUsers();
 });
 
 // The users the route hands back for one report from the probe.
@@ -237,10 +240,18 @@ describe("the users a probe is handed back", () => {
   });
 
   test("every thirty seconds from the cache: the name is not asked again", async () => {
-    await handedBack();
-    await handedBack();
-    await handedBack();
+    /*
+     * Thirty seconds apart, past the twenty a read of the users is shared
+     * for: each report reads them again, and the name comes from the cache.
+     */
+    for (let report: number = 0; report < 3; report++) {
+      SnmpTrapReceiverUsers.clearSharedUsers();
+      await handedBack();
+    }
 
+    expect(
+      NetworkDeviceService.findDeviceIdsWithSnmpV3OnProbe,
+    ).toHaveBeenCalledTimes(3);
     expect(asked).toEqual([FLEET_ACME_EDGE_SWITCH.hostname]);
   });
 

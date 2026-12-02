@@ -29,9 +29,13 @@ import logger from "Common/Server/Utils/Logger";
  *     and the SNMPv3 traps it refused;
  *   - OneUptime answers with the SNMPv3 users of the devices assigned to
  *     the probe and of the sites whose Default Probe it is, which replace
- *     the receiver's at once. A credential, a credential profile or a
- *     device's probe changed is taken within a minute, and the receiver
- *     never stops listening for it.
+ *     the receiver's at once. The probe's replicas ask at the same moment
+ *     (the jitter is this probe's and this job's), so OneUptime reads the
+ *     users once for all of them and answers from that read for twenty
+ *     seconds from its start (SnmpTrapReceiverUsersCache). A credential, a
+ *     credential profile or a device's probe changed is still taken within
+ *     a minute - at most twenty seconds until a read that sees it, then the
+ *     next ask - and the receiver never stops listening for it.
  *
  * When the answer does not come, the receiver keeps the users it has: a
  * server that cannot be reached for a while must not start refusing every
