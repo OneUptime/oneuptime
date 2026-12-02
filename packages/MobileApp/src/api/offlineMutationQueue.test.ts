@@ -242,4 +242,180 @@ describe("offlineMutationQueue", () => {
     expect(getOfflineMutationQueueSnapshot().items).toHaveLength(0);
     expect(await AsyncStorage.getItem(OFFLINE_MUTATION_QUEUE_KEY)).toBeNull();
   });
+
+  test("queues incident and alert episode mutations and invalidates matching timeline and page keys", async () => {
+    setNetworkOnline(false);
+
+    await executeOrQueueMutation(
+      {
+        type: "incident-episode-state-change",
+        projectId: "proj-1",
+        episodeId: "iep-1",
+        incidentStateId: "st-ack",
+        stateName: "Acknowledged",
+      },
+      async () => {
+        return undefined;
+      },
+    );
+    await executeOrQueueMutation(
+      {
+        type: "alert-episode-note",
+        projectId: "proj-1",
+        episodeId: "aep-1",
+        note: "Correlated alert spike",
+      },
+      async () => {
+        return undefined;
+      },
+    );
+    await executeOrQueueMutation(
+      {
+        type: "incident-state-change",
+        projectId: "proj-1",
+        incidentId: "inc-99",
+        incidentStateId: "st-ack",
+        stateName: "Acknowledged",
+      },
+      async () => {
+        return undefined;
+      },
+    );
+
+    const snap: OfflineMutationQueueSnapshot =
+      getOfflineMutationQueueSnapshot();
+    expect(
+      hasPendingMutationForRecord(snap.items, "incident-episode", "iep-1"),
+    ).toBe(true);
+    expect(
+      hasPendingMutationForRecord(snap.items, "alert-episode", "aep-1"),
+    ).toBe(true);
+
+    const client: QueryClient = createTestQueryClient();
+    const invalidateSpy: jest.SpyInstance = jest.spyOn(
+      client,
+      "invalidateQueries",
+    );
+
+    setNetworkOnline(true);
+    await flushOfflineMutationQueue({
+      queryClient: client,
+      executor: async () => {
+        return undefined;
+      },
+    });
+
+    const invalidatedKeys: unknown[] = invalidateSpy.mock.calls.map(
+      (call: unknown[]) => {
+        return (call[0] as { queryKey?: unknown })?.queryKey;
+      },
+    );
+    expect(invalidatedKeys).toContainEqual([
+      "incident-state-timeline",
+      "proj-1",
+      "inc-99",
+    ]);
+    expect(invalidatedKeys).toContainEqual([
+      "incident-episode-state-timeline",
+      "proj-1",
+      "iep-1",
+    ]);
+    expect(invalidatedKeys).toContainEqual([
+      "alert-episode-notes",
+      "proj-1",
+      "aep-1",
+    ]);
+    expect(invalidatedKeys).toContainEqual(["on-call-pass-on"]);
+    expect(invalidatedKeys).toContainEqual(["oncall", "my-pages"]);
+  });
+
+  test("marks waitingToRetry when online flush hits a network error, and clears once retried", async () => {
+    setNetworkOnline(false);
+    await executeOrQueueMutation(
+      {
+        type: "incident-state-change",
+        projectId: "proj-1",
+        incidentId: "inc-retry",
+        incidentStateId: "st-ack",
+        stateName: "Acknowledged",
+      },
+      async () => {
+        return undefined;
+      },
+    );
+
+    setNetworkOnline(true);
+    await flushOfflineMutationQueue({
+      executor: async () => {
+        throw makeAxiosNetworkError();
+      },
+    });
+
+    expect(getOfflineMutationQueueSnapshot().waitingToRetry).toBe(true);
+    expect(getOfflineMutationQueueSnapshot().items).toHaveLength(1);
+
+    await flushOfflineMutationQueue({
+      executor: async () => {
+        return undefined;
+      },
+    });
+
+    expect(getOfflineMutationQueueSnapshot().waitingToRetry).toBe(false);
+    expect(getOfflineMutationQueueSnapshot().items).toHaveLength(0);
+  });
+
+  test("clearing the queue during an in-flight flush does not drop a newer user's queued item", async () => {
+    setNetworkOnline(false);
+    await executeOrQueueMutation(
+      {
+        type: "incident-state-change",
+        projectId: "proj-1",
+        incidentId: "inc-old",
+        incidentStateId: "st-ack",
+        stateName: "Acknowledged",
+      },
+      async () => {
+        return undefined;
+      },
+    );
+
+    let finishOldFlush: () => void = (): void => {
+      return undefined;
+    };
+    const oldFlushGate: Promise<void> = new Promise<void>(
+      (resolve: () => void): void => {
+        finishOldFlush = resolve;
+      },
+    );
+
+    setNetworkOnline(true);
+    const flushing: Promise<void> = flushOfflineMutationQueue({
+      executor: async () => {
+        await oldFlushGate;
+      },
+    });
+
+    // User A signs out mid-flush; User B queues a new item offline.
+    clearOfflineMutationQueue();
+    setNetworkOnline(false);
+    await executeOrQueueMutation(
+      {
+        type: "alert-note",
+        projectId: "proj-2",
+        alertId: "alert-new",
+        note: "User B note",
+      },
+      async () => {
+        return undefined;
+      },
+    );
+
+    finishOldFlush();
+    await flushing;
+
+    const snap: OfflineMutationQueueSnapshot =
+      getOfflineMutationQueueSnapshot();
+    expect(snap.items).toHaveLength(1);
+    expect(snap.items[0]?.payload.type).toBe("alert-note");
+  });
 });

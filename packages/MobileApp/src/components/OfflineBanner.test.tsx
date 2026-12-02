@@ -1,10 +1,29 @@
 import React from "react";
 import { StyleSheet, type TextStyle, type ViewStyle } from "react-native";
-import { render, screen } from "@testing-library/react-native";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react-native";
 import { SafeAreaInsetsContext } from "react-native-safe-area-context";
-import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
+import {
+  describe,
+  expect,
+  test,
+  beforeEach,
+  afterEach,
+  jest,
+} from "@jest/globals";
 import OfflineBanner from "./OfflineBanner";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
+import {
+  clearOfflineMutationQueue,
+  enqueueOfflineMutation,
+  flushOfflineMutationQueue,
+  setNetworkOnline,
+  setOfflineMutationExecutor,
+} from "../api/offlineMutationQueue";
 
 let mockSystemScheme: "light" | "dark" | null = "light";
 
@@ -241,5 +260,52 @@ describe("How the banner is coloured", () => {
     expect(screen.getByText("No internet connection")).toHaveStyle({
       color: darkColors.textInverse,
     });
+  });
+});
+
+describe("Retrying stalled offline sync", () => {
+  afterEach(() => {
+    clearOfflineMutationQueue();
+    setNetworkOnline(true);
+  });
+
+  test("shows a tappable retry banner when a flush pauses on a transient error", async () => {
+    mockNetworkStatus.current = {
+      isConnected: true,
+      isInternetReachable: true,
+    };
+    setNetworkOnline(true);
+    const networkError: Error & { isAxiosError: boolean } = Object.assign(
+      new Error("Network Error"),
+      { isAxiosError: true },
+    );
+    const executor: jest.Mock<() => Promise<void>> = jest
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(networkError)
+      .mockResolvedValueOnce(undefined);
+    setOfflineMutationExecutor(executor);
+
+    await enqueueOfflineMutation({
+      type: "incident-note",
+      projectId: "proj-1",
+      incidentId: "inc-1",
+      note: "Checking logs",
+    });
+
+    await flushOfflineMutationQueue();
+
+    await render(<OfflineBanner />);
+
+    const retryButton: ReturnType<typeof screen.getByRole> = screen.getByRole(
+      "button",
+      { name: /1 queued change.*Tap to retry/i },
+    );
+    expect(screen.getByTestId("offline-retry-banner")).toBeTruthy();
+
+    fireEvent.press(retryButton);
+    await waitFor(() => {
+      expect(executor).toHaveBeenCalledTimes(2);
+    });
+    setOfflineMutationExecutor(null);
   });
 });

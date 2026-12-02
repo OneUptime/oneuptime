@@ -1,5 +1,13 @@
 import { changeIncidentState } from "./incidents";
 import { changeAlertState } from "./alerts";
+import {
+  changeIncidentEpisodeState,
+  createIncidentEpisodeNote,
+} from "./incidentEpisodes";
+import {
+  changeAlertEpisodeState,
+  createAlertEpisodeNote,
+} from "./alertEpisodes";
 import { createIncidentNote } from "./incidentNotes";
 import { createAlertNote } from "./alertNotes";
 import { createIncidentPublicNote } from "./incidentCommander";
@@ -26,6 +34,20 @@ export async function replayOfflineMutationPayload(
         payload.alertStateId,
       );
       return;
+    case "incident-episode-state-change":
+      await changeIncidentEpisodeState(
+        payload.projectId,
+        payload.episodeId,
+        payload.incidentStateId,
+      );
+      return;
+    case "alert-episode-state-change":
+      await changeAlertEpisodeState(
+        payload.projectId,
+        payload.episodeId,
+        payload.alertStateId,
+      );
+      return;
     case "incident-note":
       if (payload.isPublic) {
         await createIncidentPublicNote(
@@ -47,6 +69,20 @@ export async function replayOfflineMutationPayload(
       return;
     case "alert-note":
       await createAlertNote(payload.projectId, payload.alertId, payload.note);
+      return;
+    case "incident-episode-note":
+      await createIncidentEpisodeNote(
+        payload.projectId,
+        payload.episodeId,
+        payload.note,
+      );
+      return;
+    case "alert-episode-note":
+      await createAlertEpisodeNote(
+        payload.projectId,
+        payload.episodeId,
+        payload.note,
+      );
       return;
   }
 }

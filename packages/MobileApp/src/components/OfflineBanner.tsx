@@ -1,13 +1,14 @@
 import React, { useContext, useEffect, useRef } from "react";
-import { View, Text, Animated, Pressable } from "react-native";
+import { View, Animated, Pressable } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import {
   SafeAreaInsetsContext,
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
-import { elevation, typography } from "../theme/tokens";
+import { elevation, spacing } from "../theme/tokens";
 import { useNetworkStatus } from "../hooks/useNetworkStatus";
+import { useReduceMotion } from "../hooks/useReduceMotion";
 import {
   useOfflineMutationQueue,
   type UseOfflineMutationQueueResult,
@@ -17,36 +18,56 @@ import {
   setNetworkOnline,
 } from "../api/offlineMutationQueue";
 import { queryClient } from "../api/queryClient";
+import AppText from "./AppText";
 
 export default function OfflineBanner(): React.JSX.Element | null {
   const { theme } = useTheme();
   const { isConnected, isInternetReachable } = useNetworkStatus();
+  const reduceMotion: boolean = Boolean(useReduceMotion());
   const queue: UseOfflineMutationQueueResult = useOfflineMutationQueue();
   const insets: EdgeInsets | null = useContext(SafeAreaInsetsContext);
-  const slideAnim: Animated.Value = useRef(new Animated.Value(-60)).current;
+  const offscreenOffset: number = -((insets?.top ?? 0) + 80);
+  const slideAnim: Animated.Value = useRef(
+    new Animated.Value(offscreenOffset),
+  ).current;
 
   const isOffline: boolean = !isConnected || isInternetReachable === false;
+  const isWaitingToRetry: boolean =
+    !isOffline &&
+    !queue.isFlushing &&
+    queue.queuedCount > 0 &&
+    queue.waitingToRetry;
   const isSyncing: boolean =
-    !isOffline && (queue.isFlushing || queue.queuedCount > 0);
+    !isOffline &&
+    !isWaitingToRetry &&
+    (queue.isFlushing || queue.queuedCount > 0);
   const hasRejection: boolean =
-    !isOffline && !isSyncing && Boolean(queue.lastRejection);
-  const isVisible: boolean = isOffline || isSyncing || hasRejection;
+    !isOffline &&
+    !isSyncing &&
+    !isWaitingToRetry &&
+    Boolean(queue.lastRejection);
+  const isVisible: boolean =
+    isOffline || isSyncing || isWaitingToRetry || hasRejection;
 
   useEffect(() => {
     setNetworkOnline(!isOffline);
-    if (!isOffline && queue.queuedCount > 0) {
+    if (!isOffline && queue.queuedCount > 0 && !queue.waitingToRetry) {
       void flushOfflineMutationQueue({ queryClient });
     }
-  }, [isOffline, queue.queuedCount]);
+  }, [isOffline, queue.queuedCount, queue.waitingToRetry]);
 
   useEffect(() => {
+    if (reduceMotion) {
+      slideAnim.setValue(isVisible ? 0 : offscreenOffset);
+      return;
+    }
     Animated.spring(slideAnim, {
-      toValue: isVisible ? 0 : -60,
+      toValue: isVisible ? 0 : offscreenOffset,
       useNativeDriver: true,
       tension: 80,
       friction: 12,
     }).start();
-  }, [isVisible, slideAnim]);
+  }, [isVisible, offscreenOffset, reduceMotion, slideAnim]);
 
   if (!isVisible) {
     return null;
@@ -56,15 +77,17 @@ export default function OfflineBanner(): React.JSX.Element | null {
     return (
       <Animated.View
         testID="offline-rejection-banner"
+        accessibilityRole="alert"
+        accessibilityLiveRegion="assertive"
         style={{
           position: "absolute",
           top: 0,
           left: 0,
           right: 0,
           zIndex: 100,
-          paddingTop: (insets?.top ?? 0) + 8,
-          paddingBottom: 10,
-          paddingHorizontal: 16,
+          paddingTop: (insets?.top ?? 0) + spacing.sm,
+          paddingBottom: spacing.sm + 2,
+          paddingHorizontal: spacing.lg,
           backgroundColor: theme.colors.statusError,
           transform: [{ translateY: slideAnim }],
           ...elevation("raised", theme.dark),
@@ -72,30 +95,88 @@ export default function OfflineBanner(): React.JSX.Element | null {
       >
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Dismiss sync error"
+          accessibilityLabel={`Dismiss sync error: ${queue.lastRejection.label}`}
+          accessibilityHint="Double tap to dismiss this notice"
           onPress={queue.dismissRejection}
           style={{
             flexDirection: "row",
             alignItems: "center",
             justifyContent: "center",
+            gap: spacing.sm,
           }}
         >
           <Ionicons
             name="alert-circle-outline"
             size={16}
             color={theme.colors.textInverse}
-            style={{ marginRight: 8 }}
           />
-          <Text
-            style={{
-              ...typography.subhead,
-              fontWeight: "600",
-              color: theme.colors.textInverse,
-              flexShrink: 1,
-            }}
+          <AppText
+            variant="subhead"
+            weight="600"
+            color={theme.colors.textInverse}
+            style={{ flexShrink: 1 }}
           >
             {`${queue.lastRejection.label}: ${queue.lastRejection.message}`}
-          </Text>
+          </AppText>
+          <Ionicons
+            name="close-outline"
+            size={18}
+            color={theme.colors.textInverse}
+          />
+        </Pressable>
+      </Animated.View>
+    );
+  }
+
+  if (isWaitingToRetry) {
+    const retryMessage: string = `${queue.queuedCount} queued ${
+      queue.queuedCount === 1 ? "change" : "changes"
+    } · Tap to retry`;
+
+    return (
+      <Animated.View
+        testID="offline-retry-banner"
+        accessibilityRole="alert"
+        accessibilityLiveRegion="polite"
+        style={{
+          position: "absolute",
+          top: 0,
+          left: 0,
+          right: 0,
+          zIndex: 100,
+          paddingTop: (insets?.top ?? 0) + spacing.sm,
+          paddingBottom: spacing.sm + 2,
+          paddingHorizontal: spacing.lg,
+          backgroundColor: theme.colors.statusWarning,
+          transform: [{ translateY: slideAnim }],
+          ...elevation("raised", theme.dark),
+        }}
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={retryMessage}
+          accessibilityHint="Retries syncing queued offline changes"
+          onPress={queue.retryFlush}
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "center",
+            gap: spacing.sm,
+          }}
+        >
+          <Ionicons
+            name="refresh-outline"
+            size={16}
+            color={theme.colors.textInverse}
+          />
+          <AppText
+            variant="subhead"
+            weight="600"
+            color={theme.colors.textInverse}
+            style={{ flexShrink: 1 }}
+          >
+            {retryMessage}
+          </AppText>
         </Pressable>
       </Animated.View>
     );
@@ -130,6 +211,8 @@ export default function OfflineBanner(): React.JSX.Element | null {
        * reads as the app having frozen.
        */
       pointerEvents="none"
+      accessibilityRole="alert"
+      accessibilityLiveRegion="assertive"
       style={{
         position: "absolute",
         top: 0,
@@ -137,9 +220,9 @@ export default function OfflineBanner(): React.JSX.Element | null {
         right: 0,
         zIndex: 100,
         /* Clear the status bar and notch on any device, not a guessed 50 points. */
-        paddingTop: (insets?.top ?? 0) + 8,
-        paddingBottom: 10,
-        paddingHorizontal: 16,
+        paddingTop: (insets?.top ?? 0) + spacing.sm,
+        paddingBottom: spacing.sm + 2,
+        paddingHorizontal: spacing.lg,
         backgroundColor,
         transform: [{ translateY: slideAnim }],
         ...elevation("raised", theme.dark),
@@ -156,17 +239,16 @@ export default function OfflineBanner(): React.JSX.Element | null {
           name={iconName}
           size={16}
           color={theme.colors.textInverse}
-          style={{ marginRight: 8 }}
+          style={{ marginRight: spacing.sm }}
         />
-        <Text
-          style={{
-            ...typography.subhead,
-            fontWeight: "600",
-            color: theme.colors.textInverse,
-          }}
+        <AppText
+          variant="subhead"
+          weight="600"
+          color={theme.colors.textInverse}
+          style={{ flexShrink: 1 }}
         >
           {message}
-        </Text>
+        </AppText>
       </View>
     </Animated.View>
   );
