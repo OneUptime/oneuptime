@@ -62,9 +62,15 @@ const PACKAGE_META: string = `${CROSSPLANE_STATIC}/package/crossplane.yaml`;
 const PUBLISH_SCRIPT: string = "Scripts/CrossplaneProvider/publish-package.sh";
 const RELEASE_WORKFLOW: string = ".github/workflows/release.yml";
 const PUBLISH_JOB: string = "publish-crossplane-provider";
+const UPBOUND_PUBLISH_JOB: string = "publish-crossplane-provider-to-upbound";
 
 const GHCR_REPOSITORY: string = "ghcr.io/oneuptime/provider-oneuptime";
 const DOCKER_HUB_REPOSITORY: string = "docker.io/oneuptime/provider-oneuptime";
+const UPBOUND_REPOSITORY: string =
+  "xpkg.upbound.io/oneuptime/provider-oneuptime";
+// The Upbound Marketplace's page for the package on Upbound's registry.
+const UPBOUND_LISTING: string =
+  "https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/";
 const PACKAGE_NAME: string = "provider-oneuptime";
 const TERRAFORM_PREFIX: string = "oneuptime_";
 // The kinds that configure the provider rather than stand for a record.
@@ -469,23 +475,49 @@ describe("the package the pages install", () => {
     readRepoFile(RELEASE_WORKFLOW),
   ) as { jobs: Record<string, ReleaseJob> };
   const job: ReleaseJob = release.jobs[PUBLISH_JOB] as ReleaseJob;
-  const publishRun: string = job.steps
-    .map((step: { run?: string }): string => {
-      return step.run || "";
-    })
-    .join("\n");
+  const runOf: (releaseJob: ReleaseJob) => string = (
+    releaseJob: ReleaseJob,
+  ): string => {
+    return releaseJob.steps
+      .map((step: { run?: string }): string => {
+        return step.run || "";
+      })
+      .join("\n");
+  };
+  const publishRun: string = runOf(job);
+  const upboundJob: ReleaseJob = release.jobs[
+    UPBOUND_PUBLISH_JOB
+  ] as ReleaseJob;
+  const upboundRun: string = runOf(upboundJob);
+  const flagValues: (run: string, flag: string) => Array<string> = (
+    run: string,
+    flag: string,
+  ): Array<string> => {
+    return Array.from(run.matchAll(new RegExp(`${flag} (\\S+)`, "g"))).map(
+      (match: RegExpMatchArray): string => {
+        return match[1] as string;
+      },
+    );
+  };
 
-  it("is published by every release, to the two repositories the pages name, and to no other", () => {
+  it("is published by every release to GHCR and Docker Hub, and copied to Upbound: the repositories the pages name, and no other", () => {
     expect(job.if).toBe("github.ref == 'refs/heads/release'");
     expect(publishRun).toContain(`--repository ${GHCR_REPOSITORY}`);
     expect(publishRun).toContain(`--repository ${DOCKER_HUB_REPOSITORY}`);
-    expect(
-      Array.from(publishRun.matchAll(/--repository (\S+)/g)).map(
-        (match: RegExpMatchArray): string => {
-          return match[1] as string;
-        },
-      ),
-    ).toEqual([GHCR_REPOSITORY, DOCKER_HUB_REPOSITORY]);
+    expect(flagValues(publishRun, "--repository")).toEqual([
+      GHCR_REPOSITORY,
+      DOCKER_HUB_REPOSITORY,
+    ]);
+
+    /*
+     * The Upbound job copies GHCR's package to Upbound's registry, whose
+     * packages are the ones the Upbound Marketplace lists (#6618).
+     */
+    expect(upboundJob.if).toBe("github.ref == 'refs/heads/release'");
+    expect(flagValues(upboundRun, "--from")).toEqual([GHCR_REPOSITORY]);
+    expect(flagValues(upboundRun, "--repository")).toEqual([
+      UPBOUND_REPOSITORY,
+    ]);
 
     expect(englishPage(CROSSPLANE_OVERVIEW)).toContain(
       `package: ${GHCR_REPOSITORY}:${CROSSPLANE_PROVIDER_VERSION_PLACEHOLDER}`,
@@ -493,12 +525,32 @@ describe("the package the pages install", () => {
     expect(englishPage(CROSSPLANE_OVERVIEW)).toContain(
       `\`${DOCKER_HUB_REPOSITORY}\``,
     );
+    expect(englishPage(CROSSPLANE_OVERVIEW)).toContain(
+      `\`${UPBOUND_REPOSITORY}\``,
+    );
 
-    // Every package the pages name is one of the two.
+    // The listing the overview links is the one of the repository the job copies to.
+    expect(englishPage(CROSSPLANE_OVERVIEW)).toContain(
+      `[Upbound Marketplace](${UPBOUND_LISTING})`,
+    );
+    expect(UPBOUND_LISTING).toBe(
+      `https://marketplace.upbound.io/providers/${UPBOUND_REPOSITORY.split("/")
+        .slice(1)
+        .join("/")}/`,
+    );
+
+    // Every package the pages name is one of the three.
     for (const match of Array.from(
-      bothPages().matchAll(/(\S*)\/provider-oneuptime\b/g),
+      bothPages()
+        .split(UPBOUND_LISTING)
+        .join(" ")
+        .matchAll(/(\S*)\/provider-oneuptime\b/g),
     )) {
-      expect([GHCR_REPOSITORY, DOCKER_HUB_REPOSITORY]).toContain(
+      expect([
+        GHCR_REPOSITORY,
+        DOCKER_HUB_REPOSITORY,
+        UPBOUND_REPOSITORY,
+      ]).toContain(
         `${(match[1] as string).replace(/^`/, "")}/provider-oneuptime`,
       );
     }
