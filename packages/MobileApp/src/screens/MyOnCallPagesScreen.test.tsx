@@ -15,10 +15,26 @@ import type { OnCallPageItem } from "../api/types";
 
 const mockNavigate: jest.Mock = jest.fn();
 const mockRefetch: jest.Mock = jest.fn();
+const mockMarkObserverSeen: jest.Mock = jest.fn(async () => {
+  return 1;
+});
+const mockFetchIncidentStates: jest.Mock = jest.fn(async () => {
+  return [
+    { _id: "state-ack", name: "Acknowledged", isAcknowledgedState: true },
+  ];
+});
+const mockChangeIncidentState: jest.Mock = jest.fn(async () => {
+  return undefined;
+});
+const mockAckPagesAgain: jest.Mock = jest.fn(async () => {
+  return 0;
+});
+const mockRequestedLimits: number[] = [];
 const mockPages: {
   current: {
     pages: OnCallPageItem[];
     isLoading: boolean;
+    isFetching?: boolean;
     isError: boolean;
     refetch: jest.Mock;
   };
@@ -26,6 +42,7 @@ const mockPages: {
   current: {
     pages: [],
     isLoading: false,
+    isFetching: false,
     isError: false,
     refetch: mockRefetch,
   },
@@ -33,8 +50,33 @@ const mockPages: {
 
 jest.mock("../hooks/useMyOnCallPages", () => {
   return {
-    useMyOnCallPages: () => {
+    useMyOnCallPages: (options?: { limit?: number }) => {
+      mockRequestedLimits.push(options?.limit ?? 25);
       return mockPages.current;
+    },
+  };
+});
+jest.mock("../api/onCallObserverPages", () => {
+  return {
+    markOnCallObserverPagesSeen: (...args: unknown[]) => {
+      return mockMarkObserverSeen(...args);
+    },
+  };
+});
+jest.mock("../api/incidents", () => {
+  return {
+    fetchIncidentStates: (...args: unknown[]) => {
+      return mockFetchIncidentStates(...args);
+    },
+    changeIncidentState: (...args: unknown[]) => {
+      return mockChangeIncidentState(...args);
+    },
+  };
+});
+jest.mock("../api/onCallPassOn", () => {
+  return {
+    acknowledgeOnCallPagesAgain: (...args: unknown[]) => {
+      return mockAckPagesAgain(...args);
     },
   };
 });
@@ -80,15 +122,21 @@ describe("My pages response workflow", () => {
   beforeEach(() => {
     mockNavigate.mockReset();
     mockRefetch.mockReset();
+    mockMarkObserverSeen.mockClear();
+    mockFetchIncidentStates.mockClear();
+    mockChangeIncidentState.mockClear();
+    mockAckPagesAgain.mockClear();
+    mockRequestedLimits.length = 0;
     mockPages.current = {
       pages: [],
       isLoading: false,
+      isFetching: false,
       isError: false,
       refetch: mockRefetch,
     };
   });
 
-  test("defaults to unacknowledged and filters by acknowledgement even when notification delivery completed or failed", async (): Promise<void> => {
+  test("defaults to unacknowledged and excludes acknowledged, Passed On, and Error pages from needing a response", async (): Promise<void> => {
     mockPages.current.pages = [
       page({
         _id: "unanswered",
@@ -96,17 +144,73 @@ describe("My pages response workflow", () => {
       }),
       page({ _id: "answered", acknowledgedAt: "2026-09-10T09:05:00Z" }),
       page({ _id: "failed", status: "Error" }),
+      page({ _id: "escalated", status: "Passed On" }),
     ];
     await render(<MyOnCallPagesScreen />);
-    expect(screen.getByText("2 pages need a response")).toBeTruthy();
-    // Opens directly on the unacknowledged shortlist.
+    expect(screen.getByText("1 page needs a response")).toBeTruthy();
+    // Opens directly on the unacknowledged shortlist without Passed On or Error.
     expect(screen.queryByTestId("page-card-answered")).toBeNull();
+    expect(screen.queryByTestId("page-card-failed")).toBeNull();
+    expect(screen.queryByTestId("page-card-escalated")).toBeNull();
     expect(screen.getByTestId("page-card-unanswered")).toBeTruthy();
-    expect(screen.getByTestId("page-card-failed")).toBeTruthy();
-    await fireEvent.press(screen.getByText("All (3)"));
+    await fireEvent.press(screen.getByText("All (4)"));
     expect(screen.getByTestId("page-card-answered")).toBeTruthy();
-    await fireEvent.press(screen.getByText("Unacknowledged (2)"));
+    expect(screen.getByTestId("page-card-failed")).toBeTruthy();
+    expect(screen.getByTestId("page-card-escalated")).toBeTruthy();
+    await fireEvent.press(screen.getByText("Unacknowledged (1)"));
     expect(screen.queryByTestId("page-card-answered")).toBeNull();
+  });
+
+  test("supports inline quick Acknowledge for responder pages and I've seen it for observer pages", async (): Promise<void> => {
+    mockPages.current.pages = [
+      page({
+        _id: "responder-1",
+        triggeredByIncident: { _id: "inc-99", title: "API latency spike" },
+      }),
+      page({
+        _id: "observer-1",
+        isObserverPage: true,
+        triggeredByAlert: { _id: "alert-42", title: "CPU high" },
+      }),
+    ];
+
+    await render(<MyOnCallPagesScreen />);
+    await fireEvent.press(screen.getByTestId("page-quick-action-responder-1"));
+    expect(mockFetchIncidentStates).toHaveBeenCalledWith("project-1");
+    expect(mockChangeIncidentState).toHaveBeenCalledWith(
+      "project-1",
+      "inc-99",
+      "state-ack",
+    );
+    expect(mockRefetch).toHaveBeenCalled();
+
+    await fireEvent.press(screen.getByText("All (2)"));
+    await fireEvent.press(screen.getByTestId("page-quick-action-observer-1"));
+    expect(mockMarkObserverSeen).toHaveBeenCalledWith(
+      "project-1",
+      "alert",
+      "alert-42",
+    );
+  });
+
+  test("paginates beyond 25 pages when Load more pages is tapped", async (): Promise<void> => {
+    mockPages.current.pages = Array.from(
+      { length: 25 },
+      (_unused: unknown, index: number) => {
+        return page({
+          _id: `page-${index}`,
+          triggeredByIncident: {
+            _id: `inc-${index}`,
+            title: `Incident ${index}`,
+          },
+        });
+      },
+    );
+
+    await render(<MyOnCallPagesScreen />);
+    expect(mockRequestedLimits[mockRequestedLimits.length - 1]).toBe(25);
+    await fireEvent.press(screen.getByTestId("load-more-pages"));
+    expect(mockRequestedLimits[mockRequestedLimits.length - 1]).toBe(50);
   });
 
   test.each([

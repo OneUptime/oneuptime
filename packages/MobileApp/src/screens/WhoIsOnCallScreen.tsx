@@ -1,5 +1,10 @@
-import React, { useMemo, useState } from "react";
+import React, { useContext, useMemo, useState } from "react";
 import { View, ScrollView, RefreshControl, Share, Alert } from "react-native";
+import {
+  NavigationContext,
+  type NavigationProp,
+  type ParamListBase,
+} from "@react-navigation/native";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import { useScreenPadding } from "../hooks/useScreenPadding";
@@ -128,6 +133,8 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
   const bottomPadding: number = useScreenPadding();
   const gutters: ContentGutters = useContentGutters();
   const { lightImpact } = useHaptics();
+  const navigation: NavigationProp<ParamListBase> | undefined =
+    useContext(NavigationContext);
   const now: number = useNow();
   const currentUserId: string | null = useCurrentUserId();
   const { schedules, isLoading, isError, refetch } = useOnCallSchedules();
@@ -337,6 +344,42 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
   ).length;
   const hasGaps: boolean = coveredTotal < schedules.length;
 
+  const arrangeCover: (
+    entry: ProjectOnCallScheduleItem,
+    direction: "cover-me" | "take-over",
+  ) => void = (
+    entry: ProjectOnCallScheduleItem,
+    direction: "cover-me" | "take-over",
+  ): void => {
+    if (!navigation) {
+      return;
+    }
+
+    lightImpact();
+    const currentUser: ProjectOnCallScheduleItem["item"]["currentUserOnRoster"] =
+      entry.item.currentUserOnRoster;
+    const initialCounterpart:
+      | { userId: string; name?: string; email?: string }
+      | undefined =
+      direction === "take-over" &&
+      currentUser &&
+      currentUser._id !== currentUserId
+        ? {
+            userId: currentUser._id,
+            name: currentUser.name,
+            email: currentUser.email,
+          }
+        : undefined;
+
+    navigation.navigate("CreateOnCallOverride", {
+      projectId: entry.projectId,
+      scheduleId: entry.item._id,
+      scheduleName: entry.item.name,
+      initialDirection: direction,
+      initialCounterpart,
+    });
+  };
+
   const renderCards: (
     entries: ProjectOnCallScheduleItem[],
   ) => React.JSX.Element = (
@@ -355,6 +398,7 @@ export default function WhoIsOnCallScreen(): React.JSX.Element {
                 calendarFeed.isAvailable ? shareTeamCalendar : undefined
               }
               isSharingCalendar={sharingScheduleId === entry.item._id}
+              onArrangeCover={navigation ? arrangeCover : undefined}
             />
           );
         })}

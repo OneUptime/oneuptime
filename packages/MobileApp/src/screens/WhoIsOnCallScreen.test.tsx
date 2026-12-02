@@ -1,4 +1,5 @@
 import React from "react";
+import { NavigationContext } from "@react-navigation/native";
 import {
   act,
   render,
@@ -739,6 +740,48 @@ describe("WhoIsOnCallScreen layout", () => {
     expect(screen.getByText("Could not load the on-call roster")).toBeTruthy();
     expect(screen.queryByTestId("coverage-summary")).toBeNull();
     expect(screen.queryByText(/schedules covered/)).toBeNull();
+  });
+
+  test("quick-action cover shortcuts navigate to CreateOnCallOverride with prefilled direction and counterpart", async (): Promise<void> => {
+    const navigate: jest.Mock = jest.fn();
+    mockSchedules.current.isError = false;
+    mockSchedules.current.schedules = [
+      entry("gap", "Payments Gap", null),
+      entry("teammate", "Checkout", {
+        _id: "user-priya",
+        name: "Priya Rao",
+        email: "priya@example.com",
+      }),
+    ];
+
+    await render(
+      <NavigationContext.Provider value={{ navigate } as never}>
+        <WhoIsOnCallScreen />
+      </NavigationContext.Provider>,
+    );
+
+    await fireEvent.press(screen.getByTestId("roster-cover-gap"));
+    expect(navigate).toHaveBeenCalledWith("CreateOnCallOverride", {
+      projectId: "project-1",
+      scheduleId: "gap",
+      scheduleName: "Payments Gap",
+      initialDirection: "take-over",
+      initialCounterpart: undefined,
+    });
+
+    navigate.mockClear();
+    await fireEvent.press(screen.getByTestId("roster-cover-teammate"));
+    expect(navigate).toHaveBeenCalledWith("CreateOnCallOverride", {
+      projectId: "project-1",
+      scheduleId: "teammate",
+      scheduleName: "Checkout",
+      initialDirection: "take-over",
+      initialCounterpart: {
+        userId: "user-priya",
+        name: "Priya Rao",
+        email: "priya@example.com",
+      },
+    });
   });
 });
 

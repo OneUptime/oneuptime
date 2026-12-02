@@ -420,7 +420,12 @@ describe("OnCallCalendarFeedScreen", () => {
     ).toBeTruthy();
     expect(screen.getByTestId("share-feed")).toBeTruthy();
     expect(screen.getByTestId("copy-feed")).toBeTruthy();
+    expect(screen.getByTestId("disable-feed")).toBeTruthy();
     expect(screen.getByTestId("regenerate-feed")).toBeTruthy();
+
+    // Secondary instructions start collapsed for an already-active synced feed.
+    expect(screen.queryByTestId("feed-how-to-subscribe")).toBeNull();
+    await fireEvent.press(screen.getByTestId("feed-guide-toggle"));
 
     if (Platform.OS === "ios") {
       expect(screen.getByTestId("open-in-calendar")).toBeTruthy();
@@ -436,6 +441,36 @@ describe("OnCallCalendarFeedScreen", () => {
       expect(screen.getByText(ANDROID_SUBSCRIBE_HINT)).toBeTruthy();
       expect(screen.queryByTestId("ios-subscribe-hint")).toBeNull();
     }
+  });
+
+  test("disabling an active feed asks for confirmation and calls setEnabled(false)", async (): Promise<void> => {
+    const setEnabled: jest.Mock = jest.fn(async (): Promise<void> => {
+      return undefined;
+    });
+    mockFeed.current = feedState({
+      setEnabled: setEnabled as unknown as (
+        isEnabled: boolean,
+      ) => Promise<void>,
+    });
+
+    await render(<OnCallCalendarFeedScreen />);
+    await waitForLinks();
+
+    await fireEvent.press(screen.getByTestId("disable-feed"));
+    expect(alertSpy).toHaveBeenCalledTimes(1);
+    const buttons: Array<{ text?: string; onPress?: () => void }> = alertSpy
+      .mock.calls[0]?.[2] as Array<{
+      text?: string;
+      onPress?: () => void;
+    }>;
+    const disableButton: { text?: string; onPress?: () => void } | undefined =
+      buttons?.find((b: { text?: string; onPress?: () => void }) => {
+        return b.text === "Disable link";
+      });
+    await act(async () => {
+      disableButton?.onPress?.();
+    });
+    expect(setEnabled).toHaveBeenCalledWith(false);
   });
 
   /*
@@ -755,8 +790,11 @@ describe("OnCallCalendarFeedScreen", () => {
     expect(screen.getByText(/Not fetched yet/)).toBeTruthy();
   });
 
-  test("explains that calendar apps refresh on their own schedule", async (): Promise<void> => {
+  test("explains that calendar apps refresh on their own schedule inside the collapsible guide", async (): Promise<void> => {
     await render(<OnCallCalendarFeedScreen />);
+
+    expect(screen.queryByTestId("feed-refresh-copy")).toBeNull();
+    await fireEvent.press(screen.getByTestId("feed-guide-toggle"));
 
     expect(screen.getByTestId("feed-refresh-copy")).toBeTruthy();
     expect(screen.getByText(/Google Calendar up to a day later/)).toBeTruthy();
@@ -905,6 +943,10 @@ describe("OnCallCalendarFeedScreen sections per state", () => {
       screen.getByTestId("feed-link-concealed").props.children,
     ).not.toContain("token");
 
+    // Guide starts collapsed when already fetched; expanding reveals subscribe steps and refresh cadence.
+    expect(screen.queryByTestId("feed-how-to-subscribe")).toBeNull();
+    await fireEvent.press(screen.getByTestId("feed-guide-toggle"));
+
     const howTo: HostElement = screen.getByTestId("feed-how-to-subscribe");
     expect(within(howTo).getByText("How to subscribe")).toBeTruthy();
     expect(
@@ -966,6 +1008,8 @@ describe("OnCallCalendarFeedScreen sections per state", () => {
     expect(within(statusCard).getByText("Waiting for first sync")).toBeTruthy();
     expect(within(statusCard).getByText(/Not fetched yet/)).toBeTruthy();
     expect(screen.queryByTestId("feed-unreachable-hint")).toBeNull();
+    // Guide starts expanded automatically when waiting for first sync.
+    expect(screen.getByTestId("feed-refresh-copy")).toBeTruthy();
   });
 
   test("disabled: the status says switched off and the enable action sits under it", async (): Promise<void> => {
@@ -1147,6 +1191,7 @@ describe("OnCallCalendarFeedScreen sections per state", () => {
       </ThemeProvider>,
     );
     await waitForLinks();
+    await fireEvent.press(screen.getByTestId("feed-guide-toggle"));
 
     expect(flatStyle("calendar-feed-scroll").backgroundColor).toBe(
       darkColors.backgroundPrimary,
