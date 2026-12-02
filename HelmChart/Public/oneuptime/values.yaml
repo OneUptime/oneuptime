@@ -19,6 +19,9 @@ global:
   imageRegistry: ""
 
 # Please change this to the domain name / IP where OneUptime server is hosted on.
+# Add the port when people open OneUptime on one other than 80 (or 443 over
+# https), as in oneuptime.example.com:8080: OneUptime builds the links it sends
+# from host. See "Serve OneUptime on another port" in docs/installation.md.
 # An IPv6 address goes in brackets, and in quotes so YAML reads it as text,
 # with any port after the brackets: host: "[2001:db8::1]" or
 # host: "[2001:db8::1]:8080". The chart refuses a host OneUptime cannot be
@@ -276,6 +279,10 @@ nginx:
   serverNamesHash:
     bucketSize: ""
     maxSize: ""
+  # The ports the gateway's Service listens on; the gateway itself listens on
+  # 7849 (http) and 7850 (https) in its pod. On a port other than 80, put it
+  # in host as well (host: oneuptime.example.com:8080). See "Serve OneUptime
+  # on another port" in docs/installation.md.
   ports:
     http: 80
     https: 443
