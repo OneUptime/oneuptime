@@ -30,6 +30,8 @@ import Express, {
   NextFunction,
 } from "Common/Server/Utils/Express";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import logger from "Common/Server/Utils/Logger";
 
 const router: ExpressRouter = Express.getRouter();
@@ -197,6 +199,20 @@ router.post(
             isRoot: true,
           },
         });
+
+      if (scans.length > 0) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.DiscoveryScans,
+          true,
+        ).catch(() => {});
+      } else if (excludedIds.length === 0) {
+        ProbePendingWorkHints.recordPollOutcome(
+          probeId,
+          ProbePendingWorkFeature.DiscoveryScans,
+          false,
+        ).catch(() => {});
+      }
 
       for (const scan of scans) {
         /*

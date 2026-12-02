@@ -19,6 +19,8 @@ import OpenStackProbeMetrics, {
   OpenStackProbeMetricsPayload,
 } from "Common/Server/Utils/OpenStack/OpenStackProbeMetrics";
 import Response from "Common/Server/Utils/Response";
+import ProbePendingWorkHints from "Common/Server/Utils/Probe/ProbePendingWorkHints";
+import { ProbePendingWorkFeature } from "Common/Types/Probe/ProbePendingWork";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ProductType from "Common/Types/MeteredPlan/ProductType";
@@ -138,6 +140,11 @@ export function createOpenStackCheckRouter(
          * a run that writes to someone's cloud should not happen for nothing.
          */
         if (TelemetryIngestionDisabled.isDisabled()) {
+          ProbePendingWorkHints.recordPollOutcome(
+            probeId,
+            ProbePendingWorkFeature.OpenStackChecks,
+            false,
+          ).catch(() => {});
           return Response.sendJsonObjectResponse(req, res, {
             apiChecks: [],
             lifecycleChecks: [],
@@ -152,26 +159,39 @@ export function createOpenStackCheckRouter(
           body["runningLifecycleCheckIds"],
         );
 
+        const apiLimit: number = Math.max(
+          0,
+          OPENSTACK_PROBE_API_CHECK_CONCURRENCY - runningApiIds.length,
+        );
+        const lifecycleLimit: number = Math.max(
+          0,
+          OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY -
+            runningLifecycleIds.length,
+        );
+
         const apiChecks: Array<OpenStackApiCheckJob> =
           await store.claimApiChecks({
             probeId: probeId,
             runningIds: runningApiIds,
-            limit: Math.max(
-              0,
-              OPENSTACK_PROBE_API_CHECK_CONCURRENCY - runningApiIds.length,
-            ),
+            limit: apiLimit,
           });
 
         const lifecycleChecks: Array<OpenStackLifecycleCheckJob> =
           await store.claimLifecycleChecks({
             probeId: probeId,
             runningIds: runningLifecycleIds,
-            limit: Math.max(
-              0,
-              OPENSTACK_PROBE_LIFECYCLE_CHECK_CONCURRENCY -
-                runningLifecycleIds.length,
-            ),
+            limit: lifecycleLimit,
           });
+
+        const hasWork: boolean =
+          apiChecks.length > 0 || lifecycleChecks.length > 0;
+        if (hasWork || (apiLimit > 0 && lifecycleLimit > 0)) {
+          ProbePendingWorkHints.recordPollOutcome(
+            probeId,
+            ProbePendingWorkFeature.OpenStackChecks,
+            hasWork,
+          ).catch(() => {});
+        }
 
         return Response.sendJsonObjectResponse(req, res, {
           apiChecks: apiChecks as unknown as Array<JSONObject>,

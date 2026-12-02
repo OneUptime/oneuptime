@@ -158,6 +158,17 @@ async function callBatchIngest(
   return { next, res };
 }
 
+async function callSingleIngest(
+  req: ExpressRequest,
+  res: MockExpressResponse = makeResponse(),
+): Promise<{ next: NextFunction; res: MockExpressResponse }> {
+  const next: NextFunction = jest.fn() as unknown as NextFunction;
+  await mockRouter
+    .match("post", "/probe/network-device/response/ingest")
+    .handlerFunction(req, res as unknown as ExpressResponse, next);
+  return { next, res };
+}
+
 describe("POST /probe/network-device/response/ingest-batch (#11922)", () => {
   const probeId: ObjectID = ObjectID.generate();
   const snmpResponse: JSONObject = {
@@ -505,6 +516,37 @@ describe("POST /probe/network-device/response/ingest-batch (#11922)", () => {
               isOnline: true,
             },
           ],
+        },
+      }),
+      res,
+    );
+
+    expect(next).not.toHaveBeenCalled();
+    expect(responseUtil.sendJsonObjectResponse).not.toHaveBeenCalled();
+    expect(res.headers["retry-after"]).toBe(
+      String(NETWORK_DEVICE_INGEST_RETRY_AFTER_SECONDS),
+    );
+    expect(responseUtil.sendErrorResponse).toHaveBeenCalledWith(
+      expect.anything(),
+      res,
+      expect.any(ServiceUnavailableException),
+    );
+  });
+
+  test("single-item POST /probe/network-device/response/ingest returns HTTP 503 with Retry-After when Redis/BullMQ enqueue fails (#12027)", async () => {
+    queueService.addNetworkDeviceWalkJob.mockRejectedValueOnce(
+      new Error("Redis connection closed") as never,
+    );
+
+    const res: MockExpressResponse = makeResponse();
+    const { next } = await callSingleIngest(
+      makeRequest({
+        probeId,
+        body: {
+          networkDeviceId: ObjectID.generate().toString(),
+          isOnline: true,
+          pollMode: "ping",
+          pingResponse,
         },
       }),
       res,

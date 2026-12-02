@@ -191,6 +191,8 @@ export interface ProbeSchedulingRequestOptions
 const LANE_SETTING: Record<ProbeSchedulingLane, string> = {
   [ProbeSchedulingLane.Work]: "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
   [ProbeSchedulingLane.MonitorList]: "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
+  [ProbeSchedulingLane.NetworkDevices]:
+    "PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS",
   [ProbeSchedulingLane.MonitorTests]:
     "PROBE_SCHEDULING_MAX_CONCURRENT_MONITOR_TEST_REQUESTS",
 };
@@ -198,6 +200,7 @@ const LANE_SETTING: Record<ProbeSchedulingLane, string> = {
 const LANE_NAME: Record<ProbeSchedulingLane, string> = {
   [ProbeSchedulingLane.Work]: "work",
   [ProbeSchedulingLane.MonitorList]: "monitor list",
+  [ProbeSchedulingLane.NetworkDevices]: "network device",
   [ProbeSchedulingLane.MonitorTests]: "monitor test",
 };
 
@@ -228,10 +231,12 @@ export class ProbeSchedulingLimiter {
     ),
     metrics: ProbeSchedulingMetrics = new ProbeSchedulingMetrics(),
     monitorListLimits: KeyedConcurrencyLimits = limits,
+    networkDeviceLimits: KeyedConcurrencyLimits = limits,
   ) {
     const lanes: Record<ProbeSchedulingLane, KeyedConcurrencyLimits> = {
       [ProbeSchedulingLane.Work]: limits,
       [ProbeSchedulingLane.MonitorList]: monitorListLimits,
+      [ProbeSchedulingLane.NetworkDevices]: networkDeviceLimits,
       [ProbeSchedulingLane.MonitorTests]: monitorTestLimits,
     };
 
