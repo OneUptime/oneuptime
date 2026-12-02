@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Скопировать как закреплённый вывод",
   "Insert step": "Вставить шаг",
   "Run step": "Запустить шаг",
-  "Step actions": "Действия шага"
+  "Step actions": "Действия шага",
+  "Copy raw": "Копировать исходный",
+  "Copy the source-mapped stack trace": "Копировать стек вызовов с применёнными source map",
+  "Exception event recorded on this span": "На этом спане зарегистрировано событие исключения",
+  "Hide minimap": "Скрыть миникарту",
+  "Infrastructure map minimap": "Миникарта карты инфраструктуры",
+  "Service map minimap": "Миникарта карты сервисов",
+  "Show minimap": "Показать миникарту",
+  "Step through error spans": "Переходить по спанам с ошибками",
+  "Visible on {{count}} status pages_one": "Отображается на {{count}} странице статуса",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

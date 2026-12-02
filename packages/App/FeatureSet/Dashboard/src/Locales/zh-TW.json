@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "複製為釘選輸出",
   "Insert step": "插入步驟",
   "Run step": "執行步驟",
-  "Step actions": "步驟操作"
+  "Step actions": "步驟操作",
+  "Copy raw": "複製原始文字",
+  "Copy the source-mapped stack trace": "複製經 Source Map 解析的堆疊追蹤",
+  "Exception event recorded on this span": "此跨度記錄了例外事件",
+  "Hide minimap": "隱藏縮圖",
+  "Infrastructure map minimap": "基礎設施地圖縮圖",
+  "Service map minimap": "服務地圖縮圖",
+  "Show minimap": "顯示縮圖",
+  "Step through error spans": "在錯誤跨度之間切換",
+  "Visible on {{count}} status pages_one": "顯示於 {{count}} 個狀態頁",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Copier comme sortie épinglée",
   "Insert step": "Insérer une étape",
   "Run step": "Exécuter l’étape",
-  "Step actions": "Actions de l’étape"
+  "Step actions": "Actions de l’étape",
+  "Copy raw": "Copier le texte brut",
+  "Copy the source-mapped stack trace": "Copier la stack trace résolue par source map",
+  "Exception event recorded on this span": "Événement d'exception enregistré sur ce span",
+  "Hide minimap": "Masquer la minicarte",
+  "Infrastructure map minimap": "Minicarte de la carte d'infrastructure",
+  "Service map minimap": "Minicarte de la carte des services",
+  "Show minimap": "Afficher la minicarte",
+  "Step through error spans": "Parcourir les spans en erreur",
+  "Visible on {{count}} status pages_one": "Visible sur {{count}} page d’état",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "고정 출력으로 복사",
   "Insert step": "단계 삽입",
   "Run step": "단계 실행",
-  "Step actions": "단계 작업"
+  "Step actions": "단계 작업",
+  "Copy raw": "원본 복사",
+  "Copy the source-mapped stack trace": "소스 맵이 적용된 스택 트레이스 복사",
+  "Exception event recorded on this span": "이 스팬에 예외 이벤트가 기록되었습니다",
+  "Hide minimap": "미니맵 숨기기",
+  "Infrastructure map minimap": "인프라 맵 미니맵",
+  "Service map minimap": "서비스 맵 미니맵",
+  "Show minimap": "미니맵 표시",
+  "Step through error spans": "오류 스팬 이동",
+  "Visible on {{count}} status pages_one": "{{count}}개 상태 페이지에 표시됨",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

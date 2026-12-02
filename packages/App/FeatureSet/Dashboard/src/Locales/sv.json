@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Kopiera som fäst utdata",
   "Insert step": "Infoga steg",
   "Run step": "Kör steg",
-  "Step actions": "Stegåtgärder"
+  "Step actions": "Stegåtgärder",
+  "Copy raw": "Kopiera rådata",
+  "Copy the source-mapped stack trace": "Kopiera den source-mappade stackspårningen",
+  "Exception event recorded on this span": "Undantagshändelse registrerad på det här spannet",
+  "Hide minimap": "Dölj översiktskarta",
+  "Infrastructure map minimap": "Översiktskarta för infrastrukturkarta",
+  "Service map minimap": "Översiktskarta för tjänstekarta",
+  "Show minimap": "Visa översiktskarta",
+  "Step through error spans": "Stega genom felspann",
+  "Visible on {{count}} status pages_one": "Synlig på {{count}} statussida",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }

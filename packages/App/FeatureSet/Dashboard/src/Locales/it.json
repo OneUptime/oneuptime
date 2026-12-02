@@ -70987,5 +70987,15 @@
   "Copy as pinned output": "Copia come output fissato",
   "Insert step": "Inserisci passaggio",
   "Run step": "Esegui passaggio",
-  "Step actions": "Azioni del passaggio"
+  "Step actions": "Azioni del passaggio",
+  "Copy raw": "Copia non elaborato",
+  "Copy the source-mapped stack trace": "Copia lo stack trace risolto tramite source map",
+  "Exception event recorded on this span": "Evento di eccezione registrato su questo span",
+  "Hide minimap": "Nascondi minimappa",
+  "Infrastructure map minimap": "Minimappa della mappa dell'infrastruttura",
+  "Service map minimap": "Minimappa della mappa dei servizi",
+  "Show minimap": "Mostra minimappa",
+  "Step through error spans": "Scorri gli span con errore",
+  "Visible on {{count}} status pages_one": "Visibile su {{count}} pagina di stato",
+  "{{position}}/{{total}}": "{{position}}/{{total}}"
 }
