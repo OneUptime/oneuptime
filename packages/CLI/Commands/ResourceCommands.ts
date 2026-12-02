@@ -8,13 +8,16 @@ import {
   createJsonOption,
   createOutputOption,
   formatOutput,
-  isJsonOutputRequested,
+  formatQuiet,
+  isQuietRequested,
+  isStructuredOutputRequested,
   printInfo,
   printSuccess,
   printWarning,
   resolveOutputFormat,
 } from "../Core/OutputFormatter";
 import { handleError } from "../Core/ErrorHandler";
+import { createSpinner, Spinner } from "../Utils/Spinner";
 import {
   confirmAction,
   isInteractiveTerminal,
@@ -204,6 +207,7 @@ export const LIST_ALL_MAX_RECORDS: number = 100000;
 
 async function listAll(data: {
   read: (skip: number, limit: number) => Promise<JSONValue>;
+  onProgress?: ((fetchedCount: number) => void) | undefined;
 }): Promise<Array<JSONValue>> {
   const records: Array<JSONValue> = [];
 
@@ -216,6 +220,7 @@ async function listAll(data: {
       : [];
 
     records.push(...rows);
+    data.onProgress?.(records.length);
 
     if (rows.length < LIST_ALL_PAGE_SIZE) {
       return records;
@@ -305,14 +310,46 @@ function registerListCommand(
             });
           };
 
-          const responseData: JSONValue = options.all
-            ? ((await listAll({ read })) as JSONValue)
-            : rowsOf(
-                await read(
-                  parseCount("--skip", options.skip),
-                  parseCount("--limit", options.limit),
-                ),
-              );
+          let responseData: JSONValue;
+
+          if (options.all) {
+            const spinner: Spinner = createSpinner(
+              `Fetching ${resource.pluralName}...`,
+              {
+                disabled:
+                  isStructuredOutputRequested(cmd) || isQuietRequested(cmd),
+              },
+            ).start();
+
+            try {
+              responseData = (await listAll({
+                read,
+                onProgress: (count: number): void => {
+                  spinner.update(
+                    `Fetching ${resource.pluralName}... (${count} fetched)`,
+                  );
+                },
+              })) as JSONValue;
+            } finally {
+              spinner.stop();
+            }
+          } else {
+            responseData = rowsOf(
+              await read(
+                parseCount("--skip", options.skip),
+                parseCount("--limit", options.limit),
+              ),
+            );
+          }
+
+          if (isQuietRequested(cmd)) {
+            const quietOutput: string = formatQuiet(responseData);
+            if (quietOutput.length > 0) {
+              // eslint-disable-next-line no-console
+              console.log(quietOutput);
+            }
+            return;
+          }
 
           // eslint-disable-next-line no-console
           console.log(formatOutput(responseData, resolveOutputFormat(cmd)));
@@ -356,6 +393,15 @@ function registerGetCommand(
             });
           },
         });
+
+        if (isQuietRequested(cmd)) {
+          const quietOutput: string = formatQuiet(result);
+          if (quietOutput.length > 0) {
+            // eslint-disable-next-line no-console
+            console.log(quietOutput);
+          }
+          return;
+        }
 
         // eslint-disable-next-line no-console
         console.log(formatOutput(result, resolveOutputFormat(cmd)));
@@ -468,8 +514,16 @@ function registerCreateCommand(
             },
           });
 
-          // eslint-disable-next-line no-console
-          console.log(formatOutput(result, resolveOutputFormat(cmd)));
+          if (isQuietRequested(cmd)) {
+            const quietOutput: string = formatQuiet(result);
+            if (quietOutput.length > 0) {
+              // eslint-disable-next-line no-console
+              console.log(quietOutput);
+            }
+          } else {
+            // eslint-disable-next-line no-console
+            console.log(formatOutput(result, resolveOutputFormat(cmd)));
+          }
 
           /*
            * What the create left out because only OneUptime writes it, as
@@ -527,6 +581,15 @@ function registerUpdateCommand(
             id,
             data: write.data,
           });
+
+          if (isQuietRequested(cmd)) {
+            const quietOutput: string = formatQuiet(result) || id;
+            if (quietOutput.length > 0) {
+              // eslint-disable-next-line no-console
+              console.log(quietOutput);
+            }
+            return;
+          }
 
           // eslint-disable-next-line no-console
           console.log(formatOutput(result, resolveOutputFormat(cmd)));
@@ -591,7 +654,7 @@ function registerDeleteCommand(
             );
 
             if (!confirmed) {
-              if (isJsonOutputRequested(cmd)) {
+              if (isStructuredOutputRequested(cmd)) {
                 // eslint-disable-next-line no-console
                 console.log(
                   formatOutput(
@@ -616,7 +679,13 @@ function registerDeleteCommand(
             miscDataProps,
           });
 
-          if (isJsonOutputRequested(cmd)) {
+          if (isQuietRequested(cmd)) {
+            // eslint-disable-next-line no-console
+            console.log(id);
+            return;
+          }
+
+          if (isStructuredOutputRequested(cmd)) {
             // eslint-disable-next-line no-console
             console.log(
               formatOutput(

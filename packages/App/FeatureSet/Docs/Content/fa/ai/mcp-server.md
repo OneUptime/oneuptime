@@ -84,6 +84,23 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp
   }
 }
 ```
+@tab ChatGPT
+در ChatGPT، بخش تنظیمات > برنامه‌ها و رابط‌ها را باز کنید، ایجاد را انتخاب کنید و `https://oneuptime.com/mcp` را وارد کنید. ChatGPT نخستین باری که به داده‌های شما نیاز داشته باشد، از شما می‌خواهد وارد OneUptime شوید.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+سپس `codex mcp login oneuptime` را برای ورود اجرا کنید.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 هر کلاینت دیگری که از مجوزدهی MCP پشتیبانی کند به همین شکل کار می‌کند: نشانی را به آن بدهید و بقیه را خودش پیدا می‌کند. برای پروتکل، ببینید [ورود (OAuth 2.1)](#ورود-oauth-21).
@@ -205,6 +222,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

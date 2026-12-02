@@ -84,6 +84,23 @@ Claude에서 **Customize → Connectors** 를 열고 **Add custom connector** �
   }
 }
 ```
+@tab ChatGPT
+ChatGPT에서 설정 > 앱 및 커넥터를 열고 만들기를 선택한 다음 `https://oneuptime.com/mcp`를 입력하세요. ChatGPT가 처음으로 데이터가 필요할 때 OneUptime에 로그인하라고 요청합니다.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+그런 다음 `codex mcp login oneuptime`을(를) 실행하여 로그인하세요.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 MCP 인증을 지원하는 다른 클라이언트도 똑같이 동작합니다. 주소만 알려 주면 나머지는 클라이언트가 모두 알아냅니다. 프로토콜은 [로그인(OAuth 2.1)](#로그인oauth-21) 을 참고하세요.
@@ -205,6 +222,32 @@ claude mcp add --transport http oneuptime https://oneuptime.com/mcp --header "x-
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

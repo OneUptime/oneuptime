@@ -124,8 +124,9 @@ Disse indstillinger virker med alle kommandoer, før eller efter dem:
 | `--api-key <key>` | API-nøglen til denne kommando, i stedet for den gemte |
 | `--url <url>` | Adressen på din OneUptime til denne kommando |
 | `--context <name>` | En gemt kontekst til denne kommando, i stedet for den aktuelle |
-| `-o, --output <format>` | `table`, `json` eller `wide`: se [Outputformater](/docs/cli/output-formats) |
+| `-o, --output <format>` | `table`, `json` eller `wide`, `yaml`: se [Outputformater](/docs/cli/output-formats) |
 | `--json` | Det samme som `-o json` |
+| `-q, --quiet` | Udskriver kun ressource-id'er, ét pr. linje |
 | `--no-color` | Udskriver uden farver |
 | `-V, --version` | Udskriver CLI'ens version |
 | `-h, --help` | Viser hjælpen til kommandoen |

@@ -84,6 +84,23 @@ Add this to your MCP configuration (see [VS Code with GitHub Copilot](#vs-code-w
   }
 }
 ```
+@tab ChatGPT
+In ChatGPT, open Settings > Apps & Connectors, choose Create, and enter `https://oneuptime.com/mcp`. ChatGPT asks you to sign in to OneUptime the first time it needs your data.
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp
+```
+Then run `codex mcp login oneuptime` to sign in.
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp"
+    }
+  }
+}
+```
 :::
 
 Any other client that supports MCP authorization works the same way: give it the address and it discovers everything else. See [Signing In (OAuth 2.1)](#signing-in-oauth-21) for the protocol.
@@ -205,6 +222,32 @@ The input variable with `"password": true` asks for the key when the server star
   "mcpServers": {
     "oneuptime": {
       "url": "https://oneuptime.com/mcp",
+      "headers": {
+        "x-api-key": "your-api-key-here"
+      }
+    }
+  }
+}
+```
+@tab ChatGPT
+```json
+{
+  "url": "https://oneuptime.com/mcp",
+  "headers": {
+    "x-api-key": "your-api-key-here"
+  }
+}
+```
+@tab Codex CLI
+```bash
+codex mcp add oneuptime --url https://oneuptime.com/mcp --header "x-api-key: your-api-key-here"
+```
+@tab Windsurf
+```json
+{
+  "mcpServers": {
+    "oneuptime": {
+      "serverUrl": "https://oneuptime.com/mcp",
       "headers": {
         "x-api-key": "your-api-key-here"
       }

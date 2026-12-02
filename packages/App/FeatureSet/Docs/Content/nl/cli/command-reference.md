@@ -33,8 +33,9 @@ flowchart LR
 | `--api-key <key>` | De API-sleutel voor deze opdracht | `ONEUPTIME_API_KEY`, dan de sleutel van de context |
 | `--url <url>` | Het adres van je OneUptime voor deze opdracht | `ONEUPTIME_URL`, dan de URL van de context |
 | `--context <name>` | De opgeslagen context voor deze opdracht | De huidige context |
-| `-o, --output <format>` | `json`, `table` of `wide` | `table` in een terminal, `json` in een pipe |
+| `-o, --output <format>` | `json`, `table`, `wide` of `yaml` | `table` in een terminal, `json` in een pipe |
 | `--json` | Hetzelfde als `-o json` | |
+| `-q, --quiet` | Drukt alleen bron-ID's af, één per regel | |
 | `--no-color` | Drukt af zonder kleuren | Kleuren, tenzij `NO_COLOR` is ingesteld |
 | `-V, --version` | Drukt de versie van de CLI af | |
 | `-h, --help` | Toont de hulp van een opdracht | |

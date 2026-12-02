@@ -16,7 +16,7 @@ import {
   createJsonOption,
   createOutputOption,
   formatOutput,
-  isJsonOutputRequested,
+  isStructuredOutputRequested,
   printInfo,
   resolveOutputFormat,
 } from "../Core/OutputFormatter";
@@ -27,7 +27,9 @@ import {
   readKeyProject,
   versionsMatch,
 } from "./UtilityCommands";
-import { discoverResources } from "./ResourceCommands";
+import { addResourceSubcommands, discoverResources } from "./ResourceCommands";
+import { getResourceSubcommands } from "../Utils/ResourceFields";
+import { createSpinner, Spinner } from "../Utils/Spinner";
 import {
   CLIContext,
   OutputFormat,
@@ -47,8 +49,13 @@ export const DEFAULT_LOGS_SINCE: string = "1h";
 export const DEFAULT_LOGS_LIMIT: string = "50";
 export const DEFAULT_LOGS_INTERVAL: string = "2";
 
-export type SupportedShell = "bash" | "zsh" | "fish";
-const SUPPORTED_SHELLS: ReadonlyArray<SupportedShell> = ["bash", "zsh", "fish"];
+export type SupportedShell = "bash" | "zsh" | "fish" | "powershell";
+export const SUPPORTED_SHELLS: ReadonlyArray<SupportedShell> = [
+  "bash",
+  "zsh",
+  "fish",
+  "powershell",
+];
 
 const RELATIVE_DURATION: RegExp = /^(\d+)(s|m|h|d)$/i;
 const UUID_PATTERN: RegExp =
@@ -199,143 +206,505 @@ async function resolveServiceFilter(
   };
 }
 
-export function generateCompletionScript(
-  shell: SupportedShell,
-  program: Command,
-): string {
+const STANDARD_RESOURCE_SUBCOMMANDS: ReadonlyArray<string> = [
+  "list",
+  "get",
+  "create",
+  "update",
+  "delete",
+  "count",
+  "fields",
+];
+
+function collectCommandFlags(cmd: Command): Array<string> {
+  const flags: Set<string> = new Set<string>();
+
+  for (const opt of cmd.options) {
+    if (opt.long) {
+      flags.add(opt.long);
+    }
+  }
+
+  flags.add("--help");
+  return Array.from(flags).sort();
+}
+
+function collectGlobalFlags(program: Command): Array<string> {
+  const flags: Set<string> = new Set<string>(collectCommandFlags(program));
+  flags.add("--version");
+  return Array.from(flags).sort();
+}
+
+interface CompletionMetadata {
+  topLevelCommands: Array<string>;
+  builtInCommands: Array<string>;
+  globalFlags: Array<string>;
+  outputFormats: Array<string>;
+  builtInSubcommands: Map<string, Array<string>>;
+  builtInFlags: Map<string, Array<string>>;
+  resourceSubcommandsBySpecial: Map<string, Array<string>>;
+  resourceExtraActions: Map<string, Array<string>>;
+  resourceSubcommandFlags: Map<string, Array<string>>;
+}
+
+function collectCompletionMetadata(program: Command): CompletionMetadata {
+  const resources: Array<ResourceInfo> = discoverResources();
+  const resourceNameSet: Set<string> = new Set<string>(
+    resources.map((r: ResourceInfo): string => {
+      return r.name;
+    }),
+  );
+
   const topLevelCommands: Array<string> = program.commands
     .map((cmd: Command): string => {
       return cmd.name();
     })
     .sort();
-  const resourceSubcommands: Array<string> = [
-    "list",
-    "get",
-    "create",
-    "update",
-    "delete",
-    "count",
-    "fields",
-  ];
-  const globalFlags: Array<string> = [
-    "--api-key",
-    "--url",
-    "--context",
-    "--output",
-    "--json",
-    "--no-color",
-    "--version",
-    "--help",
-  ];
 
-  const cmdList: string = topLevelCommands.join(" ");
-  const subList: string = resourceSubcommands.join(" ");
-  const flagList: string = globalFlags.join(" ");
+  const builtInCommands: Array<string> = topLevelCommands.filter(
+    (name: string): boolean => {
+      return !resourceNameSet.has(name);
+    },
+  );
+  if (!builtInCommands.includes("help")) {
+    builtInCommands.push("help");
+    builtInCommands.sort();
+  }
 
-  if (shell === "bash") {
-    return [
-      "# Bash completion for oneuptime",
-      '# Enable with: eval "$(oneuptime completion bash)"',
-      "_oneuptime_completions() {",
-      "  local cur prev",
-      '  cur="${COMP_WORDS[COMP_CWORD]}"',
-      '  prev="${COMP_WORDS[COMP_CWORD-1]}"',
-      "",
-      "  if [[ ${COMP_CWORD} -eq 1 ]]; then",
-      `    COMPREPLY=( $(compgen -W "${cmdList} ${flagList}" -- "$cur") )`,
-      "    return 0",
-      "  fi",
-      "",
-      '  case "${COMP_WORDS[1]}" in',
-      "    context)",
-      '      COMPREPLY=( $(compgen -W "list use current delete" -- "$cur") )',
+  const globalFlags: Array<string> = collectGlobalFlags(program);
+  const outputFormats: Array<string> = Object.values(OutputFormat);
+
+  const builtInSubcommands: Map<string, Array<string>> = new Map();
+  const builtInFlags: Map<string, Array<string>> = new Map();
+
+  for (const cmd of program.commands) {
+    const name: string = cmd.name();
+    if (resourceNameSet.has(name)) {
+      continue;
+    }
+
+    if (cmd.commands.length > 0) {
+      builtInSubcommands.set(
+        name,
+        cmd.commands.map((sub: Command): string => {
+          return sub.name();
+        }),
+      );
+    }
+
+    builtInFlags.set(name, collectCommandFlags(cmd));
+  }
+
+  const resourceSubcommandsBySpecial: Map<string, Array<string>> = new Map();
+  const resourceExtraActions: Map<string, Array<string>> = new Map();
+
+  for (const resource of resources) {
+    const allSubs: Array<string> = getResourceSubcommands(resource);
+    const extras: Array<string> = allSubs.filter((sub: string): boolean => {
+      return !STANDARD_RESOURCE_SUBCOMMANDS.includes(sub);
+    });
+
+    if (extras.length > 0) {
+      resourceSubcommandsBySpecial.set(resource.name, allSubs);
+      resourceExtraActions.set(resource.name, extras);
+    }
+  }
+
+  // Derive resource subcommand flags dynamically from Commander using a hydrated resource.
+  const resourceSubcommandFlags: Map<string, Array<string>> = new Map();
+  const sampleResourceCmd: Command | undefined = program.commands.find(
+    (cmd: Command): boolean => {
+      return cmd.name() === "incident";
+    },
+  );
+
+  if (sampleResourceCmd) {
+    addResourceSubcommands(sampleResourceCmd);
+    for (const sub of sampleResourceCmd.commands) {
+      resourceSubcommandFlags.set(sub.name(), collectCommandFlags(sub));
+    }
+  }
+
+  return {
+    topLevelCommands,
+    builtInCommands,
+    globalFlags,
+    outputFormats,
+    builtInSubcommands,
+    builtInFlags,
+    resourceSubcommandsBySpecial,
+    resourceExtraActions,
+    resourceSubcommandFlags,
+  };
+}
+
+function generateBashCompletion(meta: CompletionMetadata): string {
+  const cmdList: string = meta.topLevelCommands.join(" ");
+  const subList: string = STANDARD_RESOURCE_SUBCOMMANDS.join(" ");
+  const flagList: string = meta.globalFlags.join(" ");
+  const formatList: string = meta.outputFormats.join(" ");
+  const shellList: string = SUPPORTED_SHELLS.join(" ");
+  const contextSubs: string = (
+    meta.builtInSubcommands.get("context") || [
+      "list",
+      "use",
+      "current",
+      "delete",
+    ]
+  ).join(" ");
+
+  const builtInCases: Array<string> = [];
+
+  for (const [cmdName, subs] of meta.builtInSubcommands.entries()) {
+    if (cmdName === "context") {
+      continue;
+    }
+    builtInCases.push(
+      `    ${cmdName})`,
+      `      COMPREPLY=( $(compgen -W "${subs.join(" ")} ${flagList}" -- "$cur") )`,
       "      return 0 ;;",
-      "    completion)",
-      '      COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )',
+    );
+  }
+
+  for (const [cmdName, flags] of meta.builtInFlags.entries()) {
+    if (
+      cmdName === "context" ||
+      cmdName === "completion" ||
+      meta.builtInSubcommands.has(cmdName)
+    ) {
+      continue;
+    }
+    const mergedFlags: string = Array.from(
+      new Set([...flags, ...meta.globalFlags]),
+    )
+      .sort()
+      .join(" ");
+    builtInCases.push(
+      `    ${cmdName})`,
+      `      COMPREPLY=( $(compgen -W "${mergedFlags}" -- "$cur") )`,
       "      return 0 ;;",
-      "    logs)",
-      '      COMPREPLY=( $(compgen -W "--service --severity --since --search --limit --follow --interval --output --json --help" -- "$cur") )',
-      "      return 0 ;;",
-      "    login)",
-      '      COMPREPLY=( $(compgen -W "--context-name --api-key-stdin --skip-verify --url --output --json --help" -- "$cur") )',
-      "      return 0 ;;",
-      "    resources)",
-      '      COMPREPLY=( $(compgen -W "--type --search --output --json --help" -- "$cur") )',
-      "      return 0 ;;",
-      "    *)",
+    );
+  }
+
+  const specialResourceCases: Array<string> = [];
+  for (const [resName, subs] of meta.resourceSubcommandsBySpecial.entries()) {
+    specialResourceCases.push(
+      `    ${resName})`,
       "      if [[ ${COMP_CWORD} -eq 2 ]]; then",
-      `        COMPREPLY=( $(compgen -W "${subList}" -- "$cur") )`,
-      "      else",
-      `        COMPREPLY=( $(compgen -W "${flagList} --force --yes" -- "$cur") )`,
-      "      fi",
+      `        COMPREPLY=( $(compgen -W "${subs.join(" ")}" -- "$cur") )`,
+      "        return 0",
+      "      fi ;;",
+    );
+  }
+
+  const subFlagCases: Array<string> = [];
+  for (const [subName, flags] of meta.resourceSubcommandFlags.entries()) {
+    const merged: string = Array.from(new Set([...flags, ...meta.globalFlags]))
+      .sort()
+      .join(" ");
+    subFlagCases.push(
+      `    ${subName})`,
+      `      COMPREPLY=( $(compgen -W "${merged}" -- "$cur") )`,
       "      return 0 ;;",
-      "  esac",
-      "}",
-      "complete -F _oneuptime_completions oneuptime",
-      "",
-    ].join("\n");
+    );
   }
 
-  if (shell === "zsh") {
-    const zshCommands: string = topLevelCommands
-      .map((name: string): string => {
-        return `    '${name}'`;
-      })
-      .join("\n");
+  return [
+    "# Bash completion for oneuptime",
+    '# Enable with: eval "$(oneuptime completion bash)"',
+    "_oneuptime_contexts() {",
+    '  local cfg="$HOME/.oneuptime/config.json"',
+    '  if [[ -f "$cfg" ]]; then',
+    "    if command -v jq >/dev/null 2>&1; then",
+    "      jq -r '.contexts // {} | keys[]' \"$cfg\" 2>/dev/null",
+    "    elif command -v node >/dev/null 2>&1; then",
+    '      node -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const k of Object.keys(c.contexts||{}))console.log(k)}catch{}\' "$cfg" 2>/dev/null',
+    "    fi",
+    "  fi",
+    "}",
+    "",
+    "_oneuptime_completions() {",
+    "  local cur prev",
+    '  cur="${COMP_WORDS[COMP_CWORD]}"',
+    '  prev="${COMP_WORDS[COMP_CWORD-1]}"',
+    "",
+    '  if [[ "$prev" == "--context" ]]; then',
+    '    COMPREPLY=( $(compgen -W "$(_oneuptime_contexts)" -- "$cur") )',
+    "    return 0",
+    "  fi",
+    "",
+    '  if [[ "$prev" == "-o" || "$prev" == "--output" ]]; then',
+    `    COMPREPLY=( $(compgen -W "${formatList}" -- "$cur") )`,
+    "    return 0",
+    "  fi",
+    "",
+    "  if [[ ${COMP_CWORD} -eq 1 ]]; then",
+    `    COMPREPLY=( $(compgen -W "${cmdList} ${flagList}" -- "$cur") )`,
+    "    return 0",
+    "  fi",
+    "",
+    '  case "${COMP_WORDS[1]}" in',
+    "    context)",
+    "      if [[ ${COMP_CWORD} -eq 2 ]]; then",
+    `        COMPREPLY=( $(compgen -W "${contextSubs}" -- "$cur") )`,
+    '      elif [[ "${COMP_WORDS[2]}" == "use" || "${COMP_WORDS[2]}" == "delete" ]]; then',
+    '        COMPREPLY=( $(compgen -W "$(_oneuptime_contexts)" -- "$cur") )',
+    "      else",
+    `        COMPREPLY=( $(compgen -W "${flagList}" -- "$cur") )`,
+    "      fi",
+    "      return 0 ;;",
+    "    completion)",
+    `      COMPREPLY=( $(compgen -W "${shellList}" -- "$cur") )`,
+    "      return 0 ;;",
+    ...builtInCases,
+    ...specialResourceCases,
+    "  esac",
+    "",
+    "  if [[ ${COMP_CWORD} -eq 2 ]]; then",
+    `    COMPREPLY=( $(compgen -W "${subList}" -- "$cur") )`,
+    "    return 0",
+    "  fi",
+    "",
+    '  case "${COMP_WORDS[2]}" in',
+    ...subFlagCases,
+    "    *)",
+    `      COMPREPLY=( $(compgen -W "${flagList}" -- "$cur") )`,
+    "      return 0 ;;",
+    "  esac",
+    "}",
+    "complete -F _oneuptime_completions oneuptime",
+    "",
+  ].join("\n");
+}
 
-    return [
-      "#compdef oneuptime",
-      "# Zsh completion for oneuptime",
-      '# Enable with: eval "$(oneuptime completion zsh)"',
-      "_oneuptime() {",
-      "  local -a commands",
-      "  commands=(",
-      zshCommands,
-      "  )",
-      "",
-      "  if (( CURRENT == 2 )); then",
-      "    _describe 'command' commands",
-      "    return",
-      "  fi",
-      "",
-      "  case $words[2] in",
-      "    context)",
-      "      _values 'subcommand' list use current delete",
+function generateZshCompletion(meta: CompletionMetadata): string {
+  const subList: string = STANDARD_RESOURCE_SUBCOMMANDS.join(" ");
+  const flagList: string = meta.globalFlags.join(" ");
+  const formatList: string = meta.outputFormats.join(" ");
+  const shellList: string = SUPPORTED_SHELLS.join(" ");
+  const contextSubs: string = (
+    meta.builtInSubcommands.get("context") || [
+      "list",
+      "use",
+      "current",
+      "delete",
+    ]
+  ).join(" ");
+
+  const zshCommands: string = meta.topLevelCommands
+    .map((name: string): string => {
+      return `    '${name}'`;
+    })
+    .join("\n");
+
+  const builtInCases: Array<string> = [];
+  for (const [cmdName, subs] of meta.builtInSubcommands.entries()) {
+    if (cmdName === "context") {
+      continue;
+    }
+    builtInCases.push(
+      `    ${cmdName})`,
+      `      _values 'subcommand' ${subs.join(" ")}`,
       "      ;;",
-      "    completion)",
-      "      _values 'shell' bash zsh fish",
-      "      ;;",
-      "    logs)",
-      "      _arguments '--service[Filter by service]:service:' '--severity[Filter by severity]:severity:(Trace Debug Information Warning Error Fatal)' '--since[Time window]:duration:' '--search[Filter body text]:text:' '--limit[Max rows]:limit:' '(-f --follow)'{-f,--follow}'[Stream new logs]' '--interval[Poll interval seconds]:seconds:' '--json[Print JSON]'",
-      "      ;;",
-      "    *)",
-      `      _values 'action' ${subList}`,
-      "      ;;",
-      "  esac",
-      "}",
-      "compdef _oneuptime oneuptime",
-      "",
-    ].join("\n");
+    );
   }
 
-  // Fish completion
+  for (const [cmdName, flags] of meta.builtInFlags.entries()) {
+    if (
+      cmdName === "context" ||
+      cmdName === "completion" ||
+      meta.builtInSubcommands.has(cmdName)
+    ) {
+      continue;
+    }
+    const merged: Array<string> = Array.from(
+      new Set([...flags, ...meta.globalFlags]),
+    ).sort();
+    builtInCases.push(
+      `    ${cmdName})`,
+      `      _values 'option' ${merged.join(" ")}`,
+      "      ;;",
+    );
+  }
+
+  const specialCases: Array<string> = [];
+  for (const [resName, subs] of meta.resourceSubcommandsBySpecial.entries()) {
+    specialCases.push(
+      `    ${resName})`,
+      "      if (( CURRENT == 3 )); then",
+      `        _values 'action' ${subs.join(" ")}`,
+      "      else",
+      `        _values 'option' ${flagList}`,
+      "      fi",
+      "      ;;",
+    );
+  }
+
+  return [
+    "#compdef oneuptime",
+    "# Zsh completion for oneuptime",
+    '# Enable with: eval "$(oneuptime completion zsh)"',
+    "_oneuptime_contexts() {",
+    '  local cfg="$HOME/.oneuptime/config.json"',
+    "  local -a contexts",
+    '  if [[ -f "$cfg" ]]; then',
+    "    if command -v jq >/dev/null 2>&1; then",
+    '      contexts=(${(f)"$(jq -r \'.contexts // {} | keys[]\' "$cfg" 2>/dev/null)"})',
+    "    elif command -v node >/dev/null 2>&1; then",
+    '      contexts=(${(f)"$(node -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const k of Object.keys(c.contexts||{}))console.log(k)}catch{}\' "$cfg" 2>/dev/null)"})',
+    "    fi",
+    "  fi",
+    "  _describe 'context' contexts",
+    "}",
+    "",
+    "_oneuptime() {",
+    '  local prev="${words[CURRENT-1]}"',
+    '  if [[ "$prev" == "--context" ]]; then',
+    "    _oneuptime_contexts",
+    "    return",
+    "  fi",
+    '  if [[ "$prev" == "-o" || "$prev" == "--output" ]]; then',
+    `    _values 'format' ${formatList}`,
+    "    return",
+    "  fi",
+    "",
+    "  local -a commands",
+    "  commands=(",
+    zshCommands,
+    "  )",
+    "",
+    "  if (( CURRENT == 2 )); then",
+    "    _describe 'command' commands",
+    "    return",
+    "  fi",
+    "",
+    "  case $words[2] in",
+    "    context)",
+    "      if (( CURRENT == 3 )); then",
+    `        _values 'subcommand' ${contextSubs}`,
+    '      elif [[ "$words[3]" == "use" || "$words[3]" == "delete" ]]; then',
+    "        _oneuptime_contexts",
+    "      fi",
+    "      ;;",
+    "    completion)",
+    `      _values 'shell' ${shellList}`,
+    "      ;;",
+    ...builtInCases,
+    ...specialCases,
+    "    *)",
+    "      if (( CURRENT == 3 )); then",
+    `        _values 'action' ${subList}`,
+    "      else",
+    `        _values 'option' ${flagList}`,
+    "      fi",
+    "      ;;",
+    "  esac",
+    "}",
+    "compdef _oneuptime oneuptime",
+    "",
+  ].join("\n");
+}
+
+function generateFishCompletion(
+  meta: CompletionMetadata,
+  program: Command,
+): string {
+  const builtInsList: string = meta.builtInCommands.join(" ");
+  const formatList: string = meta.outputFormats.join(" ");
+
   const fishLines: Array<string> = [
     "# Fish completion for oneuptime",
     "# Enable with: oneuptime completion fish | source",
     "complete -c oneuptime -f",
+    "",
+    "function __oneuptime_contexts",
+    '  set -l cfg "$HOME/.oneuptime/config.json"',
+    '  if test -f "$cfg"',
+    "    if command -q jq",
+    "      jq -r '.contexts // {} | keys[]' \"$cfg\" 2>/dev/null",
+    "    else if command -q node",
+    '      node -e \'try{const c=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));for(const k of Object.keys(c.contexts||{}))console.log(k)}catch{}\' "$cfg" 2>/dev/null',
+    "    end",
+    "  end",
+    "end",
+    "",
+    "function __oneuptime_positionals",
+    "  set -l tokens (commandline -opc)",
+    "  set -e tokens[1]",
+    "  set -l skip_next 0",
+    "  for tok in $tokens",
+    "    if test $skip_next -eq 1",
+    "      set skip_next 0",
+    "      continue",
+    "    end",
+    "    switch $tok",
+    "      case --api-key --url --context -o --output",
+    "        set skip_next 1",
+    "      case '-*'",
+    "        continue",
+    "      case '*'",
+    "        echo $tok",
+    "    end",
+    "  end",
+    "end",
+    "",
+    "function __oneuptime_using_resource",
+    "  set -l pos (__oneuptime_positionals)",
+    "  test (count $pos) -eq 1; or return 1",
+    `  contains -- "$pos[1]" ${builtInsList}; and return 1`,
+    "  return 0",
+    "end",
+    "",
+    "function __oneuptime_needs_subcommand",
+    "  set -l pos (__oneuptime_positionals)",
+    "  test (count $pos) -eq 1",
+    "end",
+    "",
   ];
 
-  for (const name of topLevelCommands) {
+  // Global flags derived from Commander
+  for (const opt of program.options) {
+    const longName: string | undefined = opt.long?.replace(/^--/, "");
+    const shortName: string | undefined = opt.short?.replace(/^-/, "");
+
+    if (!longName) {
+      continue;
+    }
+
+    const shortPart: string = shortName ? ` -s ${shortName}` : "";
+
+    if (longName === "context") {
+      fishLines.push(
+        `complete -c oneuptime${shortPart} -l ${longName} -xa "(__oneuptime_contexts)"`,
+      );
+    } else if (longName === "output") {
+      fishLines.push(
+        `complete -c oneuptime${shortPart} -l ${longName} -xa "${formatList}"`,
+      );
+    } else {
+      fishLines.push(`complete -c oneuptime${shortPart} -l ${longName}`);
+    }
+  }
+
+  for (const name of meta.topLevelCommands) {
     fishLines.push(
       `complete -c oneuptime -n "__fish_use_subcommand" -a "${name}"`,
     );
   }
 
-  for (const sub of ["list", "use", "current", "delete"]) {
-    fishLines.push(
-      `complete -c oneuptime -n "__fish_seen_subcommand_from context" -a "${sub}"`,
-    );
+  // Built-in command subcommands (context, dbt, dsym, data-checks, ...)
+  for (const [cmdName, subs] of meta.builtInSubcommands.entries()) {
+    for (const sub of subs) {
+      fishLines.push(
+        `complete -c oneuptime -n "__fish_seen_subcommand_from ${cmdName}; and __oneuptime_needs_subcommand" -a "${sub}"`,
+      );
+    }
   }
+
+  // Dynamic saved contexts for `context use` and `context delete`
+  fishLines.push(
+    'complete -c oneuptime -n "__fish_seen_subcommand_from context; and __fish_seen_subcommand_from use delete" -a "(__oneuptime_contexts)"',
+  );
 
   for (const sh of SUPPORTED_SHELLS) {
     fishLines.push(
@@ -343,22 +712,212 @@ export function generateCompletionScript(
     );
   }
 
-  const resources: Array<ResourceInfo> = discoverResources();
-  const sampleResources: string = resources
-    .slice(0, 40)
-    .map((r: ResourceInfo): string => {
-      return r.name;
-    })
-    .join(" ");
+  // Built-in command flags derived dynamically from Commander
+  for (const [cmdName, flags] of meta.builtInFlags.entries()) {
+    if (cmdName === "context" || cmdName === "completion") {
+      continue;
+    }
+    for (const flag of flags) {
+      const longName: string = flag.replace(/^--/, "");
+      if (longName === "help" || longName === "output" || longName === "json") {
+        continue;
+      }
+      fishLines.push(
+        `complete -c oneuptime -n "__fish_seen_subcommand_from ${cmdName}" -l ${longName}`,
+      );
+    }
+  }
 
-  for (const action of resourceSubcommands) {
+  // Standard operations for EVERY resource (no 40-resource cap!)
+  for (const action of STANDARD_RESOURCE_SUBCOMMANDS) {
     fishLines.push(
-      `complete -c oneuptime -n "__fish_seen_subcommand_from ${sampleResources}" -a "${action}"`,
+      `complete -c oneuptime -n "__oneuptime_using_resource" -a "${action}"`,
     );
+  }
+
+  // Resource-specific action subcommands (acknowledge, resolve, start, end, add-note, breakdown, export)
+  for (const [resName, extras] of meta.resourceExtraActions.entries()) {
+    for (const action of extras) {
+      fishLines.push(
+        `complete -c oneuptime -n "__fish_seen_subcommand_from ${resName}; and __oneuptime_needs_subcommand" -a "${action}"`,
+      );
+    }
+  }
+
+  // Resource subcommand flags derived dynamically from Commander
+  for (const [subName, flags] of meta.resourceSubcommandFlags.entries()) {
+    for (const flag of flags) {
+      const longName: string = flag.replace(/^--/, "");
+      if (longName === "help" || longName === "output" || longName === "json") {
+        continue;
+      }
+      fishLines.push(
+        `complete -c oneuptime -n "__fish_seen_subcommand_from ${subName}" -l ${longName}`,
+      );
+    }
   }
 
   fishLines.push("");
   return fishLines.join("\n");
+}
+
+function psStringList(items: ReadonlyArray<string>): string {
+  return items
+    .map((item: string): string => {
+      return `'${item.replace(/'/g, "''")}'`;
+    })
+    .join(", ");
+}
+
+function generatePowerShellCompletion(meta: CompletionMetadata): string {
+  const builtInSubEntries: Array<string> = [];
+  for (const [cmdName, subs] of meta.builtInSubcommands.entries()) {
+    builtInSubEntries.push(`        '${cmdName}' = @(${psStringList(subs)})`);
+  }
+
+  const builtInFlagEntries: Array<string> = [];
+  for (const [cmdName, flags] of meta.builtInFlags.entries()) {
+    if (meta.builtInSubcommands.has(cmdName) || cmdName === "completion") {
+      continue;
+    }
+    const merged: Array<string> = Array.from(
+      new Set([...flags, ...meta.globalFlags]),
+    ).sort();
+    builtInFlagEntries.push(
+      `        '${cmdName}' = @(${psStringList(merged)})`,
+    );
+  }
+
+  const specialResourceEntries: Array<string> = [];
+  for (const [resName, subs] of meta.resourceSubcommandsBySpecial.entries()) {
+    specialResourceEntries.push(
+      `        '${resName}' = @(${psStringList(subs)})`,
+    );
+  }
+
+  const subFlagEntries: Array<string> = [];
+  for (const [subName, flags] of meta.resourceSubcommandFlags.entries()) {
+    const merged: Array<string> = Array.from(
+      new Set([...flags, ...meta.globalFlags]),
+    ).sort();
+    subFlagEntries.push(`        '${subName}' = @(${psStringList(merged)})`);
+  }
+
+  return [
+    "# PowerShell completion for oneuptime",
+    "# Enable with: oneuptime completion powershell | Out-String | Invoke-Expression",
+    "Register-ArgumentCompleter -Native -CommandName oneuptime -ScriptBlock {",
+    "    param($wordToComplete, $commandAst, $cursorPosition)",
+    "",
+    "    function Get-OneUptimeContexts {",
+    "        $cfgPath = Join-Path $HOME '.oneuptime/config.json'",
+    "        if (Test-Path $cfgPath) {",
+    "            try {",
+    "                $cfg = Get-Content -Path $cfgPath -Raw | ConvertFrom-Json",
+    "                if ($null -ne $cfg.contexts) {",
+    "                    return @($cfg.contexts.PSObject.Properties.Name)",
+    "                }",
+    "            } catch {}",
+    "        }",
+    "        return @()",
+    "    }",
+    "",
+    `    $topCommands = @(${psStringList(meta.topLevelCommands)})`,
+    `    $globalFlags = @(${psStringList(meta.globalFlags)})`,
+    `    $outputFormats = @(${psStringList(meta.outputFormats)})`,
+    `    $shells = @(${psStringList(SUPPORTED_SHELLS)})`,
+    `    $resourceSubs = @(${psStringList(STANDARD_RESOURCE_SUBCOMMANDS)})`,
+    "    $builtInSubs = @{",
+    ...builtInSubEntries,
+    "    }",
+    "    $builtInFlags = @{",
+    ...builtInFlagEntries,
+    "    }",
+    "    $specialResourceSubs = @{",
+    ...specialResourceEntries,
+    "    }",
+    "    $subFlags = @{",
+    ...subFlagEntries,
+    "    }",
+    "",
+    "    $elements = @($commandAst.CommandElements | ForEach-Object { $_.Extent.Text })",
+    "    $prev = if ($elements.Count -ge 2) { $elements[$elements.Count - 1] } else { '' }",
+    "    if ($wordToComplete -ne '' -and $elements.Count -ge 2) {",
+    "        $prev = $elements[$elements.Count - 2]",
+    "    }",
+    "",
+    "    $candidates = @()",
+    "    if ($prev -eq '--context') {",
+    "        $candidates = Get-OneUptimeContexts",
+    "    } elseif ($prev -eq '-o' -or $prev -eq '--output') {",
+    "        $candidates = $outputFormats",
+    "    } else {",
+    "        $positionals = @()",
+    "        $skipNext = $false",
+    "        for ($i = 1; $i -lt $elements.Count; $i++) {",
+    "            $tok = $elements[$i]",
+    "            if ($i -eq ($elements.Count - 1) -and $wordToComplete -ne '') { continue }",
+    "            if ($skipNext) { $skipNext = $false; continue }",
+    "            if ($tok -in @('--api-key', '--url', '--context', '-o', '--output')) { $skipNext = $true; continue }",
+    "            if ($tok.StartsWith('-')) { continue }",
+    "            $positionals += $tok",
+    "        }",
+    "",
+    "        if ($positionals.Count -eq 0) {",
+    "            $candidates = $topCommands + $globalFlags",
+    "        } elseif ($positionals.Count -eq 1) {",
+    "            $cmd = $positionals[0]",
+    "            if ($cmd -eq 'completion') {",
+    "                $candidates = $shells",
+    "            } elseif ($builtInSubs.ContainsKey($cmd)) {",
+    "                $candidates = $builtInSubs[$cmd]",
+    "            } elseif ($builtInFlags.ContainsKey($cmd)) {",
+    "                $candidates = $builtInFlags[$cmd]",
+    "            } elseif ($specialResourceSubs.ContainsKey($cmd)) {",
+    "                $candidates = $specialResourceSubs[$cmd]",
+    "            } else {",
+    "                $candidates = $resourceSubs",
+    "            }",
+    "        } else {",
+    "            $cmd = $positionals[0]",
+    "            $sub = $positionals[1]",
+    "            if ($cmd -eq 'context' -and ($sub -eq 'use' -or $sub -eq 'delete')) {",
+    "                $candidates = Get-OneUptimeContexts",
+    "            } elseif ($subFlags.ContainsKey($sub)) {",
+    "                $candidates = $subFlags[$sub]",
+    "            } else {",
+    "                $candidates = $globalFlags",
+    "            }",
+    "        }",
+    "    }",
+    "",
+    '    $candidates | Where-Object { $_ -like "$wordToComplete*" } | ForEach-Object {',
+    "        [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_)",
+    "    }",
+    "}",
+    "",
+  ].join("\n");
+}
+
+export function generateCompletionScript(
+  shell: SupportedShell,
+  program: Command,
+): string {
+  const meta: CompletionMetadata = collectCompletionMetadata(program);
+
+  if (shell === "bash") {
+    return generateBashCompletion(meta);
+  }
+
+  if (shell === "zsh") {
+    return generateZshCompletion(meta);
+  }
+
+  if (shell === "powershell") {
+    return generatePowerShellCompletion(meta);
+  }
+
+  return generateFishCompletion(meta, program);
 }
 
 function getProgramOptions(program: Command): CLIOptions {
@@ -404,7 +963,7 @@ export function registerOperatorCommands(program: Command): void {
     .addOption(createOutputOption())
     .addOption(createJsonOption())
     .action(async (_options: unknown, cmd: Command) => {
-      const asJson: boolean = isJsonOutputRequested(cmd);
+      const asStructured: boolean = isStructuredOutputRequested(cmd);
       const cliOpts: CLIOptions = getProgramOptions(program);
       const cliVersion: string = readCliVersion();
       const checks: Array<DoctorCheck> = [];
@@ -439,98 +998,109 @@ export function registerOperatorCommands(program: Command): void {
       }
 
       if (creds) {
-        // 1. Server reachability & version check
-        let serverVersion: string | null = null;
-        try {
-          serverVersion = await getServerVersion(creds.apiUrl);
-          const matched: boolean | null = versionsMatch(
-            cliVersion,
-            serverVersion,
-          );
+        const spinner: Spinner = createSpinner(
+          `Checking server reachability at ${creds.apiUrl}...`,
+          { disabled: asStructured },
+        ).start();
 
-          if (matched === false && serverVersion) {
-            checks.push({
-              name: "version",
-              status: "warn",
-              detail: getVersionMismatchWarning(cliVersion, serverVersion),
-            });
-          } else {
+        try {
+          // 1. Server reachability & version check
+          let serverVersion: string | null = null;
+          try {
+            serverVersion = await getServerVersion(creds.apiUrl);
+            const matched: boolean | null = versionsMatch(
+              cliVersion,
+              serverVersion,
+            );
+
+            if (matched === false && serverVersion) {
+              checks.push({
+                name: "version",
+                status: "warn",
+                detail: getVersionMismatchWarning(cliVersion, serverVersion),
+              });
+            } else {
+              checks.push({
+                name: "reachability",
+                status: "pass",
+                detail: serverVersion
+                  ? `Reachable at ${creds.apiUrl} (server ${serverVersion}, CLI ${cliVersion})`
+                  : `Reachable at ${creds.apiUrl} (CLI ${cliVersion})`,
+              });
+            }
+          } catch (error) {
             checks.push({
               name: "reachability",
-              status: "pass",
-              detail: serverVersion
-                ? `Reachable at ${creds.apiUrl} (server ${serverVersion}, CLI ${cliVersion})`
-                : `Reachable at ${creds.apiUrl} (CLI ${cliVersion})`,
+              status: "fail",
+              detail: `Could not reach ${creds.apiUrl}: ${error instanceof Error ? error.message : String(error)}`,
             });
+            exitCode = ExitCode.GeneralError;
           }
-        } catch (error) {
-          checks.push({
-            name: "reachability",
-            status: "fail",
-            detail: `Could not reach ${creds.apiUrl}: ${error instanceof Error ? error.message : String(error)}`,
-          });
-          exitCode = ExitCode.GeneralError;
-        }
 
-        // 2. Authentication check
-        try {
-          const project: { _id: string; name: string } | null =
-            await readKeyProject(creds);
-          checks.push({
-            name: "authentication",
-            status: "pass",
-            detail: project
-              ? `Authenticated for project "${project.name}" (${project._id})`
-              : "API key accepted by server (limited project read scope)",
-          });
-        } catch (error) {
-          checks.push({
-            name: "authentication",
-            status: "fail",
-            detail: error instanceof Error ? error.message : String(error),
-          });
-          if (exitCode === ExitCode.Success) {
-            exitCode = ExitCode.AuthError;
-          }
-        }
-
-        // 3. Installation health doctor endpoint (when authenticated as admin)
-        try {
-          const doctorResult: AdminDoctorResult = await getAdminDoctorHealth({
-            apiUrl: creds.apiUrl,
-            apiKey: creds.apiKey,
-          });
-
-          if (doctorResult.status === "ok") {
-            const overall: string =
-              typeof doctorResult.data?.["status"] === "string"
-                ? doctorResult.data["status"]
-                : "healthy";
+          // 2. Authentication check
+          spinner.update("Checking authentication...");
+          try {
+            const project: { _id: string; name: string } | null =
+              await readKeyProject(creds);
             checks.push({
-              name: "server-health",
-              status: overall.toLowerCase() === "healthy" ? "pass" : "warn",
-              detail: `Admin doctor status: ${overall}`,
+              name: "authentication",
+              status: "pass",
+              detail: project
+                ? `Authenticated for project "${project.name}" (${project._id})`
+                : "API key accepted by server (limited project read scope)",
             });
-          } else if (doctorResult.status === "skipped") {
+          } catch (error) {
+            checks.push({
+              name: "authentication",
+              status: "fail",
+              detail: error instanceof Error ? error.message : String(error),
+            });
+            if (exitCode === ExitCode.Success) {
+              exitCode = ExitCode.AuthError;
+            }
+          }
+
+          // 3. Installation health doctor endpoint (when authenticated as admin)
+          spinner.update("Checking installation health...");
+          try {
+            const doctorResult: AdminDoctorResult = await getAdminDoctorHealth({
+              apiUrl: creds.apiUrl,
+              apiKey: creds.apiKey,
+            });
+
+            if (doctorResult.status === "ok") {
+              const overall: string =
+                typeof doctorResult.data?.["status"] === "string"
+                  ? doctorResult.data["status"]
+                  : "healthy";
+              checks.push({
+                name: "server-health",
+                status: overall.toLowerCase() === "healthy" ? "pass" : "warn",
+                detail: `Admin doctor status: ${overall}`,
+              });
+            } else if (doctorResult.status === "skipped") {
+              checks.push({
+                name: "server-health",
+                status: "skip",
+                detail:
+                  "Skipped /api/admin/health/doctor (master admin access required)",
+              });
+            } else {
+              checks.push({
+                name: "server-health",
+                status: "warn",
+                detail: `Admin doctor returned HTTP ${doctorResult.statusCode}: ${doctorResult.message || "error"}`,
+              });
+            }
+          } catch (error) {
             checks.push({
               name: "server-health",
               status: "skip",
-              detail:
-                "Skipped /api/admin/health/doctor (master admin access required)",
-            });
-          } else {
-            checks.push({
-              name: "server-health",
-              status: "warn",
-              detail: `Admin doctor returned HTTP ${doctorResult.statusCode}: ${doctorResult.message || "error"}`,
+              detail: `Skipped /api/admin/health/doctor: ${error instanceof Error ? error.message : String(error)}`,
             });
           }
-        } catch (error) {
-          checks.push({
-            name: "server-health",
-            status: "skip",
-            detail: `Skipped /api/admin/health/doctor: ${error instanceof Error ? error.message : String(error)}`,
-          });
+        } finally {
+          spinner.stop();
         }
       }
 
@@ -538,7 +1108,7 @@ export function registerOperatorCommands(program: Command): void {
         return check.status === "fail";
       });
 
-      if (asJson) {
+      if (asStructured) {
         // eslint-disable-next-line no-console
         console.log(
           formatOutput(
@@ -724,7 +1294,10 @@ export function registerOperatorCommands(program: Command): void {
           const initialRows: Array<JSONObject> = await fetchBatch(sinceDate);
 
           if (!options.follow) {
-            if (outputFormat === OutputFormat.JSON) {
+            if (
+              outputFormat === OutputFormat.JSON ||
+              outputFormat === OutputFormat.YAML
+            ) {
               // eslint-disable-next-line no-console
               console.log(formatOutput(initialRows, outputFormat));
               return;
@@ -841,7 +1414,9 @@ export function registerOperatorCommands(program: Command): void {
   // Shell completion command
   program
     .command("completion <shell>")
-    .description("Generate shell completion script for bash, zsh, or fish")
+    .description(
+      "Generate shell completion script for bash, zsh, fish, or powershell",
+    )
     .addOption(createOutputOption())
     .addOption(createJsonOption())
     .action((shellArg: string, _options: unknown, cmd: Command) => {
@@ -859,7 +1434,7 @@ export function registerOperatorCommands(program: Command): void {
       const shell: SupportedShell = normalized as SupportedShell;
       const script: string = generateCompletionScript(shell, program);
 
-      if (isJsonOutputRequested(cmd)) {
+      if (isStructuredOutputRequested(cmd)) {
         // eslint-disable-next-line no-console
         console.log(formatOutput({ shell, script }, resolveOutputFormat(cmd)));
         return;
