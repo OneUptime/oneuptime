@@ -150,6 +150,10 @@ kubectl run -n default curl-test --rm -it --image=curlimages/curl --restart=Neve
 
 Set `<service>.keda.fallback.replicas` so a tier holds a sane replica count when that endpoint is unreadable, rather than collapsing to `minReplicaCount`.
 
+### CPU targets and requests
+
+Each pod of `app`, `worker`, `ingest` and `telemetryWriter` runs one Node.js process, which uses at most one CPU. KEDA measures CPU utilization against `<service>.resources.requests.cpu`, so a pod can show at most `100 / requests.cpu` percent (in cores): 50% at 2 CPUs, about 66% at 1500m. A `<service>.keda.targetCPUUtilizationPercentage` above that is never reached, KEDA does not scale, and the saturated pods are restarted by the liveness probe. Keep the target at or under `100 / requests.cpu`, or request fewer CPUs per pod and run more pods. `helm install` and `helm upgrade` print a warning for such a target, and keep going.
+
 ### Turning KEDA back off
 
 Set `keda.enabled: false` and every per-service `<service>.keda.enabled: false` in the same `helm upgrade`. Leaving a per-service flag on is refused rather than silently applied — with the global flag off it would render no `ScaledObject` at all, and it would uninstall the operator out from under the ones already running.

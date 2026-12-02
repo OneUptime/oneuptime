@@ -1,0 +1,511 @@
+# Each pod of app, worker, ingest, telemetryWriter, home and the probes runs one
+# Node.js process, which uses at most one CPU. CPU utilization is measured
+# against the pod's request, so a pod can show at most 100 / requests.cpu (in
+# cores) percent: a customer who set app.keda.targetCPUUtilizationPercentage to
+# 65 with 2 CPUs requested saw the pods saturate near 50%, KEDA never scaled,
+# and the liveness probe restarted them. NOTES.txt now says so, as a warning
+# and never a failure, so installs with such a target keep upgrading
+# (oneuptime.singleProcessCpuWarnings).
+suite: CPU targets one Node.js process cannot reach
+templates:
+  - templates/NOTES.txt
+release:
+  name: ou
+  namespace: oneuptime
+tests:
+  - it: warns for the customer case - KEDA, 2 CPUs requested, a target of 65
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\nWARNING: some services autoscale on a CPU target their pods cannot reach:\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 65 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "one Node\\.js process, which uses at most one\\nCPU"
+
+  - it: warns for 1500m at 70 and names the target that fits
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 70
+      app.resources.requests.cpu: "1500m"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 70 with app\\.resources\\.requests\\.cpu 1500m: one Node\\.js process per pod tops out near 66%, so KEDA may never scale it\\. Use a target of 66 or lower, or request 1 CPU\\.\\n"
+
+  - it: reads a request written as a string, a float and millicores
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: "2"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 65 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: reads a fractional request - 0.5 CPU tops out near 200%, so a target of 250 warns
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 250
+      app.resources.requests.cpu: "0.5"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 250 with app\\.resources\\.requests\\.cpu 0.5: one Node\\.js process per pod tops out near 200%, so KEDA may never scale it\\. Use a target of 200 or lower, or request 400m\\.\\n"
+
+  - it: names whole CPUs in the plural when more than one fits - 4 CPUs at 40
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 40
+      app.resources.requests.cpu: 4
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 40 with app\\.resources\\.requests\\.cpu 4: one Node\\.js process per pod tops out near 25%, so KEDA may never scale it\\. Use a target of 25 or lower, or request 2 CPUs\\.\\n"
+
+  - it: does not warn for 1 CPU at 65
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 1
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: does not warn for exactly 50 at 2 CPUs
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 50
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: warns for 51 at 2 CPUs, one point over
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 51
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 51 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: does not warn for exactly 66 at 1500m
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 66
+      app.resources.requests.cpu: "1500m"
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: does not warn for a target of 0, which turns the CPU trigger off
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 0
+      app.keda.probeSchedulingQueueDepthThreshold: 5
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: does not warn when no CPU target is set
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.resources.requests.cpu: 4
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: leaves a missing CPU request to the warning that already covers it (autoscaling needs requests)
+    set:
+      autoscaling.enabled: true
+      app.autoscaling.targetCPUUtilizationPercentage: 90
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app: set app\\.resources\\.requests\\.cpu and app\\.resources\\.requests\\.memory\\n"
+
+  - it: says nothing while neither KEDA nor autoscaling is on
+    set:
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: says nothing while the app's own KEDA flag is off, whatever its target
+    set:
+      keda.enabled: true
+      app.keda.enabled: false
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: says nothing for an app whose autoscaler is disabled
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.disableAutoscaler: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: worker - warns through KEDA
+    set:
+      keda.enabled: true
+      worker.enabled: true
+      worker.keda.enabled: true
+      worker.keda.targetCPUUtilizationPercentage: 70
+      worker.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - worker\\.keda\\.targetCPUUtilizationPercentage is 70 with worker\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: ingest - warns through KEDA
+    set:
+      keda.enabled: true
+      ingest.enabled: true
+      ingest.keda.enabled: true
+      ingest.keda.targetCPUUtilizationPercentage: 70
+      ingest.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - ingest\\.keda\\.targetCPUUtilizationPercentage is 70 with ingest\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: telemetryWriter - warns through KEDA
+    set:
+      keda.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.keda.enabled: true
+      telemetryWriter.keda.targetCPUUtilizationPercentage: 80
+      telemetryWriter.resources.requests.cpu: 4
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - telemetryWriter\\.keda\\.targetCPUUtilizationPercentage is 80 with telemetryWriter\\.resources\\.requests\\.cpu 4: one Node\\.js process per pod tops out near 25%, so KEDA may never scale it\\. Use a target of 25 or lower, or request 1 CPU\\.\\n"
+
+  - it: app - warns through the HPA, with the global target
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - autoscaling\\.targetCPUUtilizationPercentage is 65 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: app - a per-service target wins over the global one, and the line names its path
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 40
+      app.autoscaling.targetCPUUtilizationPercentage: 90
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.autoscaling\\.targetCPUUtilizationPercentage is 90 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: app - a per-service target under the ceiling quiets a global one over it
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 90
+      app.autoscaling.targetCPUUtilizationPercentage: 45
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "\\n  - [a-z.]*targetCPUUtilizationPercentage is \\d+ with app\\."
+
+  - it: app - a per-service target of 0 turns its CPU target off, whatever the global one is
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 90
+      app.autoscaling.targetCPUUtilizationPercentage: 0
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "\\n  - [a-z.]*targetCPUUtilizationPercentage is \\d+ with app\\."
+
+  - it: app - a per-service autoscaling.enabled false turns its HPA off
+    set:
+      autoscaling.enabled: true
+      app.autoscaling.enabled: false
+      autoscaling.targetCPUUtilizationPercentage: 90
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with app\\."
+
+  - it: app - the global target applies unchanged to 1 CPU at 80
+    set:
+      autoscaling.enabled: true
+      app.resources.requests.cpu: 1
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with app\\."
+
+  - it: worker - warns through the HPA
+    set:
+      autoscaling.enabled: true
+      worker.enabled: true
+      worker.autoscaling.targetCPUUtilizationPercentage: 75
+      worker.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - worker\\.autoscaling\\.targetCPUUtilizationPercentage is 75 with worker\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: ingest - warns through the HPA
+    set:
+      autoscaling.enabled: true
+      ingest.enabled: true
+      ingest.autoscaling.targetCPUUtilizationPercentage: 75
+      ingest.resources.requests.cpu: "1500m"
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - ingest\\.autoscaling\\.targetCPUUtilizationPercentage is 75 with ingest\\.resources\\.requests\\.cpu 1500m: one Node\\.js process per pod tops out near 66%, so the HPA may never scale it\\. Use a target of 66 or lower, or request 1 CPU\\.\\n"
+
+  - it: telemetryWriter - warns through its opt-in HPA
+    set:
+      autoscaling.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.autoscaling.enabled: true
+      telemetryWriter.autoscaling.targetCPUUtilizationPercentage: 70
+      telemetryWriter.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - telemetryWriter\\.autoscaling\\.targetCPUUtilizationPercentage is 70 with telemetryWriter\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: telemetryWriter - says nothing while its HPA is not opted in
+    set:
+      autoscaling.enabled: true
+      telemetryWriter.enabled: true
+      telemetryWriter.autoscaling.targetCPUUtilizationPercentage: 70
+      telemetryWriter.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with telemetryWriter\\."
+
+  - it: probes - warns for each probe through the HPA, naming its key
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 65
+      probes.one.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - autoscaling\\.targetCPUUtilizationPercentage is 65 with probes\\.one\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: probes - a per-probe target is named by its own path
+    set:
+      autoscaling.enabled: true
+      probes.one.autoscaling.targetCPUUtilizationPercentage: 95
+      probes.one.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - probes\\.one\\.autoscaling\\.targetCPUUtilizationPercentage is 95 with probes\\.one\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: probes - says nothing for a probe whose autoscaler is disabled
+    set:
+      autoscaling.enabled: true
+      probes.one.disableAutoscaler: true
+      probes.one.resources.requests.cpu: 2
+      autoscaling.targetCPUUtilizationPercentage: 95
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with probes\\.one"
+
+  - it: home - warns through the HPA once it requests more than one CPU's worth
+    set:
+      autoscaling.enabled: true
+      home.enabled: true
+      home.resources.requests.cpu: 2
+      autoscaling.targetCPUUtilizationPercentage: 70
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - autoscaling\\.targetCPUUtilizationPercentage is 70 with home\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: home - its stock 300m request leaves the default target of 80 alone
+    set:
+      autoscaling.enabled: true
+      home.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with home\\."
+
+  - it: nginx is not one Node.js process, so a big request there is no warning
+    set:
+      autoscaling.enabled: true
+      nginx.resources.requests.cpu: 4
+      nginx.resources.requests.memory: 128Mi
+      autoscaling.targetCPUUtilizationPercentage: 90
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with nginx\\."
+
+  - it: KEDA replaces the HPA - the line names the KEDA path, not the global autoscaling target
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 90
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 65 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "\\n  - autoscaling\\.targetCPUUtilizationPercentage is \\d+ with app"
+
+  - it: KEDA at a target of 0 hands the service to nothing - the HPA is off, so no line
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 90
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 0
+      app.keda.probeSchedulingQueueDepthThreshold: 5
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "with app\\."
+
+  - it: lists several services at once, each on its own line
+    set:
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+      worker.enabled: true
+      worker.keda.enabled: true
+      worker.keda.targetCPUUtilizationPercentage: 70
+      worker.resources.requests.cpu: "1500m"
+      ingest.enabled: true
+      ingest.keda.enabled: true
+      ingest.keda.targetCPUUtilizationPercentage: 50
+      ingest.resources.requests.cpu: 1
+      telemetryWriter.enabled: true
+      telemetryWriter.keda.enabled: true
+      telemetryWriter.keda.targetCPUUtilizationPercentage: 90
+      telemetryWriter.resources.requests.cpu: 4
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 65 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - worker\\.keda\\.targetCPUUtilizationPercentage is 70 with worker\\.resources\\.requests\\.cpu 1500m: one Node\\.js process per pod tops out near 66%, so KEDA may never scale it\\. Use a target of 66 or lower, or request 1 CPU\\.\\n"
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "ingest\\.keda\\.targetCPUUtilizationPercentage is"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - telemetryWriter\\.keda\\.targetCPUUtilizationPercentage is 90 with telemetryWriter\\.resources\\.requests\\.cpu 4: one Node\\.js process per pod tops out near 25%, so KEDA may never scale it\\. Use a target of 25 or lower, or request 1 CPU\\.\\n"
+
+  - it: mixes KEDA and HPA services in one list
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 65
+      probes.one.resources.requests.cpu: 2
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - app\\.keda\\.targetCPUUtilizationPercentage is 65 with app\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so KEDA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\n  - autoscaling\\.targetCPUUtilizationPercentage is 65 with probes\\.one\\.resources\\.requests\\.cpu 2: one Node\\.js process per pod tops out near 50%, so the HPA may never scale it\\. Use a target of 50 or lower, or request 1 CPU\\.\\n"
+
+  - it: sits beside the existing missing-requests warning without hiding it
+    set:
+      autoscaling.enabled: true
+      autoscaling.targetCPUUtilizationPercentage: 65
+      probes.one.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "autoscale on a resource their pods do not request"
+      - template: templates/NOTES.txt
+        matchRegexRaw:
+          pattern: "\\nWARNING: some services autoscale on a CPU target their pods cannot reach:\\n"
+
+  - it: disableDeployments renders no Deployments, so there is nothing to warn about
+    set:
+      deployment.disableDeployments: true
+      keda.enabled: true
+      app.keda.enabled: true
+      app.keda.targetCPUUtilizationPercentage: 65
+      app.resources.requests.cpu: 2
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: says nothing on the scale profiles, which size requests and targets together
+    set:
+      scale: medium
+      autoscaling.enabled: true
+      keda.enabled: true
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
+
+  - it: says nothing on the stock values
+    asserts:
+      - template: templates/NOTES.txt
+        notMatchRegexRaw:
+          pattern: "autoscale on a CPU target their pods cannot reach"
