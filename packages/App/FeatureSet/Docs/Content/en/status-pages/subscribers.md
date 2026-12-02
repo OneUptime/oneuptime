@@ -249,7 +249,7 @@ An incident's messages â€” created, state changed, public note and postmortem â€
 
 Subscribers hear about an incident's postmortem once, when it is published: the first time the status page shows it. The status page shows a postmortem when **Publish on Status Page** is on and the postmortem has a note; its attachments are shown with the note, never without it. So switching publishing on over a written note publishes it, and so does writing the note of a postmortem that is switched on. **Notify Subscribers**, on the same form, decides whether they are told at all. After that:
 
-- **Saving it again tells nobody.** The **Edit Postmortem Note** form sends the whole postmortem with every save, and an API client, Terraform or a workflow may write the whole incident back; what was already published is not news.
+- **Saving it again tells nobody.** The **Edit Publishing** form sends **Publish on Status Page** with every save, and an API client, Terraform or a workflow may write the whole incident back; what was already published is not news.
 - **Editing a published postmortem tells nobody either.** The status page shows the new note at once, and the incident feed records it once, as **Postmortem Note updated**, but subscribers were told already. Whitespace around the note does not count as a change.
 - **Taking it off the status page tells nobody, and publishing it again tells them again**: they saw it go. Emptying the note of a published postmortem takes it off the status page too.
 - **A postmortem switched on with no note shows nothing**, so nobody is told until its note is written.

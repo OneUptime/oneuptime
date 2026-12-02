@@ -249,7 +249,7 @@ As mensagens de um incidente — criado, mudança de estado, nota pública e pos
 
 Os assinantes ficam sabendo do post-mortem de um incidente uma vez, quando ele é publicado: a primeira vez que a página de status o mostra. A página de status mostra um post-mortem quando **Publicar na Página de status** está ligado e o post-mortem tem uma nota; os anexos dele são mostrados com a nota, nunca sem ela. Então ligar a publicação sobre uma nota escrita o publica, assim como escrever a nota de um post-mortem que está ligado. **Notificar assinantes**, no mesmo formulário, decide se eles são avisados. Depois disso:
 
-- **Salvá-lo de novo não avisa ninguém.** O formulário **Editar nota do post-mortem** envia o post-mortem inteiro a cada salvamento, e um cliente de API, o Terraform ou um workflow pode gravar o incidente inteiro de volta; o que já estava publicado não é novidade.
+- **Salvá-lo de novo não avisa ninguém.** O formulário **Editar publicação** envia **Publicar na Página de status** a cada salvamento, e um cliente de API, o Terraform ou um workflow pode gravar o incidente inteiro de volta; o que já estava publicado não é novidade.
 - **Editar um post-mortem publicado também não avisa ninguém.** A página de status mostra a nova nota na hora, e o feed do incidente a registra uma vez, como **Postmortem Note updated**, mas os assinantes já foram avisados. Espaços em volta da nota não contam como mudança.
 - **Tirá-lo da página de status não avisa ninguém, e publicá-lo de novo os avisa de novo**: eles o viram sumir. Esvaziar a nota de um post-mortem publicado também o tira da página de status.
 - **Um post-mortem ligado sem nota não mostra nada**, então ninguém é avisado até que a nota dele seja escrita.

@@ -249,7 +249,7 @@ En hændelses beskeder — oprettet, tilstand ændret, offentlig note og postmor
 
 Abonnenter hører om en hændelses postmortem én gang, når den offentliggøres: første gang statussiden viser den. Statussiden viser en postmortem, når **Offentliggør på statussiden** er slået til, og postmortem'en har en note; dens vedhæftninger vises sammen med noten, aldrig uden den. Så at slå offentliggørelse til over en skrevet note offentliggør den, og det gør det også at skrive noten til en postmortem, der er slået til. **Underret abonnenter** på den samme formular bestemmer, om de overhovedet får besked. Derefter:
 
-- **At gemme den igen giver ingen besked.** Formularen **Rediger obduktionsnote** sender hele postmortem'en ved hver gemning, og en API-klient, Terraform eller en arbejdsgang kan skrive hele hændelsen tilbage; det, der allerede var offentliggjort, er ikke nyt.
+- **At gemme den igen giver ingen besked.** Formularen **Rediger offentliggørelse** sender **Offentliggør på statussiden** ved hver gemning, og en API-klient, Terraform eller en arbejdsgang kan skrive hele hændelsen tilbage; det, der allerede var offentliggjort, er ikke nyt.
 - **At redigere en offentliggjort postmortem giver heller ingen besked.** Statussiden viser den nye note med det samme, og hændelsesfeedet registrerer den én gang, som **Postmortem Note updated**, men abonnenterne har allerede fået besked. Mellemrum omkring noten tæller ikke som en ændring.
 - **At fjerne den fra statussiden giver ingen besked, og at offentliggøre den igen giver dem besked igen**: de så den forsvinde. At tømme noten i en offentliggjort postmortem fjerner den også fra statussiden.
 - **En postmortem, der er slået til uden en note, viser intet**, så ingen får besked, før dens note er skrevet.
