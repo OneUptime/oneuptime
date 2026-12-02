@@ -408,6 +408,128 @@ describe("MCP OAuth, end to end", () => {
     });
   });
 
+  /*
+   * Google Antigravity signs in from web pages of its own, not from this
+   * machine (antigravity.google/docs/mcp#oauth). Its App, CLI and IDE are the
+   * client its metadata document describes, as this server's metadata offers,
+   * and its Remote Agents register a client of their own. Each surface sends
+   * the resource parameter (RFC 8707) with the server's address.
+   */
+  describe("Google Antigravity, from each of its surfaces", () => {
+    interface AntigravitySurface {
+      surface: string;
+      clientName: string;
+      redirectUri: string;
+      verifiedHost: string | null;
+      client: () => Promise<{ clientId: string; redirectUri: string }>;
+    }
+
+    const surfaces: Array<AntigravitySurface> = [
+      {
+        surface: "its App, CLI and IDE, with its metadata document",
+        clientName: "Google Antigravity",
+        redirectUri: "https://antigravity.google/oauth-callback",
+        verifiedHost: "antigravity.google",
+        client: async (): Promise<{
+          clientId: string;
+          redirectUri: string;
+        }> => {
+          return harness.addMetadataDocumentClient({
+            clientId: "https://antigravity.google/oauth/client-metadata.json",
+            clientName: "Google Antigravity",
+            clientUri: "https://antigravity.google/",
+            redirectUris: ["https://antigravity.google/oauth-callback"],
+          });
+        },
+      },
+      {
+        surface: "its Remote Agents, which register",
+        clientName: "Google Antigravity Remote",
+        redirectUri: "https://antigravity.google.com/oauth/callback",
+        verifiedHost: null,
+        client: async (): Promise<{
+          clientId: string;
+          redirectUri: string;
+        }> => {
+          return await harness.register({
+            client_name: "Google Antigravity Remote",
+            redirect_uris: ["https://antigravity.google.com/oauth/callback"],
+            token_endpoint_auth_method: "none",
+            grant_types: ["authorization_code", "refresh_token"],
+            response_types: ["code"],
+          });
+        },
+      },
+    ];
+
+    it.each(surfaces)(
+      "$surface: the member sees where the code goes, and the tool is called as them",
+      async (surface: AntigravitySurface) => {
+        const client: { clientId: string; redirectUri: string } =
+          await surface.client();
+        const pkce: PkcePair = OAuthTestHarness.pkce();
+
+        const ticket: string = await harness.authorizeForTicket({
+          clientId: client.clientId,
+          redirectUri: surface.redirectUri,
+          codeChallenge: pkce.codeChallenge,
+          scope: "mcp:read mcp:write",
+          state: "antigravity-state",
+          resource: harness.resource,
+        });
+
+        harness.signIn(member);
+
+        const details: HttpResult = await harness.consent("details", {
+          request: ticket,
+        });
+
+        expect(details.json.client).toMatchObject({
+          name: surface.clientName,
+          verifiedHost: surface.verifiedHost,
+          redirectTarget: new URL(surface.redirectUri).host,
+          isLoopbackRedirect: false,
+        });
+
+        const approval: HttpResult = await harness.consent("approve", {
+          request: ticket,
+          projectId: project.id.toString(),
+          access: "write",
+        });
+        const callback: URL = new URL(approval.json.redirectUrl);
+
+        expect(`${callback.origin}${callback.pathname}`).toBe(
+          surface.redirectUri,
+        );
+        expect(callback.searchParams.get("state")).toBe("antigravity-state");
+
+        const tokens: HttpResult = await harness.token({
+          grant_type: "authorization_code",
+          client_id: client.clientId,
+          code: callback.searchParams.get("code")!,
+          code_verifier: pkce.codeVerifier,
+          redirect_uri: surface.redirectUri,
+          resource: harness.resource,
+        });
+
+        expect(tokens.status).toBe(200);
+
+        const answered: HttpResult = await harness.callTool(
+          "list_incidents",
+          {},
+          OAuthTestHarness.bearer(tokens.json.access_token),
+        );
+
+        expect(answered.status).toBe(200);
+        expect(toolPayload(answered).success).toBe(true);
+        expect(
+          McpDelegationToken.verify(api.calls[0]!.headers[DELEGATION_HEADER])!
+            .clientName,
+        ).toBe(surface.clientName);
+      },
+    );
+  });
+
   describe("what the API is shown", () => {
     it("is a delegation token and nothing else: never the access token, never an API key header", async () => {
       const connected: ConnectedClient = await connect();

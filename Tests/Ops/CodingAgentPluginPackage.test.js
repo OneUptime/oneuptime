@@ -21,6 +21,11 @@ const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const SCRIPT = "Scripts/MCP/BuildCodingAgentPlugin.js";
 const PACKAGE_DIRECTORY = "packages/App/FeatureSet/MCP/CodingAgentPlugin";
 const CHATGPT_DIRECTORY = "packages/App/FeatureSet/MCP/ChatGPTPlugin";
+const BRAND_ICON =
+  "packages/Common/Server/Static/Brand/favicons/oneuptime-up-v1.svg";
+
+// The files of the other clients, which Antigravity's validator warns it skips.
+const OTHER_CLIENTS_FILES = [".mcp.json", "mcp.json", "plugin.json"];
 
 function filesUnder(directory) {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -82,7 +87,7 @@ test("npm run build-coding-agent-plugin runs it", () => {
   expect(scripts["build-coding-agent-plugin"]).toBe(`node ./${SCRIPT}`);
 });
 
-test("writes the manifests, the README, the licence, the icon and every skill, and nothing else", () => {
+test("writes the manifests, the README, the licence, the icons and every skill, and nothing else", () => {
   const output = path.join(workDir, "all");
   const result = build([output]);
 
@@ -90,18 +95,48 @@ test("writes the manifests, the README, the licence, the icon and every skill, a
   expect(skillFiles().length).toBeGreaterThanOrEqual(3);
   expect(relativeFiles(output)).toEqual(
     [
+      ".antigravity-plugin/plugin.json",
       ".claude-plugin/plugin.json",
       ".cursor-plugin/plugin.json",
       ".mcp.json",
       "LICENSE",
       "NOTICE",
       "README.md",
+      "assets/antigravity-logo.svg",
       "assets/logo.png",
       "mcp.json",
+      "mcp_config.json",
       "plugin.json",
       ...skillFiles(),
     ].sort(),
   );
+});
+
+test("gives Antigravity OneUptime's own icon, its view widened by an eighth of its side each way", () => {
+  const output = path.join(workDir, "antigravity-logo");
+  expect(build([output]).status).toBe(0);
+
+  const logo = fs.readFileSync(
+    path.join(output, "assets/antigravity-logo.svg"),
+    "utf8",
+  );
+  const icon = fs.readFileSync(path.join(REPO_ROOT, BRAND_ICON), "utf8");
+  const iconRoot =
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 375 375">';
+  const logoRoot =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="-46.875 -46.875 468.75 468.75">';
+
+  // 46.875 of 468.75 is a tenth: the icon's square fills the middle 0.8.
+  expect(icon.startsWith(iconRoot)).toBe(true);
+  expect(logo).toBe(logoRoot + icon.slice(iconRoot.length));
+
+  const manifest = JSON.parse(
+    fs.readFileSync(
+      path.join(output, ".antigravity-plugin/plugin.json"),
+      "utf8",
+    ),
+  );
+  expect(manifest.logo).toBe("assets/antigravity-logo.svg");
 });
 
 test("copies the skills, the licence and the ChatGPT listing's icon byte for byte", () => {
@@ -128,12 +163,13 @@ test("copies the skills, the licence and the ChatGPT listing's icon byte for byt
   }
 });
 
-// The version each of the three manifests carries.
+// The version each of the four manifests carries.
 function versionsIn(output) {
   return [
     "plugin.json",
     ".claude-plugin/plugin.json",
     ".cursor-plugin/plugin.json",
+    ".antigravity-plugin/plugin.json",
   ].map((file) => {
     return JSON.parse(fs.readFileSync(path.join(output, file), "utf8")).version;
   });
@@ -145,11 +181,54 @@ test("stamps every manifest with the repository's VERSION, or with the version -
     .trim();
   const byDefault = path.join(workDir, "default-version");
   expect(build([byDefault]).status).toBe(0);
-  expect(versionsIn(byDefault)).toEqual([release, release, release]);
+  expect(versionsIn(byDefault)).toEqual([release, release, release, release]);
 
   const named = path.join(workDir, "named-version");
   expect(build(["--version", "9.8.7", named]).status).toBe(0);
-  expect(versionsIn(named)).toEqual(["9.8.7", "9.8.7", "9.8.7"]);
+  expect(versionsIn(named)).toEqual(["9.8.7", "9.8.7", "9.8.7", "9.8.7"]);
+});
+
+/*
+ * The Antigravity CLI checks a plugin the way Antigravity loads it. CI has no
+ * Antigravity, so this runs where a maintainer has one, as the release test
+ * runs shellcheck. In a folder that serves other clients too, the validator
+ * warns that it skips their files: mcp.json, .mcp.json, and the root
+ * plugin.json that .antigravity-plugin/plugin.json shadows. Antigravity's docs
+ * call those warnings expected, and its Marketplace does not block on them.
+ * Anything else, an error or a warning on Antigravity's own files, fails.
+ */
+test("passes Antigravity's validator when it is installed, but for the other clients' files", () => {
+  const output = path.join(workDir, "antigravity-validate");
+  expect(build([output]).status).toBe(0);
+
+  const result = spawnSync("agy", ["plugin", "validate", "--json", output], {
+    encoding: "utf8",
+    timeout: 120000,
+  });
+
+  if (result.error) {
+    return;
+  }
+
+  const report = JSON.parse(result.stdout);
+
+  expect(report.manifest).toBe(".antigravity-plugin/plugin.json");
+  expect(report.name).toBe("oneuptime");
+  expect(report.components).toMatchObject({
+    skills: fs.readdirSync(path.join(REPO_ROOT, PACKAGE_DIRECTORY, "skills"))
+      .length,
+    mcpServers: 1,
+  });
+  expect(
+    report.findings.filter((finding) => {
+      return (
+        finding.severity === "error" ||
+        (finding.severity === "warning" &&
+          !OTHER_CLIENTS_FILES.includes(finding.file))
+      );
+    }),
+  ).toEqual([]);
+  expect(result.status).toBe(0);
 });
 
 test("refuses a version that is not major.minor.patch, and an option it does not know, and writes nothing", () => {
