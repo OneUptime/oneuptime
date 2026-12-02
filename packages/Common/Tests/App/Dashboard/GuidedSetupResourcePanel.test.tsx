@@ -419,4 +419,17 @@ describe("the panel's heading and its foot", () => {
       screen.queryByTestId(GUIDED_SETUP_PANEL_TEST_IDS.minutes),
     ).toBeNull();
   });
+
+  test("offsets its sticky top position by the sticky app header height (#11991)", () => {
+    render(<GuidedSetupResourcePanel groups={[group([])]} />);
+
+    const panel: HTMLElement = screen.getByTestId(
+      GUIDED_SETUP_PANEL_TEST_IDS.panel,
+    );
+    expect(panel.className).toContain("lg:sticky");
+    expect(panel.className).toContain(
+      "lg:top-[calc(var(--app-header-height,0px)+1.5rem)]",
+    );
+    expect(panel.className).not.toContain("lg:top-6");
+  });
 });

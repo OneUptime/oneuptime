@@ -165,6 +165,13 @@ export interface ComponentProps {
   moreMenuNoResultsAction?:
     | ((query: string, closeMenu: () => void) => ReactElement)
     | undefined;
+  /*
+   * Optional action drawn in a footer strip continuously while a products-menu
+   * search query is non-empty (both with and without matching products, #11991).
+   */
+  moreMenuSearchFooterAction?:
+    | ((query: string, closeMenu: () => void) => ReactElement)
+    | undefined;
   moreMenuKeyboardHint?: string; // Keyboard hint shown in the menu footer
   moreMenuRecentLabel?: string; // Heading for the recently-visited products row
   moreMenuFooter?: {
@@ -871,6 +878,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
             noResultsText={props.moreMenuNoResultsText}
             isNoResultsTextTranslated={props.isMoreMenuNoResultsTextTranslated}
             noResultsAction={props.moreMenuNoResultsAction}
+            searchFooterAction={props.moreMenuSearchFooterAction}
             showCommandKShortcutHint={!props.disableCommandKShortcut}
             keyboardHint={props.moreMenuKeyboardHint}
             isKeyboardHintTranslated={props.isMoreMenuKeyboardHintTranslated}

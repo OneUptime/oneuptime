@@ -656,3 +656,79 @@ describe("on a phone", () => {
     expect(screen.queryByRole("link", { name: "Settings" })).toBeNull();
   });
 });
+
+describe("inline sidebar filter (#11991)", () => {
+  const SETTINGS_SECTIONS: Array<SideMenuSectionProps> = [
+    {
+      title: "Basic",
+      items: [
+        { link: { title: "Project", to: new Route("/settings") } },
+        { link: { title: "Products", to: new Route("/settings/products") } },
+      ],
+    },
+    {
+      title: "Security",
+      defaultCollapsed: true,
+      items: [
+        { link: { title: "SSO", to: new Route("/settings/sso") } },
+        { link: { title: "SCIM", to: new Route("/settings/scim") } },
+      ],
+    },
+    {
+      title: "Advanced",
+      items: [
+        { link: { title: "API Keys", to: new Route("/settings/api-keys") } },
+      ],
+    },
+  ];
+
+  test("preserves default collapsed state when empty, auto-expands matching folded sections, and restores on clear", async () => {
+    await renderAt(
+      "/settings",
+      <SideMenu
+        sections={SETTINGS_SECTIONS}
+        filterPlaceholder="Filter settings…"
+      />,
+    );
+
+    const filterInput: HTMLElement = screen.getByTestId("side-menu-filter");
+    expect(filterInput).toHaveAttribute("placeholder", "Filter settings…");
+
+    // Default collapsed state is untouched when filter is empty.
+    expect(isExpanded("Basic")).toBe(true);
+    expect(isExpanded("Security")).toBe(false);
+    expect(isExpanded("Advanced")).toBe(false);
+
+    // Filtering for "SCIM" auto-expands Security and hides non-matching sections.
+    fireEvent.change(filterInput, { target: { value: "scim" } });
+    expect(isExpanded("Security")).toBe(true);
+    expect(sectionBody("Security")).not.toHaveClass("invisible");
+    expect(screen.getByRole("link", { name: "SCIM" })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "SSO" })).toBeNull();
+    expect(
+      screen.queryByRole("heading", { level: 6, name: "Basic" }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole("heading", { level: 6, name: "Advanced" }),
+    ).toBeNull();
+
+    // Non-matching query displays empty state with Clear filter action.
+    fireEvent.change(filterInput, { target: { value: "zzzz-no-match" } });
+    expect(screen.getByTestId("side-menu-filter-empty")).toHaveTextContent(
+      "No matching items",
+    );
+
+    // Clearing the filter restores every section and its original collapsed state.
+    fireEvent.click(screen.getByTestId("side-menu-filter-clear"));
+    expect(filterInput).toHaveValue("");
+    expect(isExpanded("Basic")).toBe(true);
+    expect(isExpanded("Security")).toBe(false);
+    expect(isExpanded("Advanced")).toBe(false);
+  });
+
+  test("omits filter input when filterPlaceholder is not set", async () => {
+    await renderAt("/settings", <SideMenu sections={SETTINGS_SECTIONS} />);
+
+    expect(screen.queryByTestId("side-menu-filter")).toBeNull();
+  });
+});

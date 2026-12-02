@@ -32,6 +32,19 @@ export const ProductsSettingsCopy: {
   inUse: string;
   notSetUp: string;
   lockedReason: string;
+  searchPlaceholder: string;
+  searchLabel: string;
+  filterByStatusLabel: string;
+  filterAll: string;
+  filterShown: string;
+  filterHidden: string;
+  filterInUse: string;
+  noMatchingProducts: string;
+  noMatchingProductsDescription: string;
+  clearFilters: string;
+  undoAction: string;
+  undoRestoredToast: string;
+  allProductsShownToast: string;
 } = {
   cardTitle: translationKey("Products"),
   cardDescription: translationKey(
@@ -69,6 +82,21 @@ export const ProductsSettingsCopy: {
   lockedReason: translationKey(
     "Only someone who may edit the project can choose the products it shows.",
   ),
+  searchPlaceholder: translationKey("Search products…"),
+  searchLabel: translationKey("Search products"),
+  filterByStatusLabel: translationKey("Filter products by status"),
+  filterAll: translationKey("All"),
+  filterShown: translationKey("Shown"),
+  filterHidden: translationKey("Hidden"),
+  filterInUse: translationKey("In use"),
+  noMatchingProducts: translationKey("No matching products"),
+  noMatchingProductsDescription: translationKey(
+    "Try a different search term or clear your status filter.",
+  ),
+  clearFilters: translationKey("Clear filters"),
+  undoAction: translationKey("Undo"),
+  undoRestoredToast: translationKey("Product visibility restored."),
+  allProductsShownToast: translationKey("All products are now shown."),
 };
 
 export const PROJECT_PRESET_LABELS: Readonly<

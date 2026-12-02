@@ -67,6 +67,12 @@ export interface ComponentProps {
    * this menu (#6816); without it, every visit starts from the defaults.
    */
   foldMemoryKey?: string | undefined;
+  /*
+   * Temporarily opens this section without altering its remembered fold state
+   * (for example while an inline sidebar filter is active). Clearing it
+   * restores the section's previous collapsed or expanded state.
+   */
+  forceExpanded?: boolean | undefined;
 }
 
 /*
@@ -124,6 +130,7 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
   const bodyId: string = `side-menu-section-${useId()}`;
 
   const isCollapsible: boolean = props.collapsible ?? true;
+  const effectiveCollapsed: boolean = props.forceExpanded ? false : isCollapsed;
 
   useEffect(() => {
     if (props.isActive) {
@@ -161,7 +168,7 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
    * it folds again on the next visit elsewhere.
    */
   const handleToggle: () => void = (): void => {
-    if (isCollapsible) {
+    if (isCollapsible && !props.forceExpanded) {
       setIsOpenedForPage(false);
       setIsCollapsed(!isCollapsed);
 
@@ -232,14 +239,16 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
           type="button"
           onClick={handleToggle}
           className={`${headerClassName} cursor-pointer transition-colors duration-150 hover:bg-gray-50`}
-          aria-expanded={!isCollapsed}
+          aria-expanded={!effectiveCollapsed}
           aria-controls={bodyId}
         >
           {heading}
           <Icon
             icon={IconProp.ChevronDown}
             className={`mt-px ml-2 h-3.5 w-3.5 flex-shrink-0 text-gray-300 transition-transform duration-200 ${
-              isCollapsed ? "-rotate-90 [&:dir(rtl)]:rotate-90" : "rotate-0"
+              effectiveCollapsed
+                ? "-rotate-90 [&:dir(rtl)]:rotate-90"
+                : "rotate-0"
             }`}
           />
         </button>
@@ -266,9 +275,9 @@ const SideMenuSection: FunctionComponent<ComponentProps> = (
         id={bodyId}
         ref={bodyRef}
         className={`overflow-hidden duration-200 ease-in-out ${
-          isCollapsed
+          effectiveCollapsed
             ? "max-h-0 opacity-0 invisible transition-all"
-            : isOpenedForPage
+            : isOpenedForPage || props.forceExpanded
               ? "opacity-100 transition-none"
               : "opacity-100 transition-opacity"
         }`}

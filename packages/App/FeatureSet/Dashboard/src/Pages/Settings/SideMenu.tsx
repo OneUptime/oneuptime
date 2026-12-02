@@ -465,7 +465,7 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
     });
   }
 
-  return <SideMenu sections={sections} />;
+  return <SideMenu sections={sections} filterPlaceholder="Filter settings…" />;
 };
 
 export default DashboardSideMenu;
