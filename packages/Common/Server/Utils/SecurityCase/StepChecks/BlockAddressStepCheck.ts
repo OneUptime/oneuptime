@@ -451,8 +451,8 @@ const BlockAddressStepCheck: StepCheck = {
         end: window.end,
         since: getBlockSince({ target: context.target, blocks: base.blocks }),
       });
-    } catch {
-      return readFailed();
+    } catch (error) {
+      return readFailed(error);
     }
 
     let coverage: AddressCoverageReading | null = null;
@@ -479,9 +479,9 @@ const BlockAddressStepCheck: StepCheck = {
           end: reading.lastSeenAt,
         });
       }
-    } catch {
+    } catch (error) {
       if (reading.total === 0) {
-        return readFailed();
+        return readFailed(error);
       }
     }
 

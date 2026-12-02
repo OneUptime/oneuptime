@@ -75,7 +75,12 @@ export function createStepCheckEvidence(data: {
       return once(
         `requests:${input.address}:${input.start.toISOString()}:${input.end.toISOString()}:${input.since?.toISOString() || ""}`,
         () => {
-          return AddressRequests.read({ projectId, ...input, recentSince });
+          return AddressRequests.read({
+            projectId,
+            ...input,
+            recentSince,
+            now: data.now,
+          });
         },
       );
     },
@@ -87,7 +92,11 @@ export function createStepCheckEvidence(data: {
       return once(
         `count:${input.address}:${input.start.toISOString()}:${input.end.toISOString()}`,
         () => {
-          return AddressRequests.countInWindow({ projectId, ...input });
+          return AddressRequests.countInWindow({
+            projectId,
+            ...input,
+            now: data.now,
+          });
         },
       );
     },

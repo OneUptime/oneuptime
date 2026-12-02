@@ -288,6 +288,28 @@ describe("what OneUptime cannot tell, and why", () => {
     expect(result.evidence.sentence.template).toBe(CHECK_CANNOT_READ_FAILED);
   });
 
+  /*
+   * A window nobody counted yet is counted over a few checks on a project
+   * with a lot of logs (AddressRequestBuckets): until it is, the step says
+   * it could not read the requests just now - never that none got through -
+   * and goes on in a minute.
+   */
+  test("requests still being counted are no answer either, and are read on a minute later", async () => {
+    const result: StepCheckResult = await check({
+      appRequests: TURNED_AWAY,
+      minute: 15,
+      evidence: { stillReading: true },
+    });
+
+    expect(result.state).toBe(SecurityCaseStepCheckState.CannotTell);
+    expect(result.evidence.sentence.template).toBe(CHECK_CANNOT_READ_FAILED);
+    expect(result.evidence.data).toEqual({
+      readFailed: true,
+      isStillReading: true,
+    });
+    expect(result.recheckInMinutes).toBe(1);
+  });
+
   test("a Cloudflare address says nothing about who sent the requests", async () => {
     const result: StepCheckResult = await check({
       minute: 15,

@@ -683,6 +683,70 @@ describe("what OneUptime cannot tell, and why", () => {
     });
   });
 
+  test("the app's requests still being counted are never read as no requests: it goes on in a minute", async () => {
+    const { result } = await check({
+      appRequests: SCANNED,
+      minute: 60,
+      evidence: { stillReading: true },
+    });
+
+    expect(result).toEqual({
+      state: SecurityCaseStepCheckState.CannotTell,
+      evidence: {
+        sentence: { template: CHECK_CANNOT_READ_FAILED, values: {} },
+        facts: [],
+        links: [],
+        data: { readFailed: true, isStillReading: true },
+      },
+      recheckInMinutes: 1,
+    });
+  });
+
+  test("a count that kept nothing goes no further: it is a read that failed, tried again in two minutes", async () => {
+    const { result } = await check({
+      appRequests: SCANNED,
+      minute: 60,
+      evidence: { stillReading: true, stillReadingKept: 0 },
+    });
+
+    expect(result.state).toBe(SecurityCaseStepCheckState.CannotTell);
+    expect(result.evidence.data).toEqual({ readFailed: true });
+    expect(result.recheckInMinutes).toBe(2);
+  });
+
+  test("a step that stopped holding stays so while its requests are still being counted", async () => {
+    const previous: ReturnType<typeof previousCheck> = previousCheck({
+      stepKey: KEY,
+      state: SecurityCaseStepCheckState.Regressed,
+      evidence: {
+        sentence: {
+          template: CHECK_BLOCK_REGRESSED,
+          values: { address: ADDRESS },
+        },
+        facts: [],
+        links: [],
+        data: { regressedAt: at(38).toISOString() },
+      },
+      stateSince: at(40),
+    });
+    const { result } = await check({
+      appRequests: SCANNED,
+      minute: 45,
+      target: target({ previous }),
+      evidence: { stillReading: true },
+    });
+    const settled: ReturnType<typeof settleStepCheck> = settleStepCheck({
+      previous,
+      result,
+      now: at(45),
+      intervalInMinutes: BlockAddressStepCheck.intervalInMinutes,
+    });
+
+    expect(settled.state).toBe(SecurityCaseStepCheckState.Regressed);
+    expect(settled.isNewRegression).toBe(false);
+    expect(settled.nextCheckAt).toEqual(at(46));
+  });
+
   test("no request and a coverage that cannot be read is no answer either", async () => {
     const { result } = await check({
       minute: 30,

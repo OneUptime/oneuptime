@@ -41,8 +41,10 @@ import {
 import { buildSignedInUsersStatement } from "Common/Server/Utils/SecurityCase/StepChecks/Evidence/AddressFacts";
 import {
   buildLogRequestsStatement,
+  buildRequestBucketsStatement,
   buildSpanRequestsStatement,
 } from "Common/Server/Utils/SecurityCase/StepChecks/Evidence/AddressRequests";
+import { AddressRequestsSource } from "Common/Server/Utils/SecurityCase/StepChecks/Evidence/AddressRequestBuckets";
 import {
   SecurityTelemetryTable,
   buildSecurityTelemetryMentionsStatement,
@@ -1257,6 +1259,60 @@ integration(
             end: UNTIL,
             since: null,
             recentSince: SINCE,
+          });
+        },
+        values: [ADDRESS],
+        findsRows: true,
+      },
+      {
+        name: "a case's address: the app's access log lines from it, over stretches of the window",
+        issue: "#11623",
+        statement: (): Statement => {
+          const middle: Date = new Date(
+            (SINCE.getTime() + UNTIL.getTime()) / 2,
+          );
+
+          return buildLogRequestsStatement({
+            projectId: PROJECT,
+            address: ADDRESS,
+            start: SINCE,
+            end: UNTIL,
+            since: null,
+            recentSince: SINCE,
+            ranges: [
+              { start: SINCE, end: middle, isEndIncluded: false },
+              { start: middle, end: UNTIL, isEndIncluded: true },
+            ],
+          });
+        },
+        values: [ADDRESS],
+        findsRows: true,
+      },
+      {
+        name: "a case's address: the app's server spans from it, by the quarter hour",
+        issue: "#11623",
+        statement: (): Statement => {
+          return buildRequestBucketsStatement({
+            source: AddressRequestsSource.Spans,
+            projectId: PROJECT,
+            address: ADDRESS,
+            start: SINCE,
+            end: UNTIL,
+          });
+        },
+        values: [ADDRESS],
+        findsRows: true,
+      },
+      {
+        name: "a case's address: the app's access log lines from it, by the quarter hour",
+        issue: "#11623",
+        statement: (): Statement => {
+          return buildRequestBucketsStatement({
+            source: AddressRequestsSource.Logs,
+            projectId: PROJECT,
+            address: ADDRESS,
+            start: SINCE,
+            end: UNTIL,
           });
         },
         values: [ADDRESS],
