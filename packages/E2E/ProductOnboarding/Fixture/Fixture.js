@@ -115,6 +115,7 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import MonitorCustomField from "Common/Models/DatabaseModels/MonitorCustomField";
 import MonitorOwnerTeam from "Common/Models/DatabaseModels/MonitorOwnerTeam";
 import MonitorOwnerUser from "Common/Models/DatabaseModels/MonitorOwnerUser";
+import MonitorProbe from "Common/Models/DatabaseModels/MonitorProbe";
 import MonitorStatus from "Common/Models/DatabaseModels/MonitorStatus";
 import Probe from "Common/Models/DatabaseModels/Probe";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
@@ -462,6 +463,7 @@ const TABLES = {
   [tableName(MonitorStatus)]: [OPERATIONAL, DEGRADED, OFFLINE],
   [tableName(MonitorOwnerUser)]: [],
   [tableName(MonitorOwnerTeam)]: [],
+  [tableName(MonitorProbe)]: [],
   [tableName(MonitorCustomField)]: [],
   [tableName(StatusPage)]: statusPages,
   [tableName(StatusPageOwnerUser)]: [],
