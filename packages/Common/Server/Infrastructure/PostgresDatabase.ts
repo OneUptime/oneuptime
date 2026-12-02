@@ -2,9 +2,12 @@ import logger from "../Utils/Logger";
 import {
   DatabaseConnectionShares,
   DatabaseMaxQueueJobConnections,
+  DatabaseName,
+  DatabaseUsername,
   DisableQueueWorkers,
   MaxPostgresConnections,
   PostgresConnectionAcquireTimeoutMs,
+  PostgresDisableJit,
   ProbeSchedulingMaxConcurrentMonitorTestRequests,
   ProbeSchedulingMaxConcurrentRequests,
 } from "../EnvironmentConfig";
@@ -36,9 +39,86 @@ export type DatabaseSourceOptions = DataSourceOptions;
 export type DatabaseSource = DataSource;
 export type DatabaseQueryRunner = QueryRunner;
 
+export interface PostgresSessionDiagnostics {
+  checkedAt: string;
+  lockTimeout: string | null;
+  lockTimeoutMs: number | null;
+  expectedLockTimeoutMs: number | null;
+  lockTimeoutStripped: boolean;
+  jit: string | null;
+  expectedJitOff: boolean;
+  jitStripped: boolean;
+  statementTimeout: string | null;
+  statementTimeoutMs: number | null;
+  expectedStatementTimeoutMs: number | null;
+  statementTimeoutStripped: boolean;
+  startupParametersStripped: boolean;
+  warnings: Array<string>;
+  error?: string | undefined;
+}
+
+const JIT_OFF_STARTUP_OPTION_PATTERN: RegExp = /(?:^|\s)-c\s+jit=off(?:\s|$)/i;
+
+/*
+ * Parses Postgres duration strings returned by `SHOW lock_timeout` /
+ * `SHOW statement_timeout` (e.g. "0", "3s", "500ms", "1min") into
+ * milliseconds. Returns null when the input cannot be parsed.
+ */
+export function parsePostgresDurationToMs(
+  raw: string | null | undefined,
+): number | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+
+  const trimmed: string = raw.trim().toLowerCase();
+
+  if (!trimmed) {
+    return null;
+  }
+
+  if (trimmed === "0") {
+    return 0;
+  }
+
+  const match: RegExpMatchArray | null = trimmed.match(
+    /^(\d+(?:\.\d+)?)\s*(us|ms|s|min|h|d)?$/,
+  );
+
+  if (!match || !match[1]) {
+    return null;
+  }
+
+  const amount: number = Number(match[1]);
+
+  if (!Number.isFinite(amount)) {
+    return null;
+  }
+
+  const unit: string = match[2] || "ms";
+
+  switch (unit) {
+    case "us":
+      return amount / 1000;
+    case "ms":
+      return amount;
+    case "s":
+      return amount * 1000;
+    case "min":
+      return amount * 60 * 1000;
+    case "h":
+      return amount * 60 * 60 * 1000;
+    case "d":
+      return amount * 24 * 60 * 60 * 1000;
+    default:
+      return null;
+  }
+}
+
 export default class Database {
   protected static dataSourceOptions: DataSourceOptions | null = null;
   protected static dataSource: DataSource | null = null;
+  protected static sessionDiagnostics: PostgresSessionDiagnostics | null = null;
 
   /*
    * No @CaptureSpan on the accessors: getRepository() calls two of them
@@ -53,6 +133,15 @@ export default class Database {
 
   public static getDataSource(): DataSource | null {
     return this.dataSource;
+  }
+
+  /*
+   * Snapshot from the post-connect runtime session check
+   * (verifyRuntimeSessionSettings). Untraced like the other accessors so
+   * health/diagnostic readers pay no span overhead.
+   */
+  public static getSessionDiagnostics(): PostgresSessionDiagnostics | null {
+    return this.sessionDiagnostics;
   }
 
   public static isConnected(): boolean {
@@ -271,6 +360,15 @@ export default class Database {
       const dataSource: DataSource = await connectToDatabase();
 
       /*
+       * Verify that Postgres actually kept the runtime startup GUCs
+       * (lock_timeout, jit, statement_timeout) and that a pooler such as
+       * PgBouncer in transaction mode did not silently strip them. Best-effort:
+       * never fails connect(), and records a diagnostic snapshot for Admin
+       * Health.
+       */
+      await this.verifyRuntimeSessionSettings(dataSource, dataSourceOptions);
+
+      /*
        * Queue jobs hold at most their share of this pool, so requests always
        * have the rest however busy the jobs are (QueueJobConnections). Only
        * where this process runs the queue workers and the share is less
@@ -341,12 +439,222 @@ export default class Database {
     }
   }
 
+  /*
+   * Lightweight post-connect runtime check: queries `SHOW lock_timeout`,
+   * `SHOW jit`, and `SHOW statement_timeout` once after connect to detect when
+   * an external PgBouncer (especially in transaction pool mode with
+   * ignore_startup_parameters) stripped client startup options. Logs clear
+   * actionable ALTER ROLE / pgbouncer.ini guidance and stores a snapshot
+   * readable via getSessionDiagnostics(). Best-effort: never throws.
+   */
+  public static async verifyRuntimeSessionSettings(
+    dataSource?: DataSource | null,
+    options?: DataSourceOptions | null,
+  ): Promise<PostgresSessionDiagnostics | null> {
+    const targetDataSource: DataSource | null = dataSource ?? this.dataSource;
+
+    if (!targetDataSource || !targetDataSource.isInitialized) {
+      return null;
+    }
+
+    const targetOptions: DataSourceOptions | null =
+      options ?? this.dataSourceOptions ?? DatabaseDataSourceOptions;
+    const extra: Record<string, unknown> =
+      (targetOptions as { extra?: Record<string, unknown> } | null)?.extra ||
+      {};
+
+    const rawExpectedLockTimeout: unknown = extra["lock_timeout"];
+    const expectedLockTimeoutMs: number | null =
+      typeof rawExpectedLockTimeout === "number" &&
+      Number.isFinite(rawExpectedLockTimeout) &&
+      rawExpectedLockTimeout > 0
+        ? rawExpectedLockTimeout
+        : null;
+
+    const rawExpectedStatementTimeout: unknown = extra["statement_timeout"];
+    const expectedStatementTimeoutMs: number | null =
+      typeof rawExpectedStatementTimeout === "number" &&
+      Number.isFinite(rawExpectedStatementTimeout) &&
+      rawExpectedStatementTimeout > 0
+        ? rawExpectedStatementTimeout
+        : null;
+
+    const rawStartupOptions: unknown = extra["options"];
+    const expectedJitOff: boolean =
+      typeof rawStartupOptions === "string"
+        ? JIT_OFF_STARTUP_OPTION_PATTERN.test(rawStartupOptions)
+        : PostgresDisableJit && process.env["DATABASE_DISABLE_JIT"] !== "false";
+
+    const checkedAt: string = new Date().toISOString();
+
+    const extractShowValue: (rows: unknown, key: string) => string | null = (
+      rows: unknown,
+      key: string,
+    ): string | null => {
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return null;
+      }
+
+      const firstRow: unknown = rows[0];
+
+      if (!firstRow || typeof firstRow !== "object") {
+        return null;
+      }
+
+      const record: Record<string, unknown> = firstRow as Record<
+        string,
+        unknown
+      >;
+      const direct: unknown = record[key];
+
+      if (typeof direct === "string") {
+        return direct.trim();
+      }
+
+      const values: Array<unknown> = Object.values(record);
+      return typeof values[0] === "string" ? values[0].trim() : null;
+    };
+
+    try {
+      const lockTimeoutRows: unknown =
+        await targetDataSource.query("SHOW lock_timeout");
+      const jitRows: unknown = await targetDataSource.query("SHOW jit");
+      const statementTimeoutRows: unknown = await targetDataSource.query(
+        "SHOW statement_timeout",
+      );
+
+      const lockTimeout: string | null = extractShowValue(
+        lockTimeoutRows,
+        "lock_timeout",
+      );
+      const lockTimeoutMs: number | null =
+        parsePostgresDurationToMs(lockTimeout);
+
+      const jitRaw: string | null = extractShowValue(jitRows, "jit");
+      const jit: string | null = jitRaw ? jitRaw.toLowerCase() : null;
+
+      const statementTimeout: string | null = extractShowValue(
+        statementTimeoutRows,
+        "statement_timeout",
+      );
+      const statementTimeoutMs: number | null =
+        parsePostgresDurationToMs(statementTimeout);
+
+      const lockTimeoutStripped: boolean = Boolean(
+        expectedLockTimeoutMs !== null &&
+          expectedLockTimeoutMs > 0 &&
+          lockTimeoutMs === 0,
+      );
+      const jitStripped: boolean = Boolean(expectedJitOff && jit === "on");
+      const statementTimeoutStripped: boolean = Boolean(
+        expectedStatementTimeoutMs !== null &&
+          expectedStatementTimeoutMs > 0 &&
+          statementTimeoutMs === 0,
+      );
+
+      const escapeIdentifier: (value: string) => string = (
+        value: string,
+      ): string => {
+        return value.replace(/"/g, '""');
+      };
+
+      const role: string = escapeIdentifier(
+        String(
+          (targetOptions as { username?: unknown } | null)?.username ||
+            DatabaseUsername ||
+            "postgres",
+        ),
+      );
+      const database: string = escapeIdentifier(
+        String(
+          (targetOptions as { database?: unknown } | null)?.database ||
+            DatabaseName ||
+            "oneuptimedb",
+        ),
+      );
+
+      const warnings: Array<string> = [];
+
+      if (lockTimeoutStripped) {
+        warnings.push(
+          `Postgres session lock_timeout is 0 (expected ${expectedLockTimeoutMs}ms). A connection pooler such as PgBouncer in transaction mode likely stripped client startup parameters (ignore_startup_parameters in pgbouncer.ini). Enforce lock_timeout on the Postgres role so row-lock convoys cannot stall the pool: ALTER ROLE "${role}" IN DATABASE "${database}" SET lock_timeout = '${expectedLockTimeoutMs}ms';`,
+        );
+      }
+
+      if (jitStripped) {
+        warnings.push(
+          `Postgres session jit is "on" (expected "off"). A connection pooler such as PgBouncer in transaction mode likely stripped libpq startup options (ignore_startup_parameters in pgbouncer.ini). Disable JIT on the Postgres role or database to avoid 170-270ms per-query compilation stalls: ALTER ROLE "${role}" IN DATABASE "${database}" SET jit = off;`,
+        );
+      }
+
+      if (statementTimeoutStripped) {
+        warnings.push(
+          `Postgres session statement_timeout is 0 (expected ${expectedStatementTimeoutMs}ms). A connection pooler such as PgBouncer in transaction mode likely stripped client startup parameters (ignore_startup_parameters in pgbouncer.ini). Enforce statement_timeout on the Postgres role: ALTER ROLE "${role}" IN DATABASE "${database}" SET statement_timeout = '${expectedStatementTimeoutMs}ms';`,
+        );
+      }
+
+      for (const warning of warnings) {
+        logger.warn(warning);
+      }
+
+      const diagnostics: PostgresSessionDiagnostics = {
+        checkedAt,
+        lockTimeout,
+        lockTimeoutMs,
+        expectedLockTimeoutMs,
+        lockTimeoutStripped,
+        jit,
+        expectedJitOff,
+        jitStripped,
+        statementTimeout,
+        statementTimeoutMs,
+        expectedStatementTimeoutMs,
+        statementTimeoutStripped,
+        startupParametersStripped:
+          lockTimeoutStripped || jitStripped || statementTimeoutStripped,
+        warnings,
+      };
+
+      this.sessionDiagnostics = diagnostics;
+      return diagnostics;
+    } catch (err) {
+      const errorMessage: string =
+        err instanceof Error ? err.message : String(err);
+
+      logger.debug(
+        `Could not verify Postgres runtime session settings: ${errorMessage}`,
+      );
+
+      const diagnostics: PostgresSessionDiagnostics = {
+        checkedAt,
+        lockTimeout: null,
+        lockTimeoutMs: null,
+        expectedLockTimeoutMs,
+        lockTimeoutStripped: false,
+        jit: null,
+        expectedJitOff,
+        jitStripped: false,
+        statementTimeout: null,
+        statementTimeoutMs: null,
+        expectedStatementTimeoutMs,
+        statementTimeoutStripped: false,
+        startupParametersStripped: false,
+        warnings: [],
+        error: errorMessage,
+      };
+
+      this.sessionDiagnostics = diagnostics;
+      return diagnostics;
+    }
+  }
+
   @CaptureSpan()
   public static async disconnect(): Promise<void> {
     if (this.dataSource) {
       await this.dataSource.destroy();
       this.dataSource = null;
     }
+    this.sessionDiagnostics = null;
   }
 
   @CaptureSpan()

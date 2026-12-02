@@ -543,6 +543,16 @@ export const PostgresKeepAliveInitialDelayMs: number = parseInt(
 );
 
 /*
+ * Whether to disable Postgres JIT compilation on client connections via
+ * `-c jit=off` in libpq startup options. Defaults to true: Postgres compiles
+ * queries above jit_above_cost and spends 170-270ms compiling short OLTP
+ * queries that run in 4ms. Set DATABASE_DISABLE_JIT=false to leave Postgres's
+ * server default intact.
+ */
+export const PostgresDisableJit: boolean =
+  process.env["DATABASE_DISABLE_JIT"] !== "false";
+
+/*
  * Postgres-side idle-session timeout (ms). Server-side backstop for orphaned
  * connections: the server terminates any session that sits idle (outside a
  * transaction) longer than this. MUST be larger than the pool's

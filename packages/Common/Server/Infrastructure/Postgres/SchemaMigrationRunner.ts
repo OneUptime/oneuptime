@@ -187,6 +187,30 @@ export default class SchemaMigrationRunner {
   }
 
   /*
+   * Explicitly applies the migration policy's lock_timeout on the dedicated
+   * single-connection migration DataSource. The startup parameter already sets
+   * the session DEFAULT; running SET lock_timeout here guarantees the policy is
+   * enforced even if a session-mode pooler stripped startup parameters or the
+   * Postgres role has a different ALTER ROLE ... SET lock_timeout default
+   * (especially when policy.lockTimeoutInMs is 0 for unbounded waits).
+   */
+  public static async applySessionLockTimeout(
+    dataSource: DataSource,
+    policy: SchemaMigrationLockPolicy = SCHEMA_MIGRATION_LOCK_POLICY,
+  ): Promise<void> {
+    if (!dataSource.isInitialized) {
+      return;
+    }
+
+    const timeoutMs: number =
+      Number.isFinite(policy.lockTimeoutInMs) && policy.lockTimeoutInMs > 0
+        ? Math.trunc(policy.lockTimeoutInMs)
+        : 0;
+
+    await dataSource.query(`SET lock_timeout = ${timeoutMs}`);
+  }
+
+  /*
    * Applies every pending migration of `options` on a connection of its own
    * (getDataSourceOptions), retrying a migration that cannot get its locks,
    * and closes that connection again.
@@ -202,6 +226,7 @@ export default class SchemaMigrationRunner {
     await dataSource.initialize();
 
     try {
+      await this.applySessionLockTimeout(dataSource, policy);
       return await this.applyPendingMigrations(dataSource, policy);
     } finally {
       // A failure to close must not replace the migration's own outcome.
