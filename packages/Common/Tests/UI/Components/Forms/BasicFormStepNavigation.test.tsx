@@ -525,4 +525,30 @@ describe("BasicForm step navigation", () => {
       await screen.findByRole("textbox", { name: "Confirmation Text" }),
     ).toBeVisible();
   });
+
+  test("keeps the step sidebar non-shrinking on desktop while constraining width below lg", async () => {
+    renderWizard();
+    await screen.findByRole("textbox", { name: "Name" });
+
+    const nav: HTMLElement = screen.getByRole("navigation", {
+      name: "Progress",
+    });
+    const stepsWrapper: HTMLElement | null = nav.parentElement;
+    const sidebarColumn: HTMLElement | null =
+      stepsWrapper?.parentElement ?? null;
+
+    expect(nav).toHaveClass("max-lg:min-w-0", "max-lg:max-w-full");
+    expect(nav).not.toHaveClass("min-w-0");
+
+    expect(stepsWrapper).toHaveClass("max-lg:min-w-0", "max-lg:max-w-full");
+    expect(stepsWrapper).not.toHaveClass("min-w-0");
+
+    expect(sidebarColumn).toHaveClass(
+      "flex-none",
+      "max-lg:min-w-0",
+      "max-lg:max-w-full",
+    );
+    expect(sidebarColumn).not.toHaveClass("min-w-0");
+    expect(sidebarColumn?.style.flex).toBe("");
+  });
 });

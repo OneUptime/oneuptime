@@ -1610,10 +1610,7 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
               }
             >
               {showsStepList && formSteps && currentFormStepId && (
-                <div
-                  style={{ flex: "0 1 auto" }}
-                  className="mb-5 min-w-0 max-w-full lg:mb-0 lg:mr-10"
-                >
+                <div className="mb-5 flex-none max-lg:min-w-0 max-lg:max-w-full lg:mb-0 lg:mr-10">
                   {activeStep && (
                     <div className="lg:hidden" data-testid="form-compact-steps">
                       <div className="flex items-baseline justify-between gap-3">
