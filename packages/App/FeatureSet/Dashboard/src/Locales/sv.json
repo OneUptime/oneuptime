@@ -71063,5 +71063,6 @@
   "This AI insight": "Denna AI-insikt",
   "Updating {{completed}} of {{total}}…": "Uppdaterar {{completed}} av {{total}}…",
   "Which open AI insights need attention first, and what is their impact?": "Vilka öppna AI-insikter behöver uppmärksamhet först, och vad är deras påverkan?",
-  "Which services have the most open AI insights in the last 7 days?": "Vilka tjänster har flest öppna AI-insikter under de senaste 7 dagarna?"
+  "Which services have the most open AI insights in the last 7 days?": "Vilka tjänster har flest öppna AI-insikter under de senaste 7 dagarna?",
+  "Change severity: {{severity}}": "Ändra allvarlighetsgrad: {{severity}}"
 }

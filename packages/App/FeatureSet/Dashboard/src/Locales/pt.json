@@ -71063,5 +71063,6 @@
   "This AI insight": "Este insight de IA",
   "Updating {{completed}} of {{total}}…": "Atualizando {{completed}} de {{total}}…",
   "Which open AI insights need attention first, and what is their impact?": "Quais insights de IA abertos precisam de atenção primeiro e qual é o impacto deles?",
-  "Which services have the most open AI insights in the last 7 days?": "Quais serviços têm mais insights de IA abertos nos últimos 7 dias?"
+  "Which services have the most open AI insights in the last 7 days?": "Quais serviços têm mais insights de IA abertos nos últimos 7 dias?",
+  "Change severity: {{severity}}": "Alterar gravidade: {{severity}}"
 }

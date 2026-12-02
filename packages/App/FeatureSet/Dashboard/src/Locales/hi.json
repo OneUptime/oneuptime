@@ -71063,5 +71063,6 @@
   "This AI insight": "यह एआई इनसाइट",
   "Updating {{completed}} of {{total}}…": "{{total}} में से {{completed}} अपडेट हो रहे हैं…",
   "Which open AI insights need attention first, and what is their impact?": "किन खुले एआई इनसाइट्स पर सबसे पहले ध्यान देना चाहिए, और उनका प्रभाव क्या है?",
-  "Which services have the most open AI insights in the last 7 days?": "पिछले 7 दिनों में किन सेवाओं में सबसे अधिक खुले एआई इनसाइट्स हैं?"
+  "Which services have the most open AI insights in the last 7 days?": "पिछले 7 दिनों में किन सेवाओं में सबसे अधिक खुले एआई इनसाइट्स हैं?",
+  "Change severity: {{severity}}": "गंभीरता बदलें: {{severity}}"
 }

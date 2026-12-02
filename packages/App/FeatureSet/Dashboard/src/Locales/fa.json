@@ -71063,5 +71063,6 @@
   "This AI insight": "این بینش هوش مصنوعی",
   "Updating {{completed}} of {{total}}…": "در حال به‌روزرسانی {{completed}} از {{total}}…",
   "Which open AI insights need attention first, and what is their impact?": "کدام بینش‌های باز هوش مصنوعی اول از همه به توجه نیاز دارند و اثر آن‌ها چیست؟",
-  "Which services have the most open AI insights in the last 7 days?": "کدام سرویس‌ها بیشترین بینش‌های باز هوش مصنوعی را در ۷ روز گذشته داشته‌اند؟"
+  "Which services have the most open AI insights in the last 7 days?": "کدام سرویس‌ها بیشترین بینش‌های باز هوش مصنوعی را در ۷ روز گذشته داشته‌اند؟",
+  "Change severity: {{severity}}": "تغییر شدت: {{severity}}"
 }

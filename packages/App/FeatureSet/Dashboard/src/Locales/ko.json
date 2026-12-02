@@ -71063,5 +71063,6 @@
   "This AI insight": "이 AI 인사이트",
   "Updating {{completed}} of {{total}}…": "{{total}}개 중 {{completed}}개 업데이트 중…",
   "Which open AI insights need attention first, and what is their impact?": "어떤 열린 AI 인사이트를 먼저 확인해야 하며 영향은 어느 정도인가요?",
-  "Which services have the most open AI insights in the last 7 days?": "최근 7일간 열린 AI 인사이트가 가장 많은 서비스는 어디인가요?"
+  "Which services have the most open AI insights in the last 7 days?": "최근 7일간 열린 AI 인사이트가 가장 많은 서비스는 어디인가요?",
+  "Change severity: {{severity}}": "심각도 변경: {{severity}}"
 }

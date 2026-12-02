@@ -71063,5 +71063,6 @@
   "This AI insight": "Это наблюдение ИИ",
   "Updating {{completed}} of {{total}}…": "Обновление {{completed}} из {{total}}…",
   "Which open AI insights need attention first, and what is their impact?": "Какие открытые наблюдения ИИ требуют внимания в первую очередь и каково их влияние?",
-  "Which services have the most open AI insights in the last 7 days?": "У каких сервисов больше всего открытых наблюдений ИИ за последние 7 дней?"
+  "Which services have the most open AI insights in the last 7 days?": "У каких сервисов больше всего открытых наблюдений ИИ за последние 7 дней?",
+  "Change severity: {{severity}}": "Изменить серьезность: {{severity}}"
 }
