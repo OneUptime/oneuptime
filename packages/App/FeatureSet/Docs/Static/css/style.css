@@ -5256,11 +5256,16 @@ html.dark .docs-screen {
   box-shadow: var(--docs-shadow-code);
   overflow: hidden;
 }
+/*
+ * What the block is - its title, else its language - at the start, and its
+ * buttons together at the end. Spread across the bar, a block with a
+ * language and no title had its Wrap button in the middle, and one with
+ * neither had it at the start, a bar's width from Copy.
+ */
 .docs-code__bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 0.25rem;
   padding-block: 0.4rem;
   padding-inline: 0.9rem 0.5rem;
   min-height: 2.125rem;
@@ -5268,12 +5273,17 @@ html.dark .docs-screen {
   border-bottom: 1px solid rgba(255, 255, 255, 0.07);
 }
 .docs-code__lang {
+  margin-inline-end: auto;
   font-size: 0.6875rem;
   font-weight: 600;
   letter-spacing: 0.07em;
   text-transform: uppercase;
   color: var(--docs-code-fg-muted);
   user-select: none;
+}
+/* After a title, the language sits with the buttons, the title taking the space. */
+.docs-code__title + .docs-code__lang {
+  margin-inline: 0.75rem 0.5rem;
 }
 /*
  * One line, whatever it says: a long word ("Kopieren fehlgeschlagen") would
