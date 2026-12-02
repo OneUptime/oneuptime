@@ -347,3 +347,67 @@ export function getNextCheckAt(data: {
 
   return new Date(data.now.getTime() + interval * minute);
 }
+
+/*
+ * How long a step may go unchecked before the failures it had are no
+ * longer in a row: twice the longest wait. A case closed and reopened, or
+ * workers that were down, start the count again.
+ */
+export const READ_FAILURES_LAPSE_MINUTES: number =
+  2 * STEP_CHECK_MAX_INTERVAL_IN_MINUTES;
+
+/*
+ * How many checks of a step in a row could not read their data, up to the
+ * last one: what its evidence keeps (settleStepCheck). None when the last
+ * one read it, or was made too long ago to be the one before this.
+ */
+export function getReadFailures(
+  previous: ResponseStepCheck | null,
+  now: Date,
+): number {
+  const failures: string | number | boolean | null | undefined =
+    previous?.evidence.data["readFailures"];
+
+  if (
+    typeof failures !== "number" ||
+    !Number.isInteger(failures) ||
+    failures <= 0
+  ) {
+    return 0;
+  }
+
+  const checkedAt: Date | undefined = previous?.checkedAt;
+
+  if (
+    checkedAt &&
+    now.getTime() - checkedAt.getTime() >
+      READ_FAILURES_LAPSE_MINUTES * 60 * 1000
+  ) {
+    return 0;
+  }
+
+  return failures;
+}
+
+/*
+ * When a step whose data could not be read is read again: as soon as its
+ * check asks the first time, then twice as long each time in a row it still
+ * cannot be - a read that keeps running out of time is not made again every
+ * two minutes for as long as the case is open - and never later than an
+ * hour, as any step.
+ */
+export function getReadFailedRecheckInMinutes(data: {
+  // The checks in a row that could not read, this one included.
+  failures: number;
+  firstRecheckInMinutes: number;
+}): number {
+  const doublings: number = Math.min(Math.max(0, data.failures - 1), 10);
+
+  return Math.max(
+    1,
+    Math.min(
+      STEP_CHECK_MAX_INTERVAL_IN_MINUTES,
+      data.firstRecheckInMinutes * 2 ** doublings,
+    ),
+  );
+}

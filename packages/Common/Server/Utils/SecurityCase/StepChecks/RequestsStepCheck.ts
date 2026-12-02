@@ -274,8 +274,8 @@ const RequestsStepCheck: StepCheck = {
       if (reading.total === 0) {
         coverage = await context.evidence.readAddressCoverage();
       }
-    } catch {
-      return readFailed();
+    } catch (error) {
+      return readFailed(error);
     }
 
     return decideRequests({

@@ -16,6 +16,7 @@ import {
   AddressCoverage,
   AddressCoverageReading,
   AddressRequestsReading,
+  AddressRequestsStillReading,
 } from "../../Server/Utils/SecurityCase/StepChecks/Evidence/AddressRequests";
 import { ContainmentStateReading } from "../../Server/Utils/SecurityCase/StepChecks/Evidence/ContainmentState";
 import { IndicatorBlockReading } from "../../Server/Utils/SecurityCase/StepChecks/Evidence/IndicatorBlocks";
@@ -388,6 +389,10 @@ export interface FakeEvidence {
   keptEvents?: Array<SecurityCaseEventSnapshot>;
   accountChanges?: AccountChangesReading;
   failing?: Array<keyof StepCheckEvidence>;
+  // The app's requests are still being counted: their reads say so (AddressRequestsStillReading).
+  stillReading?: boolean;
+  // How many quarter hours such a read counted and kept: none is no progress (4 by default).
+  stillReadingKept?: number;
 }
 
 export interface RecordingEvidence {
@@ -417,6 +422,14 @@ export function fakeEvidence(fake: FakeEvidence = {}): RecordingEvidence {
       since: Date | null;
     }): Promise<AddressRequestsReading> => {
       read("readAddressRequests", asked);
+
+      if (fake.stillReading) {
+        throw new AddressRequestsStillReading({
+          uncounted: 8,
+          kept: fake.stillReadingKept ?? 4,
+        });
+      }
+
       return readRequests({ ...asked, appRequests: fake.appRequests || [] });
     },
     countAddressRequests: async (asked: {
