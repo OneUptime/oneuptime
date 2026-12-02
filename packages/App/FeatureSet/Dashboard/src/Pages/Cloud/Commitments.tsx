@@ -26,6 +26,7 @@ import CloudCommitment from "Common/Models/DatabaseModels/CloudCommitment";
 import CloudCostRecommendation from "Common/Models/DatabaseModels/CloudCostRecommendation";
 import CloudCostSetting from "Common/Models/DatabaseModels/CloudCostSetting";
 import Route from "Common/Types/API/Route";
+import URL from "Common/Types/API/URL";
 import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import {
@@ -66,11 +67,13 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
+import Icon from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -247,13 +250,16 @@ export function getRenewalPlanOf(data: {
       ? commitment.paymentOption
       : null,
     hourlyCommitment:
-      commitment.hourlyCommitment === undefined
+      commitment.hourlyCommitment === undefined ||
+      commitment.hourlyCommitment === null
         ? null
         : Number(commitment.hourlyCommitment),
     quantity:
-      commitment.quantity === undefined ? null : Number(commitment.quantity),
+      commitment.quantity === undefined || commitment.quantity === null
+        ? null
+        : Number(commitment.quantity),
     upfrontCost:
-      commitment.upfrontCost === undefined
+      commitment.upfrontCost === undefined || commitment.upfrontCost === null
         ? null
         : Number(commitment.upfrontCost),
     utilizationPercent:
@@ -296,12 +302,13 @@ const ConsoleLink: FunctionComponent<{
 
   return (
     <Link
-      to={new Route(props.url)}
+      to={URL.fromString(props.url)}
       openInNewTab={true}
-      className="inline-flex shrink-0 items-center text-sm font-medium text-indigo-600 hover:underline"
+      className="inline-flex shrink-0 items-center gap-1 text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline"
       dataTestId={props.testId}
     >
-      {translator.translateText(props.text) || props.text}
+      <span>{translator.translateText(props.text) || props.text}</span>
+      <Icon icon={IconProp.ExternalLink} className="h-3.5 w-3.5 shrink-0" />
     </Link>
   );
 };
@@ -320,7 +327,15 @@ const CloudCommitments: FunctionComponent<
   >([]);
   const [setting, setSetting] = useState<CloudCostSetting | null>(null);
   const [error, setError] = useState<string>("");
+  const [reloadAttempt, setReloadAttempt] = useState<number>(0);
   const now: Date = OneUptimeDate.getCurrentDate();
+  const retryLoad: () => void = (): void => {
+    setError("");
+    setCommitments(null);
+    setReloadAttempt((attempt: number): number => {
+      return attempt + 1;
+    });
+  };
 
   useEffect(() => {
     let ignore: boolean = false;
@@ -340,7 +355,7 @@ const CloudCommitments: FunctionComponent<
       }),
       ModelAPI.getList<CloudCostRecommendation>({
         modelType: CloudCostRecommendation,
-        query: { kind: CloudSavingKind.Commitment },
+        query: { projectId, kind: CloudSavingKind.Commitment },
         select: {
           _id: true,
           cloudAccountId: true,
@@ -396,7 +411,7 @@ const CloudCommitments: FunctionComponent<
     return (): void => {
       ignore = true;
     };
-  }, [projectId?.toString()]);
+  }, [projectId?.toString(), reloadAttempt]);
 
   const accountNames: Map<string, string> = useMemo((): Map<string, string> => {
     const names: Map<string, string> = new Map();
@@ -406,6 +421,18 @@ const CloudCommitments: FunctionComponent<
     }
 
     return names;
+  }, [read.accounts]);
+
+  const accountIds: Map<string, string> = useMemo((): Map<string, string> => {
+    const ids: Map<string, string> = new Map();
+
+    for (const account of read.accounts) {
+      if (account.accountId) {
+        ids.set(account.id.toString(), account.accountId);
+      }
+    }
+
+    return ids;
   }, [read.accounts]);
 
   if (read.isLoading && read.accounts.length === 0) {
@@ -425,7 +452,7 @@ const CloudCommitments: FunctionComponent<
   }
 
   if (error) {
-    return <ErrorMessage message={error} />;
+    return <ErrorMessage message={error} onRefreshClick={retryLoad} />;
   }
 
   if (!commitments) {
@@ -672,7 +699,7 @@ const CloudCommitments: FunctionComponent<
                         kind: commitment.kind || "",
                         service: commitment.commitmentType || "",
                         region: commitment.region || "",
-                        accountId: accountNames.get(
+                        accountId: accountIds.get(
                           commitment.cloudAccountId?.toString() || "",
                         ),
                       })}
@@ -857,19 +884,21 @@ const CloudCommitments: FunctionComponent<
             type: FieldType.Element,
             hideOnMobile: true,
             getElement: (item: CloudCommitment): ReactElement => {
-              return (
-                <span className="text-sm text-gray-700">
-                  {getCloudCommitmentTermLine({
-                    termMonths: item.termMonths,
-                    paymentOption: isCloudCommitmentPaymentOption(
-                      item.paymentOption,
-                    )
-                      ? item.paymentOption
-                      : null,
-                    translator,
-                  })}
-                </span>
-              );
+              const termLine: string = getCloudCommitmentTermLine({
+                termMonths: item.termMonths,
+                paymentOption: isCloudCommitmentPaymentOption(
+                  item.paymentOption,
+                )
+                  ? item.paymentOption
+                  : null,
+                translator,
+              });
+
+              if (!termLine) {
+                return <TableEmptyValue />;
+              }
+
+              return <span className="text-sm text-gray-700">{termLine}</span>;
             },
           },
           {
@@ -927,7 +956,7 @@ const CloudCommitments: FunctionComponent<
               const currency: string = item.currency || "USD";
 
               if (!figures || figures.coveredOnDemandCost === null) {
-                return <span className="text-sm text-gray-400">&ndash;</span>;
+                return <TableEmptyValue />;
               }
 
               return (
@@ -1036,7 +1065,11 @@ const CloudCommitments: FunctionComponent<
                       url={getCloudCommitmentPurchaseUrl({
                         provider,
                         kind,
+                        service: recommendation.resourceType || "",
                         region: recommendation.region || "",
+                        accountId: accountIds.get(
+                          recommendation.cloudAccountId?.toString() || "",
+                        ),
                       })}
                       text={BUY_IN_CONSOLE}
                       testId="cloud-commitment-buy-link"
