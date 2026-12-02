@@ -90,6 +90,7 @@ import {
 import LazyCollaborativeEditor, {
   CollaborativeEditorSkeleton,
 } from "Common/UI/Components/CollaborativeEditor/LazyCollaborativeEditor";
+import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import LazyMarkdownViewer from "Common/UI/Components/Markdown.tsx/LazyMarkdownViewer";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import { getPeoplePickerKindDefinition } from "Common/UI/Components/PeoplePicker/PeoplePickerKinds";
@@ -114,6 +115,8 @@ import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import { PostmortemDocumentRefusal } from "Common/Types/Realtime/PostmortemDocumentMessages";
 import { markdownToDocument } from "Common/Utils/CollaborativeDocument/MarkdownToDocument";
 import { yDocToMarkdown } from "Common/Utils/CollaborativeDocument/DocumentYjs";
+import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
+import { StateListType } from "Common/Utils/StateOrder";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -325,10 +328,6 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
   const [pendingReplacement, setPendingReplacement] =
     useState<PendingReplacement | null>(null);
   const [isReplacing, setIsReplacing] = useState<boolean>(false);
-  const [error, setError] = useState<{
-    message: string;
-    whatFailed: string;
-  } | null>(null);
   const [isSlowToLoad, setIsSlowToLoad] = useState<boolean>(false);
   /*
    * Whether the discussion is open beside the postmortem, as the reader
@@ -448,9 +447,8 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
     whatFailed: string,
     err: unknown,
   ): void => {
-    setError({
-      message: API.getFriendlyMessage(err),
-      whatFailed: whatFailed,
+    Toast.error(translate(whatFailed), {
+      description: <ErrorLine message={API.getFriendlyMessage(err)} />,
     });
   };
 
@@ -498,7 +496,10 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
             return {
               at: new Date(timeline.startsAt!),
               text: translator.translateTemplate(TIMELINE_STATE_EVENT, {
-                state: timeline.incidentState?.name || "",
+                state: recordNameInSentence(
+                  StateListType.IncidentState,
+                  timeline.incidentState?.name,
+                ),
               }),
             };
           },
@@ -1056,20 +1057,6 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
               .finally((): void => {
                 setIsReplacing(false);
               });
-          }}
-        />
-      ) : (
-        <></>
-      )}
-
-      {error ? (
-        <ConfirmModal
-          title="Error"
-          description={error.message}
-          errorWhatFailed={translate(error.whatFailed)}
-          submitButtonText="Close"
-          onSubmit={(): void => {
-            setError(null);
           }}
         />
       ) : (
