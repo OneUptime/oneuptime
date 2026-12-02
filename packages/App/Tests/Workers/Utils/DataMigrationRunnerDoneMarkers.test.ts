@@ -42,7 +42,17 @@ jest.mock("Common/Server/Infrastructure/PostgresDatabase", () => {
     __esModule: true,
     default: {
       getDataSource: (): unknown => {
-        return {};
+        return {
+          createQueryRunner: () => {
+            return {
+              connect: jest.fn(async (): Promise<void> => {}),
+              query: jest.fn(async (): Promise<Array<unknown>> => {
+                return [{ pg_advisory_unlock: true }];
+              }),
+              release: jest.fn(async (): Promise<void> => {}),
+            };
+          },
+        };
       },
     },
   };

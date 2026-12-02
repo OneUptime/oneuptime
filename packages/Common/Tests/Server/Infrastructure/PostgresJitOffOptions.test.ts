@@ -164,5 +164,25 @@ describe("Postgres's JIT compiler is off on every connection", () => {
       options:
         "-c search_path=custom -c jit=off -c idle_session_timeout=300000",
     });
+    expect(postgresStartupOptions(0, undefined, false)).toEqual({});
+    expect(postgresStartupOptions(300000, undefined, false)).toEqual({
+      options: "-c idle_session_timeout=300000",
+    });
+  });
+
+  test("honors DATABASE_DISABLE_JIT=false while keeping jit=off enabled by default and when true", () => {
+    const explicitTrue: DataSourceExtra = loadExtra({
+      DATABASE_IDLE_SESSION_TIMEOUT_MS: "0",
+      DATABASE_DISABLE_JIT: "true",
+      PGOPTIONS: undefined,
+    });
+    expect(settingsOf(explicitTrue.options)).toEqual(["jit=off"]);
+
+    const disabled: DataSourceExtra = loadExtra({
+      DATABASE_IDLE_SESSION_TIMEOUT_MS: "0",
+      DATABASE_DISABLE_JIT: "false",
+      PGOPTIONS: undefined,
+    });
+    expect(disabled.options).toBeUndefined();
   });
 });
