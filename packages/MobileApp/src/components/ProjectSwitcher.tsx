@@ -21,7 +21,11 @@ import { useProject } from "../hooks/useProject";
 import { useTheme } from "../theme";
 import type { ProjectItem } from "../api/types";
 import { elevation, radius, spacing } from "../theme/tokens";
-import { useWindowLayout } from "../layout/WindowLayoutProvider";
+import {
+  usePane,
+  useWindowLayout,
+  type ResolvedPaneLayout,
+} from "../layout/WindowLayoutProvider";
 import { SHEET_MAX_WIDTH, type WindowLayout } from "../layout/windowLayout";
 import {
   getSheetBackdropLayout,
@@ -100,8 +104,9 @@ export default function ProjectSwitcher(): React.JSX.Element {
   const ownSheet: ProjectSheetState = useProjectSheetState();
   // Drawn outside the app's host (on its own in a test), it keeps a sheet of its own.
   const sheet: ProjectSheetState = hostSheet ?? ownSheet;
-  const { width } = useWindowDimensions();
+  const pane: ResolvedPaneLayout = usePane();
   const windowLayout: WindowLayout = useWindowLayout();
+  const width: number = pane.width;
   /*
    * A phone on its side has a short navigation bar - iOS draws it 32 points
    * tall in a compact height - and the 44-point pill is taller than that
@@ -235,6 +240,11 @@ function ProjectSheet({
     },
   );
 
+  const estimatedSheetHeight: number = Math.min(
+    660,
+    Math.max(300, 190 + Math.min(Math.max(projectList.length, 1), 7) * 68),
+  );
+
   return (
     <Modal
       visible={visible}
@@ -269,7 +279,7 @@ function ProjectSheet({
           accessibilityViewIsModal
           style={{
             height: Math.min(
-              660,
+              estimatedSheetHeight,
               placement.maxHeight ?? height - (insets?.top ?? 0) - 32,
             ),
             flexShrink: 1,
