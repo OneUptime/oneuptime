@@ -368,6 +368,95 @@ describe("ProbeResponseBatcher", () => {
     await expect(pBad).rejects.toThrow("HTTP 400: bad item");
   });
 
+  test("recovers from HTTP 413 Payload Too Large on a multi-item batch by splitting and delivering items individually (#12027)", async () => {
+    ProbeResponseBatcher.configure({
+      batchSize: 3,
+      flushIntervalMs: 60_000,
+      maxRetries: 0,
+    });
+
+    fetchSpy.mockImplementation(
+      async (request: Parameters<typeof API.fetch>[0]) => {
+        if (request.url.toString().endsWith("/probe/response/ingest-batch")) {
+          return new HTTPErrorResponse(
+            413,
+            { message: "Payload Too Large" },
+            {},
+          ) as never;
+        }
+
+        const single: ProbeMonitorResponse = (
+          request.data as Record<string, unknown>
+        )["probeMonitorResponse"] as ProbeMonitorResponse;
+
+        if (single.responseBody === "oversized-single") {
+          return new HTTPErrorResponse(
+            413,
+            { message: "Payload Too Large" },
+            {},
+          ) as never;
+        }
+
+        return new HTTPResponse(200, {}, {}) as never;
+      },
+    );
+
+    const p1: Promise<void> = ProbeResponseBatcher.enqueue({
+      result: makeResponse(1, "normal-1"),
+      what: "monitor 1",
+    });
+    const p2: Promise<void> = ProbeResponseBatcher.enqueue({
+      result: makeResponse(2, "oversized-single"),
+      what: "monitor 2",
+    });
+    const p3: Promise<void> = ProbeResponseBatcher.enqueue({
+      result: makeResponse(3, "normal-3"),
+      what: "monitor 3",
+    });
+
+    await expect(p1).resolves.toBeUndefined();
+    await expect(p2).rejects.toThrow("HTTP 413: Payload Too Large");
+    await expect(p3).resolves.toBeUndefined();
+
+    // 1 batch attempt + 3 individual deliveries; 413 does NOT trip rolling-upgrade fallback TTL.
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    expect(ProbeResponseBatcher.isBatchFallbackActive()).toBe(false);
+    expect(fetchSpy.mock.calls[0]![0].url.toString()).toContain(
+      "/probe/response/ingest-batch",
+    );
+    expect(fetchSpy.mock.calls[1]![0].url.toString()).toMatch(
+      /\/probe\/response\/ingest$/,
+    );
+    expect(fetchSpy.mock.calls[2]![0].url.toString()).toMatch(
+      /\/probe\/response\/ingest$/,
+    );
+    expect(fetchSpy.mock.calls[3]![0].url.toString()).toMatch(
+      /\/probe\/response\/ingest$/,
+    );
+  });
+
+  test("does not retry or loop when a single-item batch gets HTTP 413 (#12027)", async () => {
+    ProbeResponseBatcher.configure({
+      batchSize: 1,
+      flushIntervalMs: 0,
+      maxRetries: 2,
+    });
+
+    fetchSpy.mockResolvedValueOnce(
+      new HTTPErrorResponse(413, { message: "Payload Too Large" }, {}) as never,
+    );
+
+    await expect(
+      ProbeResponseBatcher.enqueue({
+        result: makeResponse(1, "too-large"),
+        what: "monitor 1",
+      }),
+    ).rejects.toThrow("HTTP 413: Payload Too Large");
+
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(sleepSpy).not.toHaveBeenCalled();
+  });
+
   test("scrubs transport errors so probeKey and secret payloads never escape in rejections", async () => {
     ProbeResponseBatcher.configure({
       batchSize: 1,

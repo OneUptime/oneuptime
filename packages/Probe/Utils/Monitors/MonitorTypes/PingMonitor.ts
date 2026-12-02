@@ -79,11 +79,20 @@ const PING_INFRA_FAILURE_MARKERS: Array<string> = [
   "permission denied",
   "must be superuser",
   "lacks privilege",
+  "cap_net_raw",
+  "enoent",
   "socket:",
   "not found",
   "no such file",
   "cannot open",
 ];
+
+const PERMANENT_PING_ERROR_CODES: ReadonlySet<string> = new Set([
+  "ENOENT",
+  "EPERM",
+  "EACCES",
+  "EAFNOSUPPORT",
+]);
 
 /*
  * Whether the PROBE could not send at all — no IPv6 address, no route, the
@@ -156,6 +165,13 @@ export interface PingResponse {
 interface DeadHostDescription {
   cause: string;
   isProbeSide: boolean;
+  /*
+   * True when the failure is a permanent local/infrastructure condition on the
+   * probe itself (missing CAP_NET_RAW / Operation not permitted, missing ping
+   * binary / ENOENT, missing IPv6 on probe) that cannot recover on retry
+   * (#12027). Callers short-circuit retries and fail fast immediately.
+   */
+  isPermanentInfraFailure: boolean;
 }
 
 export interface PingOptions {
@@ -347,18 +363,27 @@ export default class PingMonitor {
           };
         }
 
+        const deadHost: DeadHostDescription = this.describeDeadHost(
+          hostAddress,
+          packetCount,
+          res,
+        );
+
         lastFailure = {
           isOnline: false,
           avgRttMs: stats.avgRoundTripTimeInMs ?? null,
           packetLossPercent: stats.packetLossPercent,
-          failureCause: this.describeDeadHost(hostAddress, packetCount, res)
-            .cause,
+          failureCause: deadHost.cause,
           ...resolved,
         };
 
         logger.debug(
           `Device reachability check ${hostAddress} attempt ${attempt}/${retries + 1}: no reply (${lastFailure.failureCause})`,
         );
+
+        if (deadHost.isPermanentInfraFailure) {
+          return lastFailure;
+        }
       } catch (err: unknown) {
         lastFailure = {
           isOnline: false,
@@ -370,6 +395,10 @@ export default class PingMonitor {
         logger.debug(
           `Device reachability check ${hostAddress} attempt ${attempt}/${retries + 1} failed: ${lastFailure.failureCause}`,
         );
+
+        if (this.isPermanentInfraError(err, isIPv6Target)) {
+          return lastFailure;
+        }
       }
     }
 
@@ -524,6 +553,44 @@ export default class PingMonitor {
     };
   }
 
+  private static isPermanentInfraError(
+    err: unknown,
+    isIPv6Target: boolean,
+  ): boolean {
+    const code: unknown =
+      err && typeof err === "object" ? (err as { code?: unknown }).code : null;
+    if (
+      typeof code === "string" &&
+      PERMANENT_PING_ERROR_CODES.has(code.toUpperCase())
+    ) {
+      return true;
+    }
+
+    const message: string =
+      err instanceof Error ? err.message : String(err ?? "");
+    const lowerMessage: string = message.toLowerCase();
+
+    if (
+      PING_INFRA_FAILURE_MARKERS.some((marker: string) => {
+        return lowerMessage.includes(marker);
+      })
+    ) {
+      return true;
+    }
+
+    const probeFailure: ProbeNetworkFailure | null =
+      ProbeNetworkFailureUtil.classifyOutput({
+        output: message,
+        operation: ProbeNetworkOperation.PingOrTraceroute,
+      });
+
+    if (probeFailure && (isIPv6Target || probeFailure.isCertain)) {
+      return true;
+    }
+
+    return false;
+  }
+
   /*
    * Why an alive=false result is a failure. Usually "no reply"; when the
    * output says pinging itself is broken (see PING_INFRA_FAILURE_MARKERS),
@@ -570,6 +637,7 @@ export default class PingMonitor {
           isIPv6Destination: true,
         }),
         isProbeSide: true,
+        isPermanentInfraFailure: true,
       };
     }
 
@@ -579,6 +647,7 @@ export default class PingMonitor {
           output: output.substring(0, 200),
         }),
         isProbeSide: true,
+        isPermanentInfraFailure: true,
       };
     }
 
@@ -599,6 +668,7 @@ export default class PingMonitor {
           isIPv6Destination: false,
         }),
         isProbeSide: probeFailure.isCertain,
+        isPermanentInfraFailure: probeFailure.isCertain,
       };
     }
 
@@ -609,6 +679,7 @@ export default class PingMonitor {
           output: output.substring(0, 200),
         }),
         isProbeSide: false,
+        isPermanentInfraFailure: false,
       };
     }
 
@@ -618,6 +689,7 @@ export default class PingMonitor {
         count: packetCount,
       }),
       isProbeSide: false,
+      isPermanentInfraFailure: false,
     };
   }
 
@@ -772,6 +844,7 @@ export default class PingMonitor {
     );
 
     const attemptedAt: Date = new Date();
+    let isPermanentInfraFailure: boolean = false;
     try {
       const config: PingProbeConfig = this.getPingConfig({
         isIPv6Target: target.isIPv6Target,
@@ -820,14 +893,17 @@ export default class PingMonitor {
          * this probe, no ICMP), that lead reads as a verdict on a host that
          * was never contacted — and this text becomes the incident's root
          * cause in the customer's email and SMS. A cause that only might be
-         * the probe's keeps the lead. The check is still offline and still
-         * retried exactly as before; only the words change.
+         * the probe's keeps the lead and still retries normally; permanent
+         * probe-side infra errors (no IPv6 on probe, missing CAP_NET_RAW /
+         * Operation not permitted, missing ping binary) fail fast without
+         * burning retries (#12027).
          */
         const deadHost: DeadHostDescription = this.describeDeadHost(
           hostAddress,
           PING_PACKET_COUNT,
           res,
         );
+        isPermanentInfraFailure = deadHost.isPermanentInfraFailure;
         const monitorId: string = `${pingOptions?.monitorId?.toString()}`;
 
         // Stored as the thrown error's text: "Error: " and this message.
@@ -924,7 +1000,12 @@ export default class PingMonitor {
         failureCause: (err as any).toString(),
       });
 
+      const shouldFailFast: boolean =
+        isPermanentInfraFailure ||
+        this.isPermanentInfraError(err, target.isIPv6Target);
+
       if (
+        !shouldFailFast &&
         MonitorRetry.canRetry({
           attemptNumber: pingOptions.currentRetryCount,
           retries: pingOptions.retry,

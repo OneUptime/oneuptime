@@ -244,8 +244,53 @@ describe("checkReachability — a host that does not answer", () => {
     expect(result.failureCause).toBe(
       "This probe cannot send IPv6 traffic (ping6: connect: Cannot assign requested address), so 2001:518:2800:9::2 was never contacted. The probe has no usable IPv6 address or route; this says nothing about whether 2001:518:2800:9::2 is up. Monitor IPv6 destinations from a probe that has IPv6 connectivity.",
     );
-    // The retry is unchanged: the device poll still gives it a second chance.
-    expect(probeSpy).toHaveBeenCalledTimes(2);
+    // Permanent probe-side IPv6 failure short-circuits retries (#12027).
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["Operation not permitted", "ping: socket: Operation not permitted"],
+    ["missing CAP_NET_RAW", "ping: CAP_NET_RAW capability required"],
+    ["missing ping binary (ENOENT)", "spawn ping ENOENT"],
+  ])(
+    "short-circuits retries on permanent probe infra failure in output: %s (#12027)",
+    async (_label: string, output: string) => {
+      probeSpy.mockResolvedValue(
+        makeDeadResult({
+          output,
+          packetLoss: "unknown",
+        }),
+      );
+
+      const result: DeviceReachabilityCheck =
+        await PingMonitor.checkReachability({
+          host: new IPv4("10.0.0.5"),
+          retries: 4,
+        });
+
+      expect(result.isOnline).toBe(false);
+      expect(probeSpy).toHaveBeenCalledTimes(1);
+      expect(result.failureCause).toContain("ICMP ping is not usable");
+    },
+  );
+
+  test("short-circuits retries when ping.promise.probe rejects with ENOENT (#12027)", async () => {
+    const enoentErr: NodeJS.ErrnoException = new Error(
+      "spawn ping ENOENT",
+    ) as NodeJS.ErrnoException;
+    enoentErr.code = "ENOENT";
+    probeSpy.mockRejectedValue(enoentErr);
+
+    const result: DeviceReachabilityCheck = await PingMonitor.checkReachability(
+      {
+        host: new IPv4("10.0.0.5"),
+        retries: 4,
+      },
+    );
+
+    expect(result.isOnline).toBe(false);
+    expect(probeSpy).toHaveBeenCalledTimes(1);
+    expect(result.failureCause).toContain("ENOENT");
   });
 
   test("an IPv6 device on a kernel without IPv6 is not reported as ICMP being unusable", async () => {
