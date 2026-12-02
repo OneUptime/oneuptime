@@ -52,6 +52,11 @@ export const enablePrivateImageSessionRefresh: (
   appRefreshSession = refreshSession;
 };
 
+export const getPrivateImageRefreshSession: () => RefreshSessionFunction | null =
+  (): RefreshSessionFunction | null => {
+    return appRefreshSession;
+  };
+
 export interface ComponentProps
   extends React.ImgHTMLAttributes<HTMLImageElement> {
   refreshSession?: RefreshSessionFunction | undefined;

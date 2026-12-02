@@ -90,11 +90,16 @@ SyntaxHighlighter.registerLanguage("hcl", hcl);
 SyntaxHighlighter.registerLanguage("terraform", hcl);
 SyntaxHighlighter.registerLanguage("tf", hcl);
 import SessionAwareImage from "./SessionAwareImage";
+import SessionAwareVideo from "./SessionAwareVideo";
 import {
   MARKDOWN_IMAGE_WIDTH_ATTR,
   ParsedMarkdownImageSize,
   parseMarkdownImageSize,
 } from "../../../Utils/Markdown/MarkdownImageSize";
+import {
+  ParsedMarkdownVideoUrl,
+  parseMarkdownVideoUrl,
+} from "../../../Utils/Markdown/MarkdownVideo";
 import {
   HeldBackViewerText,
   MAX_HIGHLIGHTED_CODE_LENGTH,
@@ -966,18 +971,55 @@ const MarkdownViewer: FunctionComponent<ComponentProps> = (
         return <MarkdownLink {...props}>{children}</MarkdownLink>;
       },
       img: ({ alt, src, style, ...props }: any) => {
+        const parsedVideo: ParsedMarkdownVideoUrl = parseMarkdownVideoUrl(
+          typeof src === "string" ? src : undefined,
+        );
+
         if (safeMode) {
           /*
-           * Never emit an <img> for untrusted content — the browser would
-           * fetch its src on render (a zero-click exfil channel). Show the
-           * alt text (already plain, React-escaped) instead.
+           * Never emit an <img> or <video> for untrusted content — the browser
+           * would fetch its src on render (a zero-click exfil channel). Show
+           * the alt text (already plain, React-escaped) instead.
            */
+          if (parsedVideo.isVideo) {
+            return (
+              <span className="text-gray-500 italic">
+                {alt
+                  ? translateTemplate("[video: {{alt}}]", {
+                      alt: String(alt),
+                    })
+                  : translateText("[video]")}
+              </span>
+            );
+          }
+
           return alt ? (
             <span className="text-gray-500 italic">
               {translateTemplate("[image: {{alt}}]", { alt: String(alt) })}
             </span>
           ) : null;
         }
+
+        if (parsedVideo.isVideo) {
+          const restProps: Record<string, unknown> = withoutTreeNode(props);
+          const titleValue: string | undefined =
+            typeof restProps["title"] === "string"
+              ? restProps["title"]
+              : undefined;
+
+          return (
+            <SessionAwareVideo
+              src={parsedVideo.src}
+              canonicalUrl={parsedVideo.canonicalUrl}
+              alt={typeof alt === "string" ? alt : undefined}
+              title={titleValue}
+              width={parsedVideo.width}
+              showLinksAsText={showLinksAsText}
+              style={style}
+            />
+          );
+        }
+
         const parsedSize: ParsedMarkdownImageSize | null =
           typeof src === "string" ? parseMarkdownImageSize(src) : null;
         const resolvedSrc: unknown = parsedSize ? parsedSize.url : src;
