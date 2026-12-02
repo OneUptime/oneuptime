@@ -22,6 +22,7 @@ import SchemaMigrationWait, {
   SchemaMigrationWaitTimeoutError,
 } from "./Postgres/SchemaMigrationWait";
 import { recordSchemaMigrationFailureBestEffort } from "../Utils/Database/MigrationFailureLog";
+import Exception from "../../Types/Exception/Exception";
 import Sleep from "../../Types/Sleep";
 import { DataSource, DataSourceOptions, QueryRunner } from "typeorm";
 import { createDatabase, dropDatabase } from "typeorm-extension";
@@ -115,10 +116,57 @@ export function parsePostgresDurationToMs(
   }
 }
 
+export interface PostgresReadReplicaStatus {
+  configured: boolean;
+  connected: boolean;
+  error?: string | undefined;
+  checkedAt?: string | undefined;
+}
+
+export interface PostgresReadReplicaFallbackStats {
+  fallbackCount: number;
+  lastError: string | null;
+  lastFallbackAt: string | null;
+}
+
+/*
+ * Postgres SQLSTATE codes that indicate a standby read replica disconnected,
+ * restarted, or cancelled a query due to a hot-standby recovery conflict.
+ */
+export const READ_REPLICA_FAILOVER_SQLSTATE_CODES: ReadonlyArray<string> = [
+  "40001", // serialization_failure / hot-standby conflict with recovery
+  "57P01", // admin_shutdown
+  "57P02", // crash_shutdown
+  "57P03", // cannot_connect_now
+];
+
+/*
+ * Node.js / OS network error codes indicating the read replica endpoint is
+ * unreachable or dropped the socket.
+ */
+export const READ_REPLICA_FAILOVER_ERRNO_CODES: ReadonlyArray<string> = [
+  "ECONNREFUSED",
+  "ETIMEDOUT",
+  "ENOTFOUND",
+  "ECONNRESET",
+  "EPIPE",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+  "EAI_AGAIN",
+];
+
+const POSTGRES_CONNECTION_EXCEPTION_SQLSTATE: RegExp = /^08[0-9A-Z]{3}$/;
+
+const READ_REPLICA_FAILOVER_MESSAGE_PATTERN: RegExp =
+  /connection terminated|connection ended unexpectedly|client has encountered a connection error|timeout exceeded when trying to connect|conflict with recovery|server closed the connection unexpectedly|socket hang up|the database system is shutting down|the database system is starting up|terminating connection due to administrator command|econnrefused|etimedout|enotfound|econnreset|ehostunreach|enetunreach/i;
+
 export default class Database {
   protected static dataSourceOptions: DataSourceOptions | null = null;
   protected static dataSource: DataSource | null = null;
   protected static sessionDiagnostics: PostgresSessionDiagnostics | null = null;
+  private static readReplicaFallbackCount: number = 0;
+  private static readReplicaLastFallbackError: string | null = null;
+  private static readReplicaLastFallbackAt: string | null = null;
 
   /*
    * No @CaptureSpan on the accessors: getRepository() calls two of them
@@ -145,7 +193,7 @@ export default class Database {
   }
 
   public static isConnected(): boolean {
-    return Boolean(this.dataSource);
+    return Boolean(this.dataSource?.isInitialized);
   }
 
   /*
@@ -158,6 +206,90 @@ export default class Database {
       ?.driver as { isReplicated?: boolean } | undefined;
 
     return Boolean(driver?.isReplicated);
+  }
+
+  /*
+   * Returns true only when `error` is a genuine read-replica connectivity or
+   * hot-standby recovery conflict failure that is safe to retry against the
+   * primary. Caller/application errors (BadDataException, SQL syntax errors,
+   * constraint violations, etc.) return false so they are never swallowed.
+   */
+  public static isReadReplicaFailoverError(error: unknown): boolean {
+    if (!error || typeof error !== "object") {
+      return false;
+    }
+
+    if (error instanceof Exception) {
+      return false;
+    }
+
+    const candidates: Array<Record<string, unknown>> = [];
+    const pushCandidate: (value: unknown) => void = (value: unknown): void => {
+      if (value && typeof value === "object") {
+        candidates.push(value as Record<string, unknown>);
+      }
+    };
+
+    pushCandidate(error);
+    pushCandidate((error as { driverError?: unknown }).driverError);
+    pushCandidate((error as { cause?: unknown }).cause);
+
+    const aggregateErrors: unknown = (error as { errors?: unknown }).errors;
+    if (Array.isArray(aggregateErrors)) {
+      for (const nested of aggregateErrors) {
+        pushCandidate(nested);
+      }
+    }
+
+    for (const candidate of candidates) {
+      for (const rawCode of [
+        candidate["code"],
+        candidate["errno"],
+        candidate["postgresErrorCode"],
+      ]) {
+        if (typeof rawCode !== "string" || !rawCode) {
+          continue;
+        }
+
+        if (
+          READ_REPLICA_FAILOVER_SQLSTATE_CODES.includes(rawCode) ||
+          POSTGRES_CONNECTION_EXCEPTION_SQLSTATE.test(rawCode) ||
+          READ_REPLICA_FAILOVER_ERRNO_CODES.includes(rawCode.toUpperCase())
+        ) {
+          return true;
+        }
+      }
+
+      if (
+        typeof candidate["message"] === "string" &&
+        READ_REPLICA_FAILOVER_MESSAGE_PATTERN.test(candidate["message"])
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  public static recordReadReplicaFallback(error: unknown): void {
+    this.readReplicaFallbackCount += 1;
+    this.readReplicaLastFallbackError =
+      error instanceof Error ? error.message : String(error);
+    this.readReplicaLastFallbackAt = new Date().toISOString();
+  }
+
+  public static getReadReplicaFallbackStats(): PostgresReadReplicaFallbackStats {
+    return {
+      fallbackCount: this.readReplicaFallbackCount,
+      lastError: this.readReplicaLastFallbackError,
+      lastFallbackAt: this.readReplicaLastFallbackAt,
+    };
+  }
+
+  public static resetReadReplicaFallbackStats(): void {
+    this.readReplicaFallbackCount = 0;
+    this.readReplicaLastFallbackError = null;
+    this.readReplicaLastFallbackAt = null;
   }
 
   public static readPoolSnapshots(): Array<{
@@ -239,7 +371,7 @@ export default class Database {
      * the existing pool. Return the live DataSource instead of building a new
      * one.
      */
-    if (this.dataSource) {
+    if (this.dataSource?.isInitialized) {
       return this.dataSource;
     }
 
@@ -655,6 +787,71 @@ export default class Database {
       this.dataSource = null;
     }
     this.sessionDiagnostics = null;
+    this.resetReadReplicaFallbackStats();
+  }
+
+  @CaptureSpan()
+  public static async checkReadReplicaStatus(): Promise<PostgresReadReplicaStatus> {
+    const checkedAt: string = new Date().toISOString();
+    const configured: boolean = this.hasReadReplica();
+
+    if (!configured) {
+      return {
+        configured: false,
+        connected: false,
+        checkedAt,
+      };
+    }
+
+    if (!this.dataSource?.isInitialized) {
+      return {
+        configured: true,
+        connected: false,
+        error: "Postgres DataSource is not initialized.",
+        checkedAt,
+      };
+    }
+
+    let queryRunner: QueryRunner | null = null;
+
+    try {
+      queryRunner = this.dataSource.createQueryRunner("slave");
+      const result: unknown = await queryRunner.query("SELECT 1");
+
+      if (!result) {
+        return {
+          configured: true,
+          connected: false,
+          error: "Read replica returned an empty response to SELECT 1.",
+          checkedAt,
+        };
+      }
+
+      return {
+        configured: true,
+        connected: true,
+        checkedAt,
+      };
+    } catch (err) {
+      const errorMessage: string =
+        err instanceof Error ? err.message : String(err);
+
+      logger.warn(`Postgres read replica health check failed: ${errorMessage}`);
+
+      return {
+        configured: true,
+        connected: false,
+        error: errorMessage,
+        checkedAt,
+      };
+    } finally {
+      if (queryRunner) {
+        await queryRunner.release().catch((releaseErr: unknown) => {
+          logger.warn("Could not release read replica health-check runner");
+          logger.warn(releaseErr);
+        });
+      }
+    }
   }
 
   @CaptureSpan()

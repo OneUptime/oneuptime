@@ -832,7 +832,13 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
    * Runs a read against a standby ("slave") QueryRunner when the caller opts
    * in (`useReadReplica: true`) and a read replica is configured on the live
    * DataSource; falls back transparently to the primary repository otherwise.
-   * Always releases the QueryRunner before returning.
+   *
+   * If acquiring or querying the read replica fails with a replica
+   * connectivity error or hot-standby recovery conflict (e.g. 40001, 57P01,
+   * 57P02, 57P03, ECONNREFUSED, ETIMEDOUT, ENOTFOUND, connection terminated),
+   * releases the slave runner, logs a warning, records the fallback for Admin
+   * Health, and transparently retries on the primary repository. Caller/logic
+   * errors (e.g. BadDataException, SQL syntax errors) are rethrown untouched.
    */
   private async withReadRepository<TResult>(
     useReadReplica: boolean | undefined,
@@ -844,19 +850,49 @@ class DatabaseService<TBaseModel extends BaseModel> extends BaseService {
 
     const dataSource: DataSource | null = PostgresAppInstance.getDataSource();
 
-    if (!dataSource) {
+    if (!dataSource || !PostgresAppInstance.isConnected()) {
       throw new DatabaseNotConnectedException();
     }
 
-    const queryRunner: QueryRunner = dataSource.createQueryRunner("slave");
+    let queryRunner: QueryRunner | null = null;
+    let replicaError: unknown = null;
+    let shouldFallbackToPrimary: boolean = false;
 
     try {
+      queryRunner = dataSource.createQueryRunner("slave");
       const repository: Repository<TBaseModel> =
         queryRunner.manager.getRepository<TBaseModel>(this.modelType.name);
       return await run(repository);
+    } catch (err) {
+      if (!PostgresAppInstance.isReadReplicaFailoverError(err)) {
+        throw err;
+      }
+
+      replicaError = err;
+      shouldFallbackToPrimary = true;
     } finally {
-      await queryRunner.release();
+      if (queryRunner) {
+        await queryRunner.release().catch((releaseErr: unknown) => {
+          logger.warn("Could not release read replica QueryRunner");
+          logger.warn(releaseErr);
+        });
+      }
     }
+
+    if (shouldFallbackToPrimary) {
+      PostgresAppInstance.recordReadReplicaFallback(replicaError);
+      logger.warn(
+        `Postgres read replica query failed for ${this.modelType.name}; falling back to primary: ${
+          replicaError instanceof Error
+            ? replicaError.message
+            : String(replicaError)
+        }`,
+      );
+
+      return await run(this.getRepository());
+    }
+
+    return await run(this.getRepository());
   }
 
   /*
