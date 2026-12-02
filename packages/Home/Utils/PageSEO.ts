@@ -932,7 +932,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   },
 
   "/product/storage-arrays": {
-    title: "Storage Array Monitoring | Capacity, Latency & Health | OneUptime",
+    title: "Storage Array Monitoring | Capacity & Latency | OneUptime",
     description:
       "Monitor Pure Storage, Dell, NetApp ONTAP and HPE storage arrays in one product: capacity and data reduction, latency, IOPS, volumes, hosts, replication and hardware health, with incidents, on-call and status pages built in. Agent or agentless, self-hosted. Open source.",
     canonicalPath: "/product/storage-arrays",
