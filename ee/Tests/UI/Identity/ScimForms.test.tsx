@@ -170,6 +170,10 @@ import Field from "Common/UI/Components/Forms/Types/Field";
 import ModelForm, { FormType } from "Common/UI/Components/Forms/ModelForm";
 import FormValues from "Common/UI/Components/Forms/Types/FormValues";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
+import {
+  SHOWN_ONCE_SECRET_COPY,
+  SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -725,6 +729,24 @@ const expectTokenShownOnceThenUrls: (data: {
     expect(shownOnce).not.toHaveTextContent(url);
   }
 
+  // Clicking Done before copying warns and keeps the token visible until confirmed.
+  await act(async () => {
+    fireEvent.click(
+      within(shownOnce).getByTestId("modal-footer-submit-button"),
+    );
+  });
+
+  expect(
+    within(shownOnce).getByTestId(SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID),
+  ).toBeInTheDocument();
+  expect(
+    within(shownOnce).getByTestId(SCIM_BEARER_TOKEN_SHOWN_ONCE_VALUE_TEST_ID),
+  ).toHaveTextContent(BEARER_TOKEN);
+  expect(
+    within(shownOnce).getByTestId("modal-footer-submit-button"),
+  ).toHaveTextContent(SHOWN_ONCE_SECRET_COPY.doneAnyway);
+
+  // Confirming "Done anyway" closes the shown-once dialog and opens the URLs.
   await act(async () => {
     fireEvent.click(
       within(shownOnce).getByTestId("modal-footer-submit-button"),

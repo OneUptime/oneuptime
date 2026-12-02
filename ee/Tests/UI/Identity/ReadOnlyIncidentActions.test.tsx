@@ -269,6 +269,10 @@ import PermissionScope from "Common/Types/Database/AccessControl/PermissionScope
 import ObjectID from "Common/Types/ObjectID";
 import Permission from "Common/Types/Permission";
 import { SCIM_SAVE_ACCESS_NOTICE_TEST_ID } from "../../../Dashboard/Identity/Components/ScimSaveAccessNotice";
+import {
+  SHOWN_ONCE_SECRET_COPY,
+  SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID,
+} from "Common/UI/Components/ShownOnceSecret/ShownOnceSecretModal";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import PermissionUtil from "Common/UI/Utils/Permission";
@@ -755,6 +759,20 @@ describe.each(SCIM_CASES)("Reset Bearer Token: $name", (scimCase: ScimCase) => {
       ).toBe(token);
     });
 
+    // First click on Done without copying warns and keeps the token visible.
+    fireEvent.click(within(modal).getByTestId("modal-footer-submit-button"));
+
+    expect(
+      within(modal).getByTestId(SHOWN_ONCE_UNCOPIED_WARNING_TEST_ID),
+    ).toBeInTheDocument();
+    expect(
+      within(modal).getByTestId(SCIM_BEARER_TOKEN_SHOWN_ONCE_VALUE_TEST_ID),
+    ).toHaveTextContent(token);
+    expect(
+      within(modal).getByTestId("modal-footer-submit-button"),
+    ).toHaveTextContent(SHOWN_ONCE_SECRET_COPY.doneAnyway);
+
+    // Confirming "Done anyway" closes the dialog and forgets the token.
     fireEvent.click(within(modal).getByTestId("modal-footer-submit-button"));
 
     await waitFor(() => {
@@ -774,6 +792,11 @@ describe.each(SCIM_CASES)("Reset Bearer Token: $name", (scimCase: ScimCase) => {
     await renderScreen(scimCase);
 
     await resetToken(scimCase);
+    // Dismiss the shown-once dialog through its uncopied guard (Done -> Done anyway).
+    fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    expect(screen.getByTestId("modal-footer-submit-button")).toHaveTextContent(
+      SHOWN_ONCE_SECRET_COPY.doneAnyway,
+    );
     fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
     await settle();
     await resetToken(scimCase);
