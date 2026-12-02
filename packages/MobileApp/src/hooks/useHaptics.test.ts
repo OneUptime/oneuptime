@@ -242,4 +242,11 @@ describe("useHaptics as a whole", () => {
 
     await expect(haptics.successFeedback()).resolves.toBeUndefined();
   });
+
+  test("returns a referentially stable object across renders", async () => {
+    const first: HapticsApi = await renderHaptics();
+    const second: HapticsApi = await renderHaptics();
+
+    expect(first).toBe(second);
+  });
 });
