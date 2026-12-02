@@ -1,4 +1,5 @@
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
+{{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- $nginxEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.resources) | fromYaml }}
 {{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes) }}
 {{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts) }}
@@ -200,6 +201,12 @@ spec:
             # "0"/"no" reaches nginx's map and turns them off.
             - name: NGINX_INGEST_ACCESS_LOG
               value: {{ default "on" $.Values.nginx.ingestAccessLog | quote }}
+            {{- if $ingestEnabled }}
+            - name: SERVER_INGEST_HOSTNAME
+              value: {{ $.Release.Name }}-ingest.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}
+            - name: INGEST_PORT
+              value: {{ $.Values.ingest.ports.http | quote }}
+            {{- end }}
             - name: NGINX_UPSTREAM_KEEPALIVE
               value: {{ (and $.Values.nginx.upstreamKeepalive $.Values.nginx.upstreamKeepalive.enabled) | default false | quote }}
             - name: NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS

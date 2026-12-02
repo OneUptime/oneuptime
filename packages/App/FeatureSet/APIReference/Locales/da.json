@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouse-lagerkapacitet: samlet datastørrelse, diskforbrug pr. node, de største tabeller og lokale tabelstørrelser pr. shard.",
       "clickhouseClusterDesc": "ClickHouse-klyngens helbred: om shards kan nås, den distribuerede DDL-kø, tilstanden for replikaer og replikeringskøen samt Keeper-forbindelsen. Det er her, en fastlåst ON CLUSTER-skemasynkronisering afsløres.",
       "clickhouseTelemetryIngestionDesc": "Gennemløb for telemetri-indtagelse — hvor mange log-, metrik- og trace-rækker der er landet i ClickHouse i det seneste minut, den seneste time og det seneste døgn. Nyttigt til at opdage en stoppet eller oversvømmet pipeline.",
+      "clickhouseTelemetryIngestionByProjectDesc": "Gennemløb for telemetri-indtagelse opdelt efter projekt — hvor mange log-, metrik- og trace-rækker hvert projekt har skrevet til ClickHouse. Nyttigt til at finde støjende lejere eller uventede stigninger i indtagelsen.",
       "postgresClusterDesc": "Postgres-klyngens helbred: replikeringsforsinkelse, slots' helbred, forbindelsesmætning, låse- og blokeringspres, cache-hit-forhold og råderum til transaktions-ID-wraparound.",
       "redisDesc": "Valkey-forbindelsens tilstand og brugt/maks. hukommelse.",
       "instanceHealthLogsDesc": "De 50 seneste hændelser om instansens helbred, nyeste først — for eksempel kørsler af ClickHouse-kapacitetsevaluering og -frigivelse.",

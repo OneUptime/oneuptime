@@ -1,11 +1,13 @@
 import RunCron from "../../Utils/Cron";
 import Monitor from "Common/Models/DatabaseModels/Monitor";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
+import Probe from "Common/Models/DatabaseModels/Probe";
 import Project from "Common/Models/DatabaseModels/Project";
 import MonitorNetworkDeviceService, {
   RowOfGoneDevice,
 } from "Common/Server/Services/MonitorNetworkDeviceService";
 import NetworkDeviceService from "Common/Server/Services/NetworkDeviceService";
+import ProbeService from "Common/Server/Services/ProbeService";
 import ProjectService from "Common/Server/Services/ProjectService";
 import QueryHelper from "Common/Server/Types/Database/QueryHelper";
 import JobDeadline from "Common/Server/Utils/JobDeadline";
@@ -14,6 +16,7 @@ import MonitorResourceUtil from "Common/Server/Utils/Monitor/MonitorResource";
 import { logMonitorEvaluationError } from "Common/Server/Utils/Monitor/NonActionableIngestError";
 import NetworkDeviceStalePoll, {
   MIN_STALE_AFTER_IN_MINUTES,
+  StalePollProbe,
 } from "Common/Server/Utils/Monitor/NetworkDeviceStalePoll";
 import NetworkDeviceStalePollReports, {
   StalePollReport,
@@ -155,6 +158,7 @@ export const checkStalePolls: (data: {
   };
 
   const activeProjects: ActiveProjects = new ActiveProjects();
+  const assignedProbes: AssignedProbes = new AssignedProbes();
 
   /*
    * Measure silence in time OneUptime was receiving (issue #2825, #12027) so
@@ -277,6 +281,7 @@ export const checkStalePolls: (data: {
 
     const evaluations: Array<StaleEvaluation> = await findStaleEvaluations({
       devices: devices,
+      assignedProbes: assignedProbes,
       now: data.now,
       deadline: data.deadline,
       getSilenceCutoff: getSilenceCutoff,
@@ -346,6 +351,7 @@ export const checkStalePolls: (data: {
 
     const evaluations: Array<StaleEvaluation> = await findStaleEvaluations({
       devices: devices,
+      assignedProbes: assignedProbes,
       now: data.now,
       deadline: data.deadline,
       getSilenceCutoff: getSilenceCutoff,
@@ -408,6 +414,7 @@ async function isDeviceSilentPastCutoff(data: {
  */
 async function findStaleEvaluations(data: {
   devices: Map<string, WatchedDevice>;
+  assignedProbes: AssignedProbes;
   now: Date;
   deadline: JobDeadline;
   getSilenceCutoff: (silenceInMinutes: number) => Promise<Date>;
@@ -441,6 +448,13 @@ async function findStaleEvaluations(data: {
         },
       });
 
+    const monitorStepsByMonitor: Array<{
+      monitor: Monitor;
+      monitorId: ObjectID;
+      stepsByDevice: Map<string, Array<MonitorStep>>;
+    }> = [];
+    const probeIdsToLoad: Array<ObjectID> = [];
+
     for (const monitor of monitors) {
       if (!monitor.id || !monitor.projectId) {
         continue;
@@ -469,15 +483,40 @@ async function findStaleEvaluations(data: {
           ...(stepsByDevice.get(deviceId) || []),
           step,
         ]);
+
+        const deviceProbeId: ObjectID | undefined =
+          data.devices.get(deviceId)?.device?.probeId;
+        if (deviceProbeId) {
+          probeIdsToLoad.push(deviceProbeId);
+        }
       }
 
+      if (stepsByDevice.size > 0) {
+        monitorStepsByMonitor.push({
+          monitor,
+          monitorId: monitor.id,
+          stepsByDevice,
+        });
+      }
+    }
+
+    if (probeIdsToLoad.length > 0 && !data.deadline.hasPassed()) {
+      await data.assignedProbes.load(probeIdsToLoad);
+    }
+
+    for (const { monitor, monitorId, stepsByDevice } of monitorStepsByMonitor) {
       for (const [deviceId, steps] of stepsByDevice) {
         const device: NetworkDevice | null =
           data.devices.get(deviceId)?.device || null;
 
+        const probe: StalePollProbe | undefined = device?.probeId
+          ? data.assignedProbes.get(device.probeId) || undefined
+          : undefined;
+
         const staleReason: string | undefined =
           NetworkDeviceStalePoll.getStaleReason({
             device: device,
+            probe: probe,
             monitorCreatedAt: monitor.createdAt,
             now: data.now,
           });
@@ -504,7 +543,7 @@ async function findStaleEvaluations(data: {
           steps: steps,
           staleReason: staleReason,
           report: {
-            monitorId: monitor.id,
+            monitorId: monitorId,
             deviceId: deviceId,
             spell: NetworkDeviceStalePollReports.spellOf(device),
           },
@@ -780,6 +819,84 @@ class ActiveProjects {
     return items.filter((item: T): boolean => {
       return this.known.get(projectIdOf(item).toString()) === true;
     });
+  }
+}
+
+/*
+ * Assigned probe status for probe-aware stale-poll root-cause attribution
+ * (#11880, #12026), read once per probe ID per sweep run. Best-effort: a
+ * lookup failure leaves the probe unknown so stale-poll evaluation still runs
+ * with the fallback wording.
+ */
+class AssignedProbes {
+  private known: Map<string, StalePollProbe | null> = new Map();
+
+  public get(probeId: ObjectID): StalePollProbe | null | undefined {
+    return this.known.get(probeId.toString());
+  }
+
+  public async load(probeIds: Array<ObjectID>): Promise<void> {
+    const unknown: Array<string> = Array.from(
+      new Set(
+        probeIds.map((probeId: ObjectID): string => {
+          return probeId.toString();
+        }),
+      ),
+    ).filter((probeId: string): boolean => {
+      return !this.known.has(probeId);
+    });
+
+    if (unknown.length === 0) {
+      return;
+    }
+
+    try {
+      const probes: Array<Probe> = await ProbeService.findBy({
+        query: {
+          _id: QueryHelper.any(unknown),
+        },
+        select: {
+          _id: true,
+          name: true,
+          connectionStatus: true,
+          lastAlive: true,
+          devicePollsLateSince: true,
+          devicePollsLastLateDueAt: true,
+        },
+        skip: 0,
+        limit: unknown.length,
+        props: {
+          isRoot: true,
+        },
+      });
+
+      const foundById: Map<string, Probe> = new Map();
+      for (const probe of probes) {
+        if (probe.id) {
+          foundById.set(probe.id.toString(), probe);
+        }
+      }
+
+      for (const probeId of unknown) {
+        const probe: Probe | undefined = foundById.get(probeId);
+        this.known.set(
+          probeId,
+          probe
+            ? {
+                name: probe.name,
+                connectionStatus: probe.connectionStatus,
+                lastAlive: probe.lastAlive,
+                devicePollsLateSince: probe.devicePollsLateSince,
+                devicePollsLastLateDueAt: probe.devicePollsLastLateDueAt,
+              }
+            : null,
+        );
+      }
+    } catch (err) {
+      logger.debug(
+        `${JOB_NAME}: could not load assigned probe status for stale-poll attribution: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
   }
 }
 

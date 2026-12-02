@@ -1,3 +1,6 @@
+import AppLink from "../../AppLink/AppLink";
+import PageMap from "../../../Utils/PageMap";
+import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { ON_CALL_TAG_TEXT_CLASS_NAME } from "../OnCallLabelClasses";
 import {
   getColorForUserId,
@@ -6,12 +9,27 @@ import {
 } from "../OnCallScheduleLayer/LayerUserColors";
 import { OVERRIDE_TITLE_MARKER } from "../OnCallScheduleLayer/OverridePresentation";
 import { TimelineShift } from "./TimelineModel";
+import Route from "Common/Types/API/Route";
+import IconProp from "Common/Types/Icon/IconProp";
+import ObjectID from "Common/Types/ObjectID";
 import ScheduleTimelineLayout, {
   PositionedInterval,
   TimeInterval,
 } from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
+import Button, {
+  ButtonSize,
+  ButtonStyleType,
+} from "Common/UI/Components/Button/Button";
+import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import { PillTone } from "Common/UI/Components/Pill/PillTone";
+import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
 import Tooltip from "Common/UI/Components/Tooltip/Tooltip";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  useRef,
+  useState,
+} from "react";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
@@ -44,10 +62,30 @@ function getCornerRadius(data: {
   return `${left} ${right} ${right} ${left}`;
 }
 
+export interface TimelineShiftOverrideRequest {
+  scheduleId: string;
+  scheduleName: string;
+  scheduleTimezone: string | null;
+  userId: string;
+  userName: string;
+  startsAt: Date;
+  endsAt: Date;
+}
+
+export interface TimelineGapFillRequest {
+  scheduleId: string;
+  scheduleName: string;
+  scheduleTimezone: string | null;
+  startsAt: Date;
+  endsAt: Date;
+}
+
 export interface ShiftBarProps {
   positioned: PositionedInterval<TimelineShift>;
   widthPx: number | null;
+  scheduleId?: string | undefined;
   scheduleName: string;
+  scheduleTimezone?: string | null | undefined;
   timezone: string;
   // Probed once per grid: the probe builds an Intl.DateTimeFormat.
   use12HourFormat: boolean;
@@ -55,12 +93,19 @@ export interface ShiftBarProps {
   // Another user is highlighted: fade this bar unless it is theirs.
   highlightedUserId: string | null;
   onToggleHighlight: (userId: string) => void;
+  canCreateOverride?: boolean | undefined;
+  onOverrideShift?:
+    | ((request: TimelineShiftOverrideRequest) => void)
+    | undefined;
 }
 
 export const ShiftBar: FunctionComponent<ShiftBarProps> = (
   props: ShiftBarProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const buttonRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+  const [isPopoverOpen, setIsPopoverOpen] = useState<boolean>(false);
   const shift: TimelineShift = props.positioned.item;
   const color: string = getColorForUserId(shift.userId);
   const isActive: boolean =
@@ -163,77 +208,186 @@ export const ShiftBar: FunctionComponent<ShiftBarProps> = (
         </div>
       )}
       <div className="mt-2 border-t border-gray-100 pt-1.5 text-xs text-gray-500">
-        {isHighlighted
-          ? translator.translateText("Click to clear the highlight.")
-          : translator.translateTemplate(
-              "Click to highlight every shift of {{name}}.",
-              { name: shift.userName },
-            )}
+        {translator.translateText("Click for shift actions.")}
       </div>
     </div>
   );
 
   return (
-    <Tooltip lazy={true} interactive={false} richContent={tooltip}>
-      <button
-        type="button"
-        data-testid="timeline-shift-bar"
-        data-user-id={shift.userId}
-        data-active={isActive ? "true" : "false"}
-        data-override={shift.override ? "true" : "false"}
-        aria-label={ariaLabel}
-        aria-pressed={isHighlighted}
-        onClick={() => {
-          props.onToggleHighlight(shift.userId);
-        }}
-        className={`absolute top-[9px] flex h-[30px] items-center gap-1.5 overflow-hidden text-left text-xs font-medium text-gray-900 transition-[opacity,box-shadow] duration-150 hover:z-10 focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-indigo-500 ${
-          hasText ? "px-1.5" : "px-0"
-        }`}
-        style={{
-          left: `${props.positioned.left}%`,
-          width: `max(calc(${props.positioned.width}% - 2px), 3px)`,
-          marginLeft: "1px",
-          opacity,
-          backgroundColor: background,
-          backgroundImage: shift.override
-            ? `repeating-linear-gradient(135deg, ${ScheduleTimelineLayout.withAlpha(
-                color,
-                0.16,
-              )} 0 5px, transparent 5px 10px)`
-            : undefined,
-          border: `1px solid ${ScheduleTimelineLayout.withAlpha(color, 0.5)}`,
-          borderLeft: props.positioned.continuesBefore
-            ? `1px dashed ${ScheduleTimelineLayout.withAlpha(color, 0.6)}`
-            : `${hasText ? 3 : 2}px solid ${color}`,
-          borderRadius: getCornerRadius(props.positioned),
-          boxShadow: isHighlighted
-            ? `0 0 0 2px ${ScheduleTimelineLayout.withAlpha(color, 0.55)}`
-            : isActive
-              ? `0 1px 3px ${ScheduleTimelineLayout.withAlpha(color, 0.35)}`
-              : undefined,
-        }}
+    <>
+      <Tooltip
+        lazy={true}
+        interactive={false}
+        isHidden={isPopoverOpen}
+        richContent={tooltip}
       >
-        {fits(props.widthPx, BAR_AVATAR_MIN_WIDTH_PX) && (
-          <span
-            aria-hidden="true"
-            className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-bold"
-            style={getUserAvatarStyle(shift.userId)}
+        <button
+          ref={buttonRef}
+          type="button"
+          data-testid="timeline-shift-bar"
+          data-user-id={shift.userId}
+          data-active={isActive ? "true" : "false"}
+          data-override={shift.override ? "true" : "false"}
+          aria-label={ariaLabel}
+          aria-pressed={isHighlighted}
+          aria-expanded={isPopoverOpen}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setIsPopoverOpen((open: boolean): boolean => {
+              return !open;
+            });
+          }}
+          className={`absolute top-[9px] flex h-[30px] items-center gap-1.5 overflow-hidden text-left text-xs font-medium text-gray-900 transition-[opacity,box-shadow] duration-150 hover:z-10 focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-indigo-500 ${
+            hasText ? "px-1.5" : "px-0"
+          }`}
+          style={{
+            left: `${props.positioned.left}%`,
+            width: `max(calc(${props.positioned.width}% - 2px), 3px)`,
+            marginLeft: "1px",
+            opacity,
+            backgroundColor: background,
+            backgroundImage: shift.override
+              ? `repeating-linear-gradient(135deg, ${ScheduleTimelineLayout.withAlpha(
+                  color,
+                  0.16,
+                )} 0 5px, transparent 5px 10px)`
+              : undefined,
+            border: `1px solid ${ScheduleTimelineLayout.withAlpha(color, 0.5)}`,
+            borderLeft: props.positioned.continuesBefore
+              ? `1px dashed ${ScheduleTimelineLayout.withAlpha(color, 0.6)}`
+              : `${hasText ? 3 : 2}px solid ${color}`,
+            borderRadius: getCornerRadius(props.positioned),
+            boxShadow: isHighlighted
+              ? `0 0 0 2px ${ScheduleTimelineLayout.withAlpha(color, 0.55)}`
+              : isActive
+                ? `0 1px 3px ${ScheduleTimelineLayout.withAlpha(color, 0.35)}`
+                : undefined,
+          }}
+        >
+          {fits(props.widthPx, BAR_AVATAR_MIN_WIDTH_PX) && (
+            <span
+              aria-hidden="true"
+              className="inline-flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full text-[9px] font-bold"
+              style={getUserAvatarStyle(shift.userId)}
+            >
+              {getUserInitials(shift.userName, "")}
+            </span>
+          )}
+          {hasText && <span className="truncate">{label}</span>}
+        </button>
+      </Tooltip>
+      {isPopoverOpen && (
+        <LayeredPopover
+          anchorRef={buttonRef}
+          onClose={() => {
+            setIsPopoverOpen(false);
+          }}
+          dataTestId="timeline-shift-popover"
+        >
+          <div
+            role="dialog"
+            aria-label={ariaLabel}
+            className="w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white p-3.5 text-start shadow-lg"
           >
-            {getUserInitials(shift.userName, "")}
-          </span>
-        )}
-        {hasText && <span className="truncate">{label}</span>}
-      </button>
-    </Tooltip>
+            <div className="flex items-center gap-2">
+              <span
+                className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
+                style={{ backgroundColor: color }}
+              />
+              <span className="min-w-0 truncate text-sm font-semibold text-gray-900">
+                {shift.userName}
+              </span>
+              {isActive && (
+                <Pill
+                  text="On call now"
+                  tone={PillTone.Success}
+                  size={PillSize.Small}
+                  className="ms-auto shrink-0"
+                />
+              )}
+            </div>
+            <div className="mt-1 truncate text-xs text-gray-500">
+              {props.scheduleName}
+              {shift.layerName ? ` · ${shift.layerName}` : ""}
+            </div>
+            <div className="mt-2 text-xs font-medium text-gray-700">
+              {interval}
+            </div>
+            <div className="text-xs text-gray-500">{duration}</div>
+            {shift.override && (
+              <div className="mt-2 rounded-md bg-indigo-50 px-2 py-1.5 text-xs text-indigo-800">
+                <TranslatedSentence
+                  template={
+                    shift.override.isSkip
+                      ? "Next in the rotation while {{name}} is away."
+                      : shift.override.isPolicyScoped
+                        ? "Covering for {{name}} through a policy-scoped override."
+                        : "Covering for {{name}} through an override."
+                  }
+                  slots={{
+                    name: (
+                      <span className="font-semibold">
+                        {shift.override.originalUserName}
+                      </span>
+                    ),
+                  }}
+                />
+              </div>
+            )}
+            <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
+              {props.canCreateOverride && props.onOverrideShift && (
+                <Button
+                  title="Override this shift"
+                  icon={IconProp.User}
+                  buttonStyle={ButtonStyleType.PRIMARY}
+                  buttonSize={ButtonSize.Small}
+                  dataTestId="timeline-shift-override-button"
+                  onClick={() => {
+                    setIsPopoverOpen(false);
+                    props.onOverrideShift?.({
+                      scheduleId: props.scheduleId || "",
+                      scheduleName: props.scheduleName,
+                      scheduleTimezone: props.scheduleTimezone ?? null,
+                      userId: shift.userId,
+                      userName: shift.userName,
+                      startsAt: shift.start,
+                      endsAt: shift.end,
+                    });
+                  }}
+                />
+              )}
+              <Button
+                title={
+                  isHighlighted ? "Clear highlight" : "Highlight all shifts"
+                }
+                icon={IconProp.Eye}
+                buttonStyle={ButtonStyleType.OUTLINE}
+                buttonSize={ButtonSize.Small}
+                dataTestId="timeline-shift-highlight-button"
+                onClick={() => {
+                  props.onToggleHighlight(shift.userId);
+                  setIsPopoverOpen(false);
+                }}
+              />
+            </div>
+          </div>
+        </LayeredPopover>
+      )}
+    </>
   );
 };
 
 export interface GapBlockProps {
   positioned: PositionedInterval<TimeInterval>;
   widthPx: number | null;
+  scheduleId?: string | undefined;
+  scheduleName?: string | undefined;
+  scheduleTimezone?: string | null | undefined;
   timezone: string;
   // Probed once per grid: the probe builds an Intl.DateTimeFormat.
   use12HourFormat: boolean;
+  canCreateOverride?: boolean | undefined;
+  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
 }
 
 /*
@@ -244,6 +398,9 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
   props: GapBlockProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const buttonRef: React.MutableRefObject<HTMLButtonElement | null> =
+    useRef<HTMLButtonElement | null>(null);
+  const [isPopoverOpen, setIsPopoverOpen] = useState<boolean>(false);
   const gap: TimeInterval = props.positioned.item;
 
   const interval: string = ScheduleTimelineLayout.formatInterval({
@@ -256,6 +413,17 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
     gap.end.getTime() - gap.start.getTime(),
     translator,
   );
+  const ariaLabel: string = translator.translateTemplate(
+    "No one on call, {{interval}}",
+    { interval: interval },
+  );
+
+  const layersRoute: Route | undefined = props.scheduleId
+    ? RouteUtil.populateRouteParams(
+        RouteMap[PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS] as Route,
+        { modelId: new ObjectID(props.scheduleId) },
+      )
+    : undefined;
 
   const tooltip: ReactElement = (
     <div className="max-w-[300px] p-1 text-left">
@@ -273,31 +441,114 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
   );
 
   return (
-    <Tooltip lazy={true} interactive={false} richContent={tooltip}>
-      <div
-        data-testid="timeline-gap"
-        tabIndex={0}
-        aria-label={translator.translateTemplate(
-          "No one on call, {{interval}}",
-          { interval: interval },
-        )}
-        className={`oneuptime-schedule-timeline-gap absolute top-[9px] flex h-[30px] items-center overflow-hidden focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-amber-500 ${
-          fits(props.widthPx, GAP_TEXT_MIN_WIDTH_PX) ? "px-2" : "px-0"
-        }`}
-        style={{
-          left: `${props.positioned.left}%`,
-          width: `max(calc(${props.positioned.width}% - 2px), 2px)`,
-          marginLeft: "1px",
-          borderRadius: getCornerRadius(props.positioned),
-        }}
+    <>
+      <Tooltip
+        lazy={true}
+        interactive={false}
+        isHidden={isPopoverOpen}
+        richContent={tooltip}
       >
-        {fits(props.widthPx, GAP_TEXT_MIN_WIDTH_PX) && (
-          <span className="truncate text-xs font-semibold text-amber-800">
-            {translator.translateText("No one on call")}
-          </span>
-        )}
-      </div>
-    </Tooltip>
+        <button
+          ref={buttonRef}
+          type="button"
+          data-testid="timeline-gap"
+          aria-label={ariaLabel}
+          aria-expanded={isPopoverOpen}
+          aria-haspopup="dialog"
+          onClick={() => {
+            setIsPopoverOpen((open: boolean): boolean => {
+              return !open;
+            });
+          }}
+          className={`oneuptime-schedule-timeline-gap absolute top-[9px] flex h-[30px] cursor-pointer items-center overflow-hidden text-left hover:z-10 focus:z-10 focus:outline-none focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:!opacity-100 focus-visible:outline-amber-500 ${
+            fits(props.widthPx, GAP_TEXT_MIN_WIDTH_PX) ? "px-2" : "px-0"
+          }`}
+          style={{
+            left: `${props.positioned.left}%`,
+            width: `max(calc(${props.positioned.width}% - 2px), 2px)`,
+            marginLeft: "1px",
+            borderRadius: getCornerRadius(props.positioned),
+          }}
+        >
+          {fits(props.widthPx, GAP_TEXT_MIN_WIDTH_PX) && (
+            <span className="truncate text-xs font-semibold text-amber-800">
+              {translator.translateText("No one on call")}
+            </span>
+          )}
+        </button>
+      </Tooltip>
+      {isPopoverOpen && (
+        <LayeredPopover
+          anchorRef={buttonRef}
+          onClose={() => {
+            setIsPopoverOpen(false);
+          }}
+          dataTestId="timeline-gap-popover"
+        >
+          <div
+            role="dialog"
+            aria-label={ariaLabel}
+            className="w-72 max-w-[calc(100vw-1rem)] rounded-lg border border-gray-200 bg-white p-3.5 text-start shadow-lg"
+          >
+            <div className="flex items-center gap-2">
+              <Pill
+                text="No one on call"
+                tone={PillTone.Warning}
+                icon={IconProp.Alert}
+                size={PillSize.Small}
+              />
+            </div>
+            {props.scheduleName && (
+              <div className="mt-1.5 truncate text-xs font-medium text-gray-700">
+                {props.scheduleName}
+              </div>
+            )}
+            <div className="mt-1.5 text-xs font-medium text-gray-700">
+              {interval}
+            </div>
+            <div className="text-xs text-gray-500">{duration}</div>
+            <p className="mt-2 text-xs text-gray-600">
+              {translator.translateText(
+                "Alerts that escalate to this schedule during this time will not page anyone.",
+              )}
+            </p>
+            <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
+              {props.canCreateOverride && props.onFillGap && (
+                <Button
+                  title="Fill this coverage gap"
+                  icon={IconProp.Add}
+                  buttonStyle={ButtonStyleType.PRIMARY}
+                  buttonSize={ButtonSize.Small}
+                  dataTestId="timeline-gap-fill-button"
+                  onClick={() => {
+                    setIsPopoverOpen(false);
+                    props.onFillGap?.({
+                      scheduleId: props.scheduleId || "",
+                      scheduleName: props.scheduleName || "",
+                      scheduleTimezone: props.scheduleTimezone ?? null,
+                      startsAt: gap.start,
+                      endsAt: gap.end,
+                    });
+                  }}
+                />
+              )}
+              {layersRoute && (
+                <AppLink
+                  to={layersRoute}
+                  dataTestId="timeline-gap-open-layers"
+                  onNavigateComplete={() => {
+                    setIsPopoverOpen(false);
+                  }}
+                  className="inline-flex items-center justify-center text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
+                >
+                  {translator.translateText("Edit schedule layers")}
+                </AppLink>
+              )}
+            </div>
+          </div>
+        </LayeredPopover>
+      )}
+    </>
   );
 };
 

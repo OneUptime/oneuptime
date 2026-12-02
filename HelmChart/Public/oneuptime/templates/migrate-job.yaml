@@ -24,7 +24,11 @@
 apiVersion: batch/v1
 kind: Job
 metadata:
+  {{- if .Values.migrate.gitopsSafeNaming }}
+  name: {{ .Release.Name }}-migrate-{{ printf "%s-%s" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app")) .Chart.Version | sha256sum | trunc 8 }}
+  {{- else }}
   name: {{ .Release.Name }}-migrate-{{ .Release.Revision }}
+  {{- end }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: {{ .Release.Name }}-migrate
@@ -90,6 +94,9 @@ spec:
       {{- end }}
     spec:
       restartPolicy: Never
+      {{- with (include "oneuptime.serviceAccountName" $) }}
+      serviceAccountName: {{ . | quote }}
+      {{- end }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml .Values.imagePullSecrets | nindent 8 }}
@@ -151,6 +158,45 @@ spec:
               value: {{ include "oneuptime.envValue" (include "oneuptime.postgres.backendHost" .) }}
             - name: PGPORT
               value: {{ include "oneuptime.postgres.backendPort" . | quote }}
+        {{- if or .Values.clickhouse.enabled .Values.clickhouseOperator.altinity.enabled }}
+        # Wait for bundled or Altinity-managed ClickHouse to accept TCP
+        # connections before migrating so fresh installs do not burn through
+        # backoffLimit racing ClickHouse startup.
+        {{- $waitChResources := ((.Values.migrate.waitForClickhouse).resources) | default ((.Values.migrate.waitForPostgres).resources) }}
+        - name: wait-for-clickhouse
+          image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if $migrateSecurityContext }}
+          securityContext:
+            {{- toYaml $migrateSecurityContext | nindent 12 }}
+          {{- end }}
+          {{- with $waitChResources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          command:
+            - bash
+            - -c
+            - |
+              until (exec 3<>/dev/tcp/"$CHHOST"/"$CHPORT") 2>/dev/null; do
+                echo "waiting for clickhouse at $CHHOST:$CHPORT ..."
+                sleep 3
+              done
+              echo "clickhouse reachable at $CHHOST:$CHPORT"
+          env:
+            - name: CHHOST
+              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              value: {{ .Release.Name }}-clickhouse-altinity.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
+              {{- else }}
+              value: {{ .Release.Name }}-clickhouse.{{ .Release.Namespace }}.svc.{{ .Values.global.clusterDomain }}
+              {{- end }}
+            - name: CHPORT
+              {{- if .Values.clickhouseOperator.altinity.enabled }}
+              value: "8123"
+              {{- else }}
+              value: {{ .Values.clickhouse.service.ports.http | quote }}
+              {{- end }}
+        {{- end }}
       containers:
         - name: {{ .Release.Name }}-migrate
           image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "app") }}

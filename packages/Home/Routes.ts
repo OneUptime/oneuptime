@@ -10,8 +10,11 @@ import {
 import NotFoundUtil from "./Utils/NotFound";
 import { getCompareMark } from "./Utils/CompareMark";
 import ProductCompare, {
+  CompareIndexGroup,
   Product,
+  getCompareIndexGroups,
   getProductCompareSlugs,
+  getRelatedComparisons,
 } from "./Utils/ProductCompare";
 import {
   generateSitemapIndexXml,
@@ -99,7 +102,6 @@ import { DefaultBookStore } from "./Utils/Books/BookStore";
 import { handleBookContent } from "./Utils/Books/BookContentRoute";
 import { getBookPageAssets } from "./Utils/StaticAssets";
 import {
-  GuideMark,
   GuidePageContent,
   getGuidePageContent,
 } from "./Utils/Integrations/OpenTelemetry/GuidePage";
@@ -2396,146 +2398,9 @@ const HomeFeatureSet: FeatureSet = {
         res.locals["homeUrl"] as string,
       );
 
-      /*
-       * Curated grouping of comparisons. Any slug not listed here is appended
-       * to a final "More comparisons" group so new entries never disappear.
-       */
-      const groupDefinitions: Array<{ title: string; slugs: Array<string> }> = [
-        {
-          title: "Incident Response & On-Call",
-          slugs: [
-            "pagerduty",
-            "incident.io",
-            "opsgenie",
-            "squadcast",
-            "firehydrant",
-            "rootly",
-            "xmatters",
-          ],
-        },
-        {
-          title: "Monitoring & Observability",
-          slugs: [
-            "datadog",
-            "newrelic",
-            "signoz",
-            "grafana",
-            "dynatrace",
-            "splunk",
-            "sentry",
-            "appdynamics",
-            "elastic",
-            "prometheus",
-            "zabbix",
-            "nagios",
-          ],
-        },
-        {
-          title: "Uptime & Synthetic Monitoring",
-          slugs: [
-            "pingdom",
-            "uptime-robot",
-            "checkly",
-            "better-uptime",
-            "site24x7",
-            "cronitor",
-            "healthchecks-io",
-            "freshping",
-          ],
-        },
-        {
-          title: "Status Pages",
-          slugs: ["statuspage.io", "instatus"],
-        },
-      ];
-
       const allSlugs: Array<string> = getProductCompareSlugs();
-      const usedSlugs: Set<string> = new Set<string>();
-
-      const toCard: (slug: string) => {
-        slug: string;
-        productName: string;
-        tagline: string;
-        mark: GuideMark;
-      } | null = (slug: string) => {
-        const product: Product = ProductCompare(slug);
-        if (!product) {
-          return null;
-        }
-        usedSlugs.add(slug);
-        return {
-          slug,
-          productName: product.productName,
-          tagline: product.tagline,
-          mark: getCompareMark(product),
-        };
-      };
-
-      const compareGroups: Array<{
-        title: string;
-        items: Array<{
-          slug: string;
-          productName: string;
-          tagline: string;
-          mark: GuideMark;
-        }>;
-      }> = groupDefinitions
-        .map((group: { title: string; slugs: Array<string> }) => {
-          return {
-            title: group.title,
-            items: group.slugs
-              .filter((slug: string) => {
-                return allSlugs.includes(slug);
-              })
-              .map(toCard)
-              .filter(
-                (
-                  card: {
-                    slug: string;
-                    productName: string;
-                    tagline: string;
-                    mark: GuideMark;
-                  } | null,
-                ): card is {
-                  slug: string;
-                  productName: string;
-                  tagline: string;
-                  mark: GuideMark;
-                } => {
-                  return card !== null;
-                },
-              ),
-          };
-        })
-        .filter((group: { title: string; items: Array<unknown> }) => {
-          return group.items.length > 0;
-        });
-
-      const remaining: Array<string> = allSlugs.filter((slug: string) => {
-        return !usedSlugs.has(slug);
-      });
-      if (remaining.length > 0) {
-        compareGroups.push({
-          title: "More comparisons",
-          items: remaining.map(toCard).filter(
-            (
-              card: {
-                slug: string;
-                productName: string;
-                tagline: string;
-                mark: GuideMark;
-              } | null,
-            ): card is {
-              slug: string;
-              productName: string;
-              tagline: string;
-              mark: GuideMark;
-            } => {
-              return card !== null;
-            },
-          ),
-        });
-      }
+      const compareGroups: Array<CompareIndexGroup> =
+        getCompareIndexGroups(allSlugs);
 
       res.render(`${ViewsPath}/compare-index.ejs`, {
         support: false,
@@ -2553,15 +2418,14 @@ const HomeFeatureSet: FeatureSet = {
     app.get(
       "/compare/:product",
       (req: ExpressRequest, res: ExpressResponse) => {
-        const productConfig: Product = ProductCompare(
-          req.params["product"] as string,
-        );
+        const slug: string = req.params["product"] as string;
+        const productConfig: Product = ProductCompare(slug);
 
         if (!productConfig) {
           return NotFoundUtil.renderNotFound(res);
         }
         const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
-          `/compare/${req.params["product"]}`,
+          `/compare/${slug}`,
           res.locals["homeUrl"] as string,
         );
         res.render(`${ViewsPath}/product-compare.ejs`, {
@@ -2572,7 +2436,15 @@ const HomeFeatureSet: FeatureSet = {
           blackLogo: false,
           requestDemoCta: false,
           productConfig,
+          productSlug: slug,
           productMark: getCompareMark(productConfig),
+          allComparisonGroups: getCompareIndexGroups(getProductCompareSlugs()),
+          relatedComparisons: getRelatedComparisons(slug),
+          featuredReviews: [
+            Reviews.reviewsList1[0],
+            Reviews.reviewsList2[0],
+            Reviews.reviewsList3[0],
+          ].filter(Boolean),
           onlyShowCompareTable: false,
           seo,
         });

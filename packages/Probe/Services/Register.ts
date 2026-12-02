@@ -7,6 +7,9 @@ import {
   PROBE_NAME,
 } from "../Config";
 import OnlineCheck from "../Utils/OnlineCheck";
+import ProbeCapabilityCheck, {
+  IcmpCapabilityStatus,
+} from "../Utils/ProbeCapabilityCheck";
 import ProbeAPIRequest, {
   getProbeBuildDeclaration,
 } from "../Utils/ProbeAPIRequest";
@@ -67,34 +70,47 @@ export default class Register {
   }
 
   public static async isPingMonitoringEnabled(): Promise<boolean> {
-    // check cache
-    const pingMonitoring: string | null = LocalCache.getString(
-      "PROBE",
-      "PING_MONITORING",
-    );
-
-    if (pingMonitoring) {
-      return pingMonitoring === "PING";
-    }
-
-    return true;
+    return ProbeCapabilityCheck.isIcmpMonitoringEnabled();
   }
 
   public static async reportIfOffline(): Promise<void> {
-    const pingMonitoringCheck: boolean =
-      await OnlineCheck.canProbeMonitorPingMonitors();
+    const icmpCapability: IcmpCapabilityStatus =
+      await ProbeCapabilityCheck.checkIcmpCapability();
     const websiteMonitoringCheck: boolean =
       await OnlineCheck.canProbeMonitorWebsiteMonitors();
     const portMonitoringCheck: boolean =
       await OnlineCheck.canProbeMonitorPortMonitors();
+    const pingMonitoringCheck: boolean = icmpCapability.icmpCapable
+      ? await OnlineCheck.canProbeMonitorPingMonitors()
+      : false;
 
-    if (!pingMonitoringCheck && websiteMonitoringCheck) {
-      // probe is online but ping monitoring is blocked by the cloud provider. Fallback to port monitoring.
+    if (!icmpCapability.icmpCapable) {
+      const error: string =
+        icmpCapability.icmpError || "ICMP capability self-check failed.";
+
+      ProbeCapabilityCheck.markIcmpDegraded({
+        error,
+        fallbackActive: websiteMonitoringCheck,
+      });
+
+      if (websiteMonitoringCheck) {
+        logger.warn(
+          `ICMP ping self-check failed (${error}). Temporarily falling back to TCP port 80 checks for Ping/IP monitors; native ICMP will be re-checked periodically and restored automatically once available.`,
+        );
+      } else {
+        logger.error(`ICMP ping self-check failed: ${error}`);
+      }
+    } else if (!pingMonitoringCheck && websiteMonitoringCheck) {
+      ProbeCapabilityCheck.markOutboundIcmpBlocked({
+        error:
+          "Outbound ICMP checks are blocked by the network or cloud provider; temporarily falling back to TCP port 80 checks until ICMP recovers.",
+      });
+
       logger.warn(
-        "Ping monitoring is disabled on this machine. Ping/ICMP checks are usually disabled by cloud providers (Azure, AWS, GCP, etc.). If you need ICMP checks, please use a different provider or use port checks.",
+        "Ping monitoring is currently blocked outbound on this machine (often restricted by cloud providers such as Azure, AWS, or GCP). Temporarily falling back to TCP port 80 checks; outbound ICMP will be re-checked periodically and restored automatically once available.",
       );
-
-      LocalCache.setString("PROBE", "PING_MONITORING", "PORT");
+    } else if (pingMonitoringCheck) {
+      ProbeCapabilityCheck.markIcmpHealthy();
     }
 
     if (!pingMonitoringCheck || !websiteMonitoringCheck) {

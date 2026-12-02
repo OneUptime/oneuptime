@@ -247,6 +247,7 @@ export function isCloudCommitmentScope(
 }
 
 const DAY_MS: number = 24 * 60 * 60 * 1000;
+const AWS_RDS_SERVICE_PATTERN: RegExp = /\brds\b/;
 
 /*
  * Whole days until a commitment ends, counted as a person does: ending
@@ -281,7 +282,10 @@ export function getCloudCommitmentPurchaseUrl(data: {
 
     const service: string = (data.service || "").toLowerCase();
 
-    if (service.includes("relational database")) {
+    if (
+      service.includes("relational database") ||
+      AWS_RDS_SERVICE_PATTERN.test(service)
+    ) {
       return `https://console.aws.amazon.com/rds/home?region=${region}#reserved-instances:`;
     }
 

@@ -83,8 +83,8 @@ import MarkdownEditorSheet from "../components/MarkdownEditorSheet";
 import StatePickerSheet from "../components/StatePickerSheet";
 import EmptyState from "../components/EmptyState";
 import FeedTimeline from "../components/FeedTimeline";
-import GradientButton from "../components/GradientButton";
 import {
+  CommanderActionGrid,
   DetailHeaderIconButton,
   ResponseDetailHeader,
   ResponseDetailSkeleton,
@@ -96,6 +96,7 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
+  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -915,89 +916,80 @@ export default function IncidentEpisodeDetailScreen({
           />
         ) : null}
       </ResponseGuidance>
-      <View
+      <CommanderActionGrid
         testID="incident-episode-commander-actions"
-        style={{
-          flexDirection: "row",
-          flexWrap: "wrap",
-          gap: spacing.sm,
-          marginBottom: spacing.xl,
-        }}
-      >
-        {states && states.length > 1 ? (
-          <GradientButton
-            testID="incident-episode-change-state-button"
-            label={isResolved ? "Reopen" : "State"}
-            accessibilityLabel={
-              isResolved
-                ? "Reopen incident episode"
-                : "Change incident episode state"
-            }
-            icon={isResolved ? "refresh-outline" : "swap-horizontal-outline"}
-            variant="secondary"
-            size="sm"
-            disabled={changingState}
-            onPress={() => {
-              setStateSheetVisible(true);
-            }}
-          />
-        ) : null}
-        <GradientButton
-          testID="incident-episode-change-severity-button"
-          label="Severity"
-          accessibilityLabel="Change incident episode severity"
-          icon="flame-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setSeveritySheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-manage-owners-button"
-          label="Owners"
-          accessibilityLabel="Manage incident episode owners"
-          icon="people-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setOwnersSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-manage-labels-button"
-          label="Labels"
-          accessibilityLabel="Manage incident episode labels"
-          icon="pricetags-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setLabelsSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-page-oncall-button"
-          label="Page On-Call"
-          accessibilityLabel="Page on-call policy"
-          icon="megaphone-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            setPageOnCallSheetVisible(true);
-          }}
-        />
-        <GradientButton
-          testID="incident-episode-public-update-button"
-          label="Status Update"
-          accessibilityLabel="Post public status page update"
-          icon="globe-outline"
-          variant="secondary"
-          size="sm"
-          onPress={() => {
-            openNoteModal("public");
-          }}
-        />
-      </View>
+        items={[
+          ...(states && states.length > 1
+            ? [
+                {
+                  testID: "incident-episode-change-state-button",
+                  label: isResolved ? "Reopen" : "State",
+                  accessibilityLabel: isResolved
+                    ? "Reopen incident episode"
+                    : "Change incident episode state",
+                  icon: (isResolved
+                    ? "refresh-outline"
+                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  iconColor: theme.colors.actionPrimary,
+                  disabled: changingState,
+                  onPress: () => {
+                    setStateSheetVisible(true);
+                  },
+                },
+              ]
+            : []),
+          {
+            testID: "incident-episode-change-severity-button",
+            label: "Severity",
+            accessibilityLabel: "Change incident episode severity",
+            icon: "flame-outline",
+            iconColor: theme.colors.statusWarning,
+            onPress: () => {
+              setSeveritySheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-manage-owners-button",
+            label: "Owners",
+            accessibilityLabel: "Manage incident episode owners",
+            icon: "people-outline",
+            iconColor: theme.colors.actionPrimary,
+            onPress: () => {
+              setOwnersSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-manage-labels-button",
+            label: "Labels",
+            accessibilityLabel: "Manage incident episode labels",
+            icon: "pricetags-outline",
+            iconColor: theme.colors.accentCyan,
+            onPress: () => {
+              setLabelsSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-page-oncall-button",
+            label: "Page On-Call",
+            accessibilityLabel: "Page on-call policy",
+            icon: "megaphone-outline",
+            iconColor: theme.colors.statusError,
+            onPress: () => {
+              setPageOnCallSheetVisible(true);
+            },
+          },
+          {
+            testID: "incident-episode-public-update-button",
+            label: "Status Update",
+            accessibilityLabel: "Post public status page update",
+            icon: "globe-outline",
+            iconColor: theme.colors.statusSuccess,
+            onPress: () => {
+              openNoteModal("public");
+            },
+          },
+        ]}
+      />
       {descriptionText ? (
         <ResponseSection title="Description" iconName="document-text-outline">
           <MarkdownContent content={descriptionText} />

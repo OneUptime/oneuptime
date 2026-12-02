@@ -27,6 +27,10 @@ import useTranslateValue from "Common/UI/Utils/Translation";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import Navigation from "Common/UI/Utils/Navigation";
+import {
+  buildTimeRangeUrlParams,
+  readTimeRangeFromUrlParams,
+} from "../../Utils/TelemetryViewerUrlState";
 import React, { FunctionComponent, ReactElement, useState } from "react";
 import { writeReaderTimeOfDay } from "Common/UI/Utils/ReaderMoments";
 import TelemetryFirstRunShowcase from "../../Components/ProductOnboarding/TelemetryFirstRunShowcase";
@@ -87,15 +91,32 @@ function readInitialTab(): TopologyView {
   );
 }
 
+function readInitialTimeRange(): RangeStartAndEndDateTime {
+  const params: URLSearchParams = new URLSearchParams(
+    typeof window !== "undefined" ? window.location.search : "",
+  );
+  return readTimeRangeFromUrlParams(params, TimeRange.PAST_ONE_DAY).timeRange;
+}
+
 const TopologyPage: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   const { translateString } = useTranslateValue();
   const translator: Translator = useTranslator();
 
-  const [timeRange, setTimeRange] = useState<RangeStartAndEndDateTime>({
-    range: TimeRange.PAST_ONE_DAY,
-  });
+  const [timeRange, setTimeRange] =
+    useState<RangeStartAndEndDateTime>(readInitialTimeRange);
+
+  const handleTimeRangeChange: (next: RangeStartAndEndDateTime) => void = (
+    next: RangeStartAndEndDateTime,
+  ): void => {
+    setTimeRange(next);
+    Navigation.setQueryString(
+      next.range === TimeRange.PAST_ONE_DAY
+        ? { range: null, start: null, end: null }
+        : buildTimeRangeUrlParams(next),
+    );
+  };
 
   const [includeInactive, setIncludeInactive] = useState<boolean>(
     Navigation.getQueryStringByName("inactive") === "show",
@@ -432,7 +453,7 @@ const TopologyPage: FunctionComponent<
             </span>
             <TelemetryTimeRangePicker
               value={timeRange}
-              onChange={setTimeRange}
+              onChange={handleTimeRangeChange}
             />
             <button
               type="button"

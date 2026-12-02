@@ -2,7 +2,13 @@ import React from "react";
 import { Pressable, Text, View } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
-import { radius, spacing, touchTarget, typography } from "../theme/tokens";
+import {
+  elevation,
+  radius,
+  spacing,
+  touchTarget,
+  typography,
+} from "../theme/tokens";
 import getToggleAccessibilityProps from "../utils/getToggleAccessibilityProps";
 
 interface FilterOption<T extends string> {
@@ -81,6 +87,7 @@ export default function ListFilters<T extends string>({
                   alignItems: "center",
                   justifyContent: "center",
                   gap: spacing.xs + 1,
+                  ...(active ? elevation("card", theme.dark) : {}),
                 };
               }}
             >

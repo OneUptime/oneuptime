@@ -84,10 +84,10 @@ export interface ColorTokens {
 }
 
 export const lightColors: ColorTokens = {
-  // A cool grey canvas keeps white cards distinct without heavy borders.
-  backgroundPrimary: "#F3F4F7",
+  // Crisp alabaster-slate canvas keeps pure white cards luminous without heavy borders.
+  backgroundPrimary: "#F5F6FA",
   backgroundSecondary: "#FFFFFF",
-  backgroundTertiary: "#ECEEF2",
+  backgroundTertiary: "#ECEEF5",
   backgroundElevated: "#FFFFFF",
 
   // Accent
@@ -95,26 +95,26 @@ export const lightColors: ColorTokens = {
   backgroundGlass: "#FFFFFF",
   iconBackground: "#EEF0FF",
 
-  // OneUptime indigo identifies interactive controls.
-  accentGradientStart: "#4F46E5",
-  accentGradientMid: "#4338CA",
+  // OneUptime royal indigo identifies interactive controls and rich hero gradients.
+  accentGradientStart: "#5B52F0",
+  accentGradientMid: "#4F46E5",
   accentGradientEnd: "#3730A3",
   accentCyan: "#0E7490",
   accentCyanBg: "#E3F4F7",
-  surfaceGlow: "transparent",
-  headerGradient: "transparent",
-  gradientStart: "transparent",
+  surfaceGlow: "rgba(79, 70, 229, 0.08)",
+  headerGradient: "rgba(79, 70, 229, 0.06)",
+  gradientStart: "rgba(79, 70, 229, 0.07)",
   gradientEnd: "transparent",
 
   // Border
-  borderDefault: "#D5D9E0",
-  borderSubtle: "#E6E8ED",
-  borderGlass: "#E6E8ED",
+  borderDefault: "#D0D5E2",
+  borderSubtle: "#E4E7F0",
+  borderGlass: "#E4E7F0",
 
   // Text
-  textPrimary: "#101828",
+  textPrimary: "#0B1220",
   textSecondary: "#475467",
-  textTertiary: "#5B6576",
+  textTertiary: "#586477",
   textInverse: "#FFFFFF",
 
   // Severity
@@ -167,33 +167,34 @@ export const lightColors: ColorTokens = {
  * keeps every label above 4.5:1 without dimming the action colour into mud.
  */
 export const darkColors: ColorTokens = {
-  backgroundPrimary: "#0C0E13",
-  backgroundSecondary: "#161922",
-  backgroundTertiary: "#1F232E",
-  backgroundElevated: "#1A1D27",
+  backgroundPrimary: "#080A10",
+  backgroundSecondary: "#10131C",
+  backgroundTertiary: "#202636",
+  backgroundElevated: "#161A26",
 
-  cardAccent: "#23264A",
-  backgroundGlass: "#1A1D27",
-  iconBackground: "#23264A",
+  cardAccent: "#1F244A",
+  backgroundGlass: "#161A26",
+  iconBackground: "#1F244A",
 
-  accentGradientStart: "#8E95FB",
-  accentGradientMid: "#7B83F5",
-  accentGradientEnd: "#6870EE",
+  // Deep midnight-indigo hero gradients keep 3 AM night views calm and legible with light text.
+  accentGradientStart: "#2E2A78",
+  accentGradientMid: "#352F96",
+  accentGradientEnd: "#1E1B4B",
   accentCyan: "#5CD3E6",
   accentCyanBg: "#12303A",
-  surfaceGlow: "transparent",
-  headerGradient: "transparent",
-  gradientStart: "transparent",
+  surfaceGlow: "rgba(129, 140, 248, 0.14)",
+  headerGradient: "rgba(99, 102, 241, 0.14)",
+  gradientStart: "rgba(99, 102, 241, 0.12)",
   gradientEnd: "transparent",
 
-  borderDefault: "#343947",
-  borderSubtle: "#262A36",
-  borderGlass: "#262A36",
+  borderDefault: "#333B52",
+  borderSubtle: "#232838",
+  borderGlass: "#232838",
 
-  textPrimary: "#F2F4F7",
-  textSecondary: "#B4BCC8",
-  textTertiary: "#98A1B0",
-  textInverse: "#0C0E13",
+  textPrimary: "#F5F7FA",
+  textSecondary: "#B4BED0",
+  textTertiary: "#9CA7BC",
+  textInverse: "#080A10",
 
   severityCritical: "#FF8A80",
   severityCriticalBg: "#3A1A1A",

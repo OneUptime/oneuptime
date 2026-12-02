@@ -1,5 +1,11 @@
 import { ON_CALL_TAG_TEXT_CLASS_NAME } from "../OnCallLabelClasses";
-import { GapBlock, OverriddenSegment, ShiftBar } from "./TimelineBar";
+import {
+  GapBlock,
+  OverriddenSegment,
+  ShiftBar,
+  TimelineGapFillRequest,
+  TimelineShiftOverrideRequest,
+} from "./TimelineBar";
 import { getColorForUserId } from "../OnCallScheduleLayer/LayerUserColors";
 import TimelineModel, {
   TimelineSchedule,
@@ -65,6 +71,11 @@ export interface ComponentProps {
   highlightedUserId: string | null;
   onToggleHighlight: (userId: string) => void;
   use12HourFormat: boolean;
+  canCreateOverride?: boolean | undefined;
+  onOverrideShift?:
+    | ((request: TimelineShiftOverrideRequest) => void)
+    | undefined;
+  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
 }
 
 const TimelineRow: FunctionComponent<ComponentProps> = (
@@ -253,8 +264,13 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
                 key={`gap-${block.positioned.item.start.getTime()}`}
                 positioned={block.positioned}
                 widthPx={toPixels(block.positioned.width)}
+                scheduleId={schedule.id}
+                scheduleName={schedule.name}
+                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
+                canCreateOverride={props.canCreateOverride}
+                onFillGap={props.onFillGap}
               />
             );
           }
@@ -266,12 +282,16 @@ const TimelineRow: FunctionComponent<ComponentProps> = (
               <ShiftBar
                 positioned={bar}
                 widthPx={toPixels(bar.width)}
+                scheduleId={schedule.id}
                 scheduleName={schedule.name}
+                scheduleTimezone={schedule.timezone}
                 timezone={props.range.timezone}
                 use12HourFormat={props.use12HourFormat}
                 now={props.now}
                 highlightedUserId={props.highlightedUserId}
                 onToggleHighlight={props.onToggleHighlight}
+                canCreateOverride={props.canCreateOverride}
+                onOverrideShift={props.onOverrideShift}
               />
               {bar.item.override !== null && (
                 <OverriddenSegment

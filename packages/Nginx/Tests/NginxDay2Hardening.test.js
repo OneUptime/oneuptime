@@ -749,3 +749,149 @@ test(
     }
   },
 );
+
+// ---------------------------------------------------------------------------
+// Dedicated ingest tier routing (SERVER_INGEST_HOSTNAME / INGEST_PORT)
+// ---------------------------------------------------------------------------
+
+test(
+  "envsubst-on-templates.sh defaults SERVER_INGEST_HOSTNAME/INGEST_PORT to app when unset, and splits ingest routes when set",
+  { skip: envsubstSkipReason },
+  () => {
+    const runScript = fs.readFileSync(RUN_SCRIPT_PATH, "utf8");
+    assert.match(
+      runScript,
+      /SERVER_INGEST_HOSTNAME="\$\{SERVER_APP_HOSTNAME:-\}"/,
+      "run.sh must default SERVER_INGEST_HOSTNAME to SERVER_APP_HOSTNAME",
+    );
+    assert.match(
+      runScript,
+      /INGEST_PORT="\$\{APP_PORT:-\}"/,
+      "run.sh must default INGEST_PORT to APP_PORT",
+    );
+
+    const INGEST_LOCATIONS = [
+      "/otlp",
+      "/telemetry",
+      "/probe-ingest",
+      "/ingestor",
+      "/session-replay",
+      "/pyroscope",
+      "/fluentd/logs",
+      "/syslog/v1/logs",
+      "/kubernetes-cost",
+      "/security-events",
+      "/services/collector",
+      "/server-monitor",
+      "/heartbeat",
+      "/incoming-request-ingest",
+      "/mqtt",
+    ];
+    const APP_LOCATIONS = ["/api", "/dashboard", "/incoming-email"];
+
+    // 1. Default single-tier (no SERVER_INGEST_HOSTNAME): ingest falls back to app:3002
+    const defaultRendered = renderWithRealScript();
+    const defaultPrimary = getServerBlocks(defaultRendered).find((b) => {
+      return /server_name\s+localhost\s+ingress/.test(b.body);
+    });
+    assert.ok(defaultPrimary);
+    const defaultLocations = getLocationBlocks(defaultPrimary.body);
+    for (const spec of INGEST_LOCATIONS) {
+      const loc = defaultLocations.find((l) => {
+        return l.spec === spec;
+      });
+      assert.ok(loc, `missing default location ${spec}`);
+      assert.ok(
+        loc.body.includes("set $backend_ingest http://app:3002;"),
+        `${spec} should fall back to app:3002 when SERVER_INGEST_HOSTNAME is unset`,
+      );
+      assert.ok(
+        loc.body.includes("proxy_pass $backend_ingest;"),
+        `${spec} should proxy_pass $backend_ingest in per-request mode`,
+      );
+    }
+
+    // 2. Split ingest tier (per-request resolver mode): ingest routes hit ingest host, app routes stay on app
+    const splitRendered = renderWithRealScript({
+      SERVER_INGEST_HOSTNAME: "ou-ingest.oneuptime.svc.cluster.local",
+      INGEST_PORT: "3002",
+    });
+    const splitPrimary = getServerBlocks(splitRendered).find((b) => {
+      return /server_name\s+localhost\s+ingress/.test(b.body);
+    });
+    assert.ok(splitPrimary);
+    const splitLocations = getLocationBlocks(splitPrimary.body);
+    for (const spec of INGEST_LOCATIONS) {
+      const loc = splitLocations.find((l) => {
+        return l.spec === spec;
+      });
+      assert.ok(loc, `missing split location ${spec}`);
+      assert.ok(
+        loc.body.includes(
+          "set $backend_ingest http://ou-ingest.oneuptime.svc.cluster.local:3002;",
+        ),
+        `${spec} must route to SERVER_INGEST_HOSTNAME`,
+      );
+    }
+    const grpcLoc = splitLocations.find((l) => {
+      return l.spec === "^~ /opentelemetry.proto.collector.";
+    });
+    assert.ok(grpcLoc, "missing OTLP gRPC location");
+    assert.ok(
+      grpcLoc.body.includes(
+        "set $backend_ingest_grpc grpc://ou-ingest.oneuptime.svc.cluster.local:4317;",
+      ),
+      "OTLP gRPC must route to SERVER_INGEST_HOSTNAME:4317",
+    );
+    for (const spec of APP_LOCATIONS) {
+      const loc = splitLocations.find((l) => {
+        return l.spec === spec;
+      });
+      assert.ok(loc, `missing app location ${spec}`);
+      assert.ok(
+        loc.body.includes("set $backend_app http://app:3002;"),
+        `${spec} must remain routed to SERVER_APP_HOSTNAME`,
+      );
+      assert.ok(
+        !loc.body.includes("ou-ingest.oneuptime.svc.cluster.local"),
+        `${spec} must not be routed to ingest`,
+      );
+    }
+
+    // 3. Split ingest tier with keepalive pools enabled (Kubernetes)
+    const keepaliveRendered = renderWithRealScript({
+      SERVER_INGEST_HOSTNAME: "ou-ingest.oneuptime.svc.cluster.local",
+      INGEST_PORT: "3002",
+      NGINX_UPSTREAM_KEEPALIVE: "true",
+      NGINX_UPSTREAM_KEEPALIVE_CONNECTIONS: "64",
+    });
+    assert.ok(
+      keepaliveRendered.includes("upstream backend_ingest {"),
+      "keepalive mode must emit upstream backend_ingest pool",
+    );
+    assert.ok(
+      keepaliveRendered.includes(
+        "server ou-ingest.oneuptime.svc.cluster.local:3002",
+      ),
+      "backend_ingest pool must target SERVER_INGEST_HOSTNAME:INGEST_PORT",
+    );
+    assert.ok(
+      keepaliveRendered.includes("upstream backend_ingest_grpc {"),
+      "keepalive mode must emit upstream backend_ingest_grpc pool",
+    );
+    assert.ok(
+      keepaliveRendered.includes(
+        "server ou-ingest.oneuptime.svc.cluster.local:4317",
+      ),
+      "backend_ingest_grpc pool must target SERVER_INGEST_HOSTNAME:4317",
+    );
+    assert.ok(
+      keepaliveRendered.includes("proxy_pass http://backend_ingest;"),
+      "ingest locations must proxy_pass http://backend_ingest in keepalive mode",
+    );
+    assert.ok(
+      keepaliveRendered.includes("grpc_pass grpc://backend_ingest_grpc;"),
+      "OTLP gRPC location must grpc_pass grpc://backend_ingest_grpc in keepalive mode",
+    );
+  },
+);

@@ -28,6 +28,7 @@ import {
   isInfrastructureResourceTableCategory,
   searchWidgetCatalog,
 } from "./WidgetCatalog";
+import WidgetVisualPreview from "./WidgetVisualPreview";
 
 const CATEGORY_ICON_COLOR: Record<string, string> = {
   Essentials: "indigo",
@@ -395,25 +396,31 @@ const AddWidgetModal: FunctionComponent<ComponentProps> = (
                           onClick={() => {
                             addWidget(item.type);
                           }}
-                          className="group relative flex items-start gap-3 rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/30 focus:outline-none focus:ring-1 focus:ring-indigo-300"
+                          className="group relative flex flex-col gap-2 rounded-lg border border-gray-200 bg-white p-2.5 text-left transition-colors hover:border-indigo-300 hover:bg-indigo-50/30 focus:outline-none focus:ring-1 focus:ring-indigo-300"
                         >
-                          <div
-                            className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ring-1 ring-inset transition-colors ${categoryColors.bg} ${categoryColors.ring} ${categoryColors.text}`}
-                          >
-                            <Icon icon={item.icon} className="h-4 w-4" />
-                          </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-sm font-medium text-gray-800">
-                              {translator.translateText(item.label)}
-                            </div>
-                            <div className="mt-0.5 line-clamp-3 text-xs leading-relaxed text-gray-500">
-                              {translator.translateText(item.description)}
-                            </div>
-                          </div>
-                          <Icon
-                            icon={IconProp.Add}
-                            className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400 opacity-0 transition-opacity group-hover:opacity-100"
+                          <WidgetVisualPreview
+                            type={item.type}
+                            accentClassName={categoryColors.text}
                           />
+                          <div className="flex w-full items-start gap-2.5">
+                            <div
+                              className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-md ring-1 ring-inset transition-colors ${categoryColors.bg} ${categoryColors.ring} ${categoryColors.text}`}
+                            >
+                              <Icon icon={item.icon} className="h-3.5 w-3.5" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="truncate text-sm font-medium text-gray-800">
+                                {translator.translateText(item.label)}
+                              </div>
+                              <div className="mt-0.5 line-clamp-2 text-xs leading-relaxed text-gray-500">
+                                {translator.translateText(item.description)}
+                              </div>
+                            </div>
+                            <Icon
+                              icon={IconProp.Add}
+                              className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400 opacity-0 transition-opacity group-hover:opacity-100"
+                            />
+                          </div>
                         </button>
                       );
                     })}

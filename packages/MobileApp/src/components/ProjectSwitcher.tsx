@@ -6,12 +6,14 @@ import {
   Modal,
   Platform,
   Pressable,
+  StyleSheet,
   View,
   useWindowDimensions,
   type ListRenderItemInfo,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
+import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import {
   SafeAreaInsetsContext,
@@ -140,9 +142,9 @@ export default function ProjectSwitcher(): React.JSX.Element {
             flexDirection: "row",
             alignItems: "center",
             gap: spacing.sm,
-            paddingLeft: slim ? 3 : spacing.xs,
-            paddingRight: spacing.md,
-            paddingVertical: slim ? 2 : spacing.xs,
+            paddingLeft: slim ? 3 : 6,
+            paddingRight: spacing.md - 2,
+            paddingVertical: slim ? 2 : 5,
             borderRadius: radius.pill,
             backgroundColor: pressed
               ? theme.colors.backgroundTertiary
@@ -159,11 +161,19 @@ export default function ProjectSwitcher(): React.JSX.Element {
             width: avatarSize,
             height: avatarSize,
             borderRadius: avatarSize / 2,
+            overflow: "hidden",
             backgroundColor: theme.colors.actionPrimary,
             alignItems: "center",
             justifyContent: "center",
           }}
         >
+          <LinearGradient
+            pointerEvents="none"
+            colors={["rgba(255, 255, 255, 0.2)", "rgba(0, 0, 0, 0.1)"]}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 1 }}
+            style={StyleSheet.absoluteFill}
+          />
           {activeInitials ? (
             <AppText
               variant={slim ? "caption" : "footnote"}
@@ -176,19 +186,25 @@ export default function ProjectSwitcher(): React.JSX.Element {
           ) : (
             <Ionicons
               name="layers-outline"
-              size={slim ? 14 : 16}
+              size={slim ? 14 : 15}
               color={theme.colors.textInverse}
             />
           )}
         </View>
-        <View style={{ flexShrink: 1, minWidth: 0 }}>
+        <View style={{ flexShrink: 1, minWidth: 0, gap: 0 }}>
           {slim ? null : (
             <AppText
               variant="caption"
               tone="secondary"
-              weight="600"
+              weight="700"
               numberOfLines={1}
               maxFontSizeMultiplier={1.3}
+              style={{
+                fontSize: 10,
+                lineHeight: 12,
+                letterSpacing: 0.5,
+                textTransform: "uppercase",
+              }}
             >
               Project
             </AppText>
@@ -198,6 +214,7 @@ export default function ProjectSwitcher(): React.JSX.Element {
             weight="700"
             numberOfLines={1}
             maxFontSizeMultiplier={1.3}
+            style={{ lineHeight: 18, letterSpacing: -0.15 }}
           >
             {activeProject?.name ||
               (isLoadingProjects ? "Loading project…" : "Choose project")}
@@ -205,8 +222,8 @@ export default function ProjectSwitcher(): React.JSX.Element {
         </View>
         <Ionicons
           name="chevron-down"
-          size={16}
-          color={theme.colors.textSecondary}
+          size={15}
+          color={theme.colors.textTertiary}
         />
       </Pressable>
       {hostSheet ? null : <ProjectSheet sheet={ownSheet} />}

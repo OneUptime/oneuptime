@@ -523,6 +523,7 @@
       "clickhouseCapacityDesc": "ClickHouseのストレージ容量：データの総サイズ、ノードごとのディスク使用量、最大のテーブル、シャードごとのローカルテーブルのサイズです。",
       "clickhouseClusterDesc": "ClickHouseクラスターのヘルス：シャードへの到達可能性、分散DDLキュー、レプリカとレプリケーションキューの状態、Keeper接続です。ON CLUSTERのスキーマ同期が詰まっている状態を明らかにするのは、これです。",
       "clickhouseTelemetryIngestionDesc": "テレメトリー取り込みのスループット。直近の1分、1時間、1日にClickHouseに書き込まれたログ、メトリック、トレースの行数です。停止した、または過剰に流入しているパイプラインを見つけるのに役立ちます。",
+      "clickhouseTelemetryIngestionByProjectDesc": "プロジェクト別のテレメトリー取り込みスループット。各プロジェクトがClickHouseに書き込んだログ、メトリック、トレースの行数を確認できます。大量送信しているテナントや予期しない急増の特定に役立ちます。",
       "postgresClusterDesc": "Postgresクラスターのヘルス：レプリケーションラグ、スロットのヘルス、接続の飽和度、ロックとブロッキングの負荷、キャッシュヒット率、トランザクションIDの周回（ラップアラウンド）までの余裕です。",
       "redisDesc": "Valkeyの接続状態と、使用中／最大メモリです。",
       "instanceHealthLogsDesc": "最新のインスタンスヘルスイベント50件を、新しい順に返します。例えば、ClickHouseの容量評価や領域回収の実行などです。",

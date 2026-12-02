@@ -38,6 +38,7 @@ import {
   getProjectToSyncFromUrl,
 } from "./Utils/ProjectNavigation";
 import RouteMap from "./Utils/RouteMap";
+import { mergeSavedProjectDetails } from "./Utils/SelectedProjectSwitches";
 import useSelectedProjectSwitches from "./Utils/UseSelectedProjectSwitches";
 import ProjectPaymentMethods, {
   useProjectPaymentMethodCount,
@@ -56,7 +57,9 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import usePermissionSnapshot from "Common/UI/Utils/UsePermissionSnapshot";
 import BlockedProject from "Common/UI/Utils/BlockedProject";
 import BillingPaymentMethod from "Common/Models/DatabaseModels/BillingPaymentMethod";
+import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
 import Project from "Common/Models/DatabaseModels/Project";
+import { JSONObject } from "Common/Types/JSON";
 import React, { useEffect, useState, Suspense, lazy } from "react";
 import {
   Route as PageRoute,
@@ -600,11 +603,56 @@ const App: () => JSX.Element = () => {
       fetchProjects,
     );
 
+    const onProjectUpdated: (event: CustomEvent) => void = (
+      event: CustomEvent,
+    ): void => {
+      const payload: JSONObject | undefined = event?.detail?.project as
+        | JSONObject
+        | undefined;
+      if (!payload) {
+        return;
+      }
+
+      const updated: Project = BaseModel.fromJSON(payload, Project) as Project;
+      if (!updated?._id) {
+        return;
+      }
+
+      const updatedId: string = updated._id.toString();
+
+      setSelectedProject((current: Project | null): Project | null => {
+        if (current && current._id?.toString() !== updatedId) {
+          return current;
+        }
+        return mergeSavedProjectDetails(current, updated);
+      });
+      setProjects((current: Array<Project>): Array<Project> => {
+        return current.map((project: Project): Project => {
+          return project._id?.toString() === updatedId
+            ? mergeSavedProjectDetails(project, updated)
+            : project;
+        });
+      });
+
+      const currentProject: Project | null = ProjectUtil.getCurrentProject();
+      if (!currentProject || currentProject._id?.toString() === updatedId) {
+        ProjectUtil.setCurrentProject(
+          mergeSavedProjectDetails(currentProject, updated),
+        );
+      }
+    };
+
+    GlobalEvents.addEventListener(EventName.PROJECT_UPDATED, onProjectUpdated);
+
     return () => {
       // on unmount.
       GlobalEvents.removeEventListener(
         EventName.PROJECT_INVITATIONS_REFRESH,
         fetchProjects,
+      );
+      GlobalEvents.removeEventListener(
+        EventName.PROJECT_UPDATED,
+        onProjectUpdated,
       );
     };
   }, []);

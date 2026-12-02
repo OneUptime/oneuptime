@@ -17,8 +17,15 @@ import LocalCache from "Common/Server/Infrastructure/LocalCache";
 import logger from "Common/Server/Utils/Logger";
 import Register from "../../Services/Register";
 import * as NetworkInterfaces from "../../Utils/PacketCapture/NetworkInterfaces";
+import ProbeCapabilityCheck from "../../Utils/ProbeCapabilityCheck";
+import * as ProbeReplicaDiagnosticsCollector from "../../Utils/ProbeReplicaDiagnosticsCollector";
+import {
+  PROBE_REPLICA_DIAGNOSTICS_FIELD,
+  ProbeReplicaDiagnostics,
+} from "Common/Types/Probe/ProbeReplicaDiagnostics";
 import {
   checkAliveAndReport,
+  readDiagnosticsForCheckIn,
   readInterfaceAddressesForCheckIn,
   resetAliveCheckInProgress,
 } from "../../Jobs/Alive";
@@ -328,5 +335,92 @@ describe("checkAliveAndReport — the host's addresses, for a probe without host
       });
 
     expect(readInterfaceAddressesForCheckIn(["10.0.0.4"])).toEqual({});
+  });
+});
+
+/*
+ * Per-replica self-diagnostics on POST /alive (#12026): reports a stable
+ * per-process instanceId, config batching, slot utilization, batcher health,
+ * event-loop drift, memory, and ICMP/Playwright readiness without ever
+ * blocking or failing the heartbeat.
+ */
+describe("checkAliveAndReport — per-replica self-diagnostics (#12026)", () => {
+  beforeEach(() => {
+    LocalCache.setString(
+      "PROBE",
+      "PROBE_ID",
+      "11111111-2222-3333-4444-555555555555",
+    );
+    ProbeCapabilityCheck.resetForTests();
+  });
+
+  afterEach(() => {
+    ProbeCapabilityCheck.resetForTests();
+  });
+
+  test("includes compact diagnostics with a stable per-process instanceId across heartbeats", async () => {
+    await checkAliveAndReport();
+    await checkAliveAndReport();
+
+    const calls: Array<PostCall> = postCalls();
+    expect(calls).toHaveLength(2);
+
+    const firstDiag: ProbeReplicaDiagnostics = calls[0]!.body[
+      PROBE_REPLICA_DIAGNOSTICS_FIELD
+    ] as unknown as ProbeReplicaDiagnostics;
+    const secondDiag: ProbeReplicaDiagnostics = calls[1]!.body[
+      PROBE_REPLICA_DIAGNOSTICS_FIELD
+    ] as unknown as ProbeReplicaDiagnostics;
+
+    expect(firstDiag).toBeDefined();
+    expect(firstDiag.instanceId).toBe(
+      ProbeReplicaDiagnosticsCollector.getProbeInstanceId(),
+    );
+    expect(secondDiag.instanceId).toBe(firstDiag.instanceId);
+    expect(typeof firstDiag.hostname).toBe("string");
+    expect(typeof firstDiag.monitoringWorkers).toBe("number");
+    expect(typeof firstDiag.monitorFetchLimit).toBe("number");
+    expect(typeof firstDiag.invertedBatching).toBe("boolean");
+    expect(firstDiag.monitorSlotsTotal).toBeGreaterThan(0);
+    expect(firstDiag.syntheticSlotsTotal).toBeGreaterThan(0);
+    expect(firstDiag.devicePollSlotsTotal).toBeGreaterThan(0);
+    expect(firstDiag.rssBytes).toBeGreaterThan(0);
+    expect(firstDiag.heapUsedBytes).toBeGreaterThan(0);
+    expect(firstDiag.icmpCapable).toBe(true);
+    expect(firstDiag.icmpFallbackActive).toBe(false);
+  });
+
+  test("surfaces degraded ICMP capability status in POST /alive diagnostics", async () => {
+    ProbeCapabilityCheck.markIcmpDegraded({
+      error: "ICMP ping lacks CAP_NET_RAW",
+      fallbackActive: true,
+    });
+
+    await checkAliveAndReport();
+
+    const diag: ProbeReplicaDiagnostics = postCalls()[0]!.body[
+      PROBE_REPLICA_DIAGNOSTICS_FIELD
+    ] as unknown as ProbeReplicaDiagnostics;
+
+    expect(diag.icmpCapable).toBe(false);
+    expect(diag.icmpError).toBe("ICMP ping lacks CAP_NET_RAW");
+    expect(diag.icmpFallbackActive).toBe(true);
+  });
+
+  test("leaves diagnostics out if collector throws, and the heartbeat still succeeds", async () => {
+    jest.spyOn(logger, "debug").mockImplementation(() => {});
+    jest
+      .spyOn(ProbeReplicaDiagnosticsCollector, "collectProbeReplicaDiagnostics")
+      .mockImplementation(() => {
+        throw new Error("collector fault");
+      });
+
+    expect(readDiagnosticsForCheckIn()).toEqual({});
+
+    await checkAliveAndReport();
+
+    const calls: Array<PostCall> = postCalls();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.body).not.toHaveProperty(PROBE_REPLICA_DIAGNOSTICS_FIELD);
   });
 });

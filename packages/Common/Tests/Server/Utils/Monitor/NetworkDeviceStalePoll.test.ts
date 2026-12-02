@@ -1,6 +1,8 @@
 import { describe, expect, test } from "@jest/globals";
+import { ProbeConnectionStatus } from "../../../../Models/DatabaseModels/Probe";
 import NetworkDeviceStalePoll, {
   StalePollDevice,
+  StalePollProbe,
 } from "../../../../Server/Utils/Monitor/NetworkDeviceStalePoll";
 import { CheckOn, FilterType } from "../../../../Types/Monitor/CriteriaFilter";
 import MonitorStep from "../../../../Types/Monitor/MonitorStep";
@@ -36,9 +38,11 @@ function polledDevice(overrides: Partial<StalePollDevice>): StalePollDevice {
 function reason(
   device: StalePollDevice | null,
   monitorCreatedAt?: Date,
+  probe?: StalePollProbe | null,
 ): string | undefined {
   return NetworkDeviceStalePoll.getStaleReason({
     device,
+    probe,
     monitorCreatedAt,
     now: NOW,
   });
@@ -170,6 +174,114 @@ describe("when a device's monitors say it stopped being polled", () => {
         }),
       ),
     ).toBe(undefined);
+  });
+
+  test("attributes stale polls specifically to a Disconnected probe with its name and last check-in (#11880)", () => {
+    const lastAlive: Date = minutesAgo(22);
+    const why: string | undefined = reason(
+      polledDevice({ lastPolledAt: minutesAgo(25) }),
+      undefined,
+      {
+        name: "Branch-HQ-Probe",
+        connectionStatus: ProbeConnectionStatus.Disconnected,
+        lastAlive,
+      },
+    );
+
+    expect(why).toContain('Assigned probe "Branch-HQ-Probe" is disconnected');
+    expect(why).toContain(lastAlive.toISOString());
+    expect(why).toContain(
+      "Check that the probe is running and able to reach OneUptime.",
+    );
+
+    // Disconnected probe with no lastAlive / no name still gives clear attribution.
+    const neverCheckedIn: string | undefined = reason(
+      polledDevice({ lastPolledAt: minutesAgo(25) }),
+      undefined,
+      {
+        connectionStatus: ProbeConnectionStatus.Disconnected,
+      },
+    );
+    expect(neverCheckedIn).toContain(
+      "Its assigned probe is disconnected (it has not checked in yet).",
+    );
+  });
+
+  test("attributes stale polls specifically to a Connected probe falling behind on network device polls (#11880)", () => {
+    const lateSince: Date = minutesAgo(30);
+    const oldestDue: Date = minutesAgo(20);
+    const why: string | undefined = reason(
+      polledDevice({ lastPolledAt: minutesAgo(25) }),
+      undefined,
+      {
+        name: "DC-Core-Probe",
+        connectionStatus: ProbeConnectionStatus.Connected,
+        lastAlive: minutesAgo(1),
+        devicePollsLateSince: lateSince,
+        devicePollsLastLateDueAt: oldestDue,
+      },
+    );
+
+    expect(why).toContain(
+      'Assigned probe "DC-Core-Probe" is connected but falling behind on its network device polls',
+    );
+    expect(why).toContain(lateSince.toISOString());
+    expect(why).toContain(oldestDue.toISOString());
+    expect(why).toContain("PROBE_NETWORK_DEVICE_POLL_CONCURRENCY");
+    expect(why).toContain("add probe replicas");
+
+    // Without devicePollsLastLateDueAt omits the due-at clause cleanly.
+    const withoutDueAt: string | undefined = reason(
+      polledDevice({ lastPolledAt: minutesAgo(25) }),
+      undefined,
+      {
+        name: "DC-Core-Probe",
+        connectionStatus: ProbeConnectionStatus.Connected,
+        devicePollsLateSince: lateSince,
+      },
+    );
+    expect(withoutDueAt).toContain(`since ${lateSince.toISOString()})`);
+    expect(withoutDueAt).not.toContain("oldest waiting poll due at");
+  });
+
+  test("keeps existing fallback wording when the assigned probe is Connected and not behind (#11880)", () => {
+    const why: string | undefined = reason(
+      polledDevice({ lastPolledAt: minutesAgo(25) }),
+      undefined,
+      {
+        name: "Healthy-Probe",
+        connectionStatus: ProbeConnectionStatus.Connected,
+        lastAlive: minutesAgo(1),
+      },
+    );
+
+    expect(why).toContain(
+      "Its probe may be down or disconnected, or unable to poll all of its devices on time.",
+    );
+  });
+
+  test("missing probeId or hostname still takes precedence over probe status", () => {
+    const disconnectedProbe: StalePollProbe = {
+      name: "Branch-Probe",
+      connectionStatus: ProbeConnectionStatus.Disconnected,
+      lastAlive: minutesAgo(30),
+    };
+
+    expect(
+      reason(
+        polledDevice({ lastPolledAt: minutesAgo(25), probeId: undefined }),
+        undefined,
+        disconnectedProbe,
+      ),
+    ).toContain("No probe is assigned to poll it.");
+
+    expect(
+      reason(
+        polledDevice({ lastPolledAt: minutesAgo(25), hostname: "" }),
+        undefined,
+        disconnectedProbe,
+      ),
+    ).toContain("It has no hostname or IP address to poll.");
   });
 });
 
