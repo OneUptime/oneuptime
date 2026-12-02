@@ -100,7 +100,13 @@
     "toggleWrap": "लाइन रैप टॉगल करें",
     "linkCopied": "लिंक कॉपी किया गया",
     "zoomImage": "छवि बड़ी करने के लिए क्लिक करें",
-    "closePreview": "छवि पूर्वावलोकन बंद करें"
+    "closePreview": "छवि पूर्वावलोकन बंद करें",
+    "searchFilterAll": "सभी",
+    "searchFilterLabel": "खोज दायरा फ़िल्टर करें",
+    "searchRecent": "हाल के",
+    "searchClearRecent": "साफ़ करें",
+    "searchQuickStarts": "लोकप्रिय शुरुआती पृष्ठ",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "शुरुआत करें",

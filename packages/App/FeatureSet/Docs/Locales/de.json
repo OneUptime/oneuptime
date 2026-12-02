@@ -100,7 +100,13 @@
     "toggleWrap": "Zeilenumbruch umschalten",
     "linkCopied": "Link kopiert",
     "zoomImage": "Klicken zum Vergrößern",
-    "closePreview": "Bildvorschau schließen"
+    "closePreview": "Bildvorschau schließen",
+    "searchFilterAll": "Alle",
+    "searchFilterLabel": "Suchbereich filtern",
+    "searchRecent": "Zuletzt",
+    "searchClearRecent": "Leeren",
+    "searchQuickStarts": "Beliebte Einstiegspunkte",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Erste Schritte",

@@ -78,7 +78,15 @@
     "copyLinkToSection": "लिंक:",
     "requestTab": "अनुरोध",
     "codeLanguageTabsAria": "भाषा के अनुसार कोड उदाहरण",
-    "typeHierarchyAria": "प्रकार पदानुक्रम"
+    "typeHierarchyAria": "प्रकार पदानुक्रम",
+    "searchClear": "खोज साफ़ करें",
+    "searchFilterAll": "सभी",
+    "searchFilterLabel": "खोज दायरा फ़िल्टर करें",
+    "searchRecent": "हाल के",
+    "searchClearRecent": "साफ़ करें",
+    "searchQuickStarts": "त्वरित शुरुआत",
+    "searchDocsResults": "डॉक्यूमेंटेशन",
+    "searchSearchingDocs": "डॉक्यूमेंटेशन में खोजा जा रहा है..."
   },
   "pages": {
     "introduction": {

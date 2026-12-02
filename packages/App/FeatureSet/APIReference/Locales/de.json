@@ -78,7 +78,15 @@
     "copyLinkToSection": "Link zu",
     "requestTab": "Anfrage",
     "codeLanguageTabsAria": "Codebeispiele nach Sprache",
-    "typeHierarchyAria": "Typhierarchie"
+    "typeHierarchyAria": "Typhierarchie",
+    "searchClear": "Suche leeren",
+    "searchFilterAll": "Alle",
+    "searchFilterLabel": "Suchbereich filtern",
+    "searchRecent": "Zuletzt",
+    "searchClearRecent": "Leeren",
+    "searchQuickStarts": "Schnellstarts",
+    "searchDocsResults": "Dokumentation",
+    "searchSearchingDocs": "Dokumentation wird durchsucht..."
   },
   "pages": {
     "introduction": {

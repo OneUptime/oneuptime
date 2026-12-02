@@ -656,4 +656,18 @@ describe("API Reference bug & metadata regressions (#11966)", () => {
     );
     expect(html).toContain("data-shortcut-kbd");
   });
+
+  it("renders category filter pills, clear button, recent searches, and cross-site Docs lookup in Cmd+K (#11970)", async () => {
+    const html: string = await renderPage(PAGE_FIXTURES["introduction"]!);
+
+    expect(html).toContain('id="reference-search-clear"');
+    expect(html).toContain('id="reference-search-filters"');
+    expect(html).toContain('data-search-scope="all"');
+    expect(html).toContain('data-search-scope="guides"');
+    expect(html).toContain('data-search-scope="resources"');
+    expect(html).toContain('data-search-scope="data-types"');
+    expect(html).toContain('data-search-scope="docs"');
+    expect(html).toContain("oneuptime-reference-recent-searches");
+    expect(html).toContain("/docs/search/");
+  });
 });

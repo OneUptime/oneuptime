@@ -16,7 +16,16 @@
    themeSystem: t('ui.themeSystem'),
    viewPermissions: t('pages.model.viewPermissions'),
    hidePermissions: t('pages.model.hidePermissions'),
-   copyLink: t('ui.copyLinkToSection')
+   copyLink: t('ui.copyLinkToSection'),
+   searchRecent: t('ui.searchRecent'),
+   searchClearRecent: t('ui.searchClearRecent'),
+   searchQuickStarts: t('ui.searchQuickStarts'),
+   searchDocsResults: t('ui.searchDocsResults'),
+   searchSearchingDocs: t('ui.searchSearchingDocs'),
+   docsLabel: t('ui.docs'),
+   guidesLabel: t('ui.guides'),
+   resourcesLabel: t('ui.resources'),
+   dataTypesLabel: t('ui.dataTypes')
 }).replace(/</g, '\\u003c') %></script>
 
 <script>
@@ -709,6 +718,8 @@
    function setUpSearch() {
       var dialog = document.getElementById('reference-search');
       var input = document.getElementById('reference-search-input');
+      var clearBtn = document.getElementById('reference-search-clear');
+      var filtersContainer = document.getElementById('reference-search-filters');
       var results = document.getElementById('reference-search-results');
       var empty = document.getElementById('reference-search-empty');
 
@@ -716,24 +727,135 @@
          return;
       }
 
+      var RECENT_STORAGE_KEY = 'oneuptime-reference-recent-searches';
+      var MAX_RECENT = 5;
+      var DOCS_SEARCH_DELAY_MS = 140;
+      var QUICK_START_SLUGS = [
+         'introduction',
+         'authentication',
+         'pagination',
+         'openapi',
+         'monitor',
+         'incident',
+         'status-page',
+         'on-call-duty-policy'
+      ];
+
       var index = readJson('reference-search-index', []);
       var active = -1;
+      var activeScope = 'all';
       var lastFocused = null;
+      var docsTimer = null;
+      var docsSequence = 0;
+      var docsAnswer = null;
+      var docsLoadingFor = null;
+
+      function readRecent() {
+         try {
+            var raw = window.localStorage.getItem(RECENT_STORAGE_KEY);
+            var parsed = raw ? JSON.parse(raw) : [];
+            if (!Array.isArray(parsed)) {
+               return [];
+            }
+            return parsed.filter(function (item) {
+               return item && typeof item.name === 'string' && typeof item.url === 'string';
+            }).slice(0, MAX_RECENT);
+         } catch (error) {
+            return [];
+         }
+      }
+
+      function saveRecent(item) {
+         if (!item || !item.name || !item.url) {
+            return;
+         }
+         var list = readRecent().filter(function (existing) {
+            return existing.url !== item.url;
+         });
+         list.unshift({
+            name: item.name,
+            url: item.url,
+            section: item.section || '',
+            apiPath: item.apiPath || '',
+            isDocs: Boolean(item.isDocs)
+         });
+         try {
+            window.localStorage.setItem(RECENT_STORAGE_KEY, JSON.stringify(list.slice(0, MAX_RECENT)));
+         } catch (error) { /* Storage unavailable. */ }
+      }
+
+      function clearRecent() {
+         try {
+            window.localStorage.removeItem(RECENT_STORAGE_KEY);
+         } catch (error) { /* Storage unavailable. */ }
+      }
+
+      function updateClearButton() {
+         if (clearBtn) {
+            clearBtn.hidden = input.value.length === 0;
+         }
+      }
+
+      function appendHighlighted(container, text, query) {
+         var source = String(text || '');
+         var needle = String(query || '').trim().toLowerCase();
+         if (!needle || !source) {
+            container.textContent = source;
+            return;
+         }
+         var terms = needle.split(/\s+/).filter(function (term) { return term.length > 0; });
+         var lower = source.toLowerCase();
+         var cursor = 0;
+         var last = 0;
+         while (cursor < source.length) {
+            var matchedLen = 0;
+            for (var i = 0; i < terms.length; i++) {
+               if (lower.slice(cursor, cursor + terms[i].length) === terms[i]) {
+                  matchedLen = terms[i].length;
+                  break;
+               }
+            }
+            if (matchedLen === 0) {
+               cursor += 1;
+               continue;
+            }
+            if (cursor > last) {
+               container.appendChild(document.createTextNode(source.slice(last, cursor)));
+            }
+            var mark = document.createElement('mark');
+            mark.className = 'ref-search-mark';
+            mark.textContent = source.slice(cursor, cursor + matchedLen);
+            container.appendChild(mark);
+            cursor += matchedLen;
+            last = cursor;
+         }
+         if (last < source.length) {
+            container.appendChild(document.createTextNode(source.slice(last)));
+         }
+      }
 
       function score(entry, needle) {
-         var name = entry.name.toLowerCase();
-         var position = name.indexOf(needle);
+         var name = (entry.name || '').toLowerCase();
+         var apiPath = (entry.apiPath || '').toLowerCase();
+         var slug = (entry.slug || '').toLowerCase();
 
+         if (apiPath && (apiPath === needle || apiPath.indexOf(needle) === 0)) {
+            return 0;
+         }
+         var position = name.indexOf(needle);
          if (position === 0) {
             return 0;
          }
-         if (position > 0) {
+         if (apiPath && apiPath.indexOf(needle) !== -1) {
             return 1;
          }
-         if (entry.section.toLowerCase().indexOf(needle) !== -1) {
+         if (position > 0 || slug.indexOf(needle) !== -1) {
+            return 1;
+         }
+         if ((entry.section || '').toLowerCase().indexOf(needle) !== -1) {
             return 2;
          }
-         if (entry.description.toLowerCase().indexOf(needle) !== -1) {
+         if ((entry.description || '').toLowerCase().indexOf(needle) !== -1) {
             return 3;
          }
 
@@ -748,14 +870,42 @@
          return cursor === needle.length ? 4 : -1;
       }
 
-      function matches(query) {
+      function filterByScope(entries) {
+         if (activeScope === 'all') {
+            return entries;
+         }
+         if (activeScope === 'docs') {
+            return [];
+         }
+         return entries.filter(function (entry) {
+            return entry.sectionId === activeScope;
+         });
+      }
+
+      function quickStartsForScope() {
+         var scoped = filterByScope(index);
+         if (activeScope === 'all') {
+            var picked = [];
+            QUICK_START_SLUGS.forEach(function (slug) {
+               var found = scoped.filter(function (entry) { return entry.slug === slug; })[0];
+               if (found) {
+                  picked.push(found);
+               }
+            });
+            return picked.length > 0 ? picked : scoped.slice(0, 10);
+         }
+         return scoped.slice(0, 12);
+      }
+
+      function matchesReference(query) {
          var needle = query.trim().toLowerCase();
+         var scoped = filterByScope(index);
 
          if (!needle) {
-            return index.slice(0, 12);
+            return quickStartsForScope();
          }
 
-         return index
+         return scoped
             .map(function (entry) {
                return { entry: entry, rank: score(entry, needle) };
             })
@@ -765,10 +915,62 @@
             .sort(function (a, b) {
                return a.rank - b.rank || a.entry.name.length - b.entry.name.length;
             })
-            .slice(0, 30)
+            .slice(0, activeScope === 'all' ? 20 : 30)
             .map(function (scored) {
                return scored.entry;
             });
+      }
+
+      function askDocsServer(rawQuery) {
+         var needle = rawQuery.trim();
+         if (!needle || !window.fetch) {
+            docsAnswer = null;
+            docsLoadingFor = null;
+            return;
+         }
+         var seq = ++docsSequence;
+         docsLoadingFor = rawQuery;
+         window.clearTimeout(docsTimer);
+         docsTimer = window.setTimeout(function () {
+            window.fetch('/docs/search/' + encodeURIComponent(searchConfig.lang || 'en') + '.json?q=' + encodeURIComponent(needle))
+               .then(function (response) {
+                  return response.ok ? response.json() : null;
+               })
+               .then(function (answer) {
+                  if (seq !== docsSequence) {
+                     return;
+                  }
+                  docsLoadingFor = null;
+                  if (answer && Array.isArray(answer.results)) {
+                     docsAnswer = {
+                        query: rawQuery,
+                        results: answer.results.slice(0, 12).map(function (hit) {
+                           return {
+                              name: hit.title,
+                              url: hit.url,
+                              section: hit.where || (strings.docsLabel || 'Docs'),
+                              description: hit.snippet || '',
+                              isDocs: true
+                           };
+                        })
+                     };
+                  } else {
+                     docsAnswer = { query: rawQuery, results: [] };
+                  }
+                  if (isOpen() && input.value === rawQuery) {
+                     render(rawQuery);
+                  }
+               })
+               .catch(function () {
+                  if (seq === docsSequence) {
+                     docsLoadingFor = null;
+                     docsAnswer = { query: rawQuery, results: [] };
+                     if (isOpen() && input.value === rawQuery) {
+                        render(rawQuery);
+                     }
+                  }
+               });
+         }, DOCS_SEARCH_DELAY_MS);
       }
 
       function setActive(nextIndex) {
@@ -776,6 +978,7 @@
 
          if (options.length === 0) {
             active = -1;
+            input.removeAttribute('aria-activedescendant');
             return;
          }
 
@@ -793,41 +996,191 @@
          });
       }
 
+      function appendGroupHeader(label, showClearRecent) {
+         var header = document.createElement('li');
+         header.setAttribute('role', 'presentation');
+         header.className = 'ref-search-group-header';
+
+         var title = document.createElement('span');
+         title.textContent = label;
+         header.appendChild(title);
+
+         if (showClearRecent) {
+            var clearRecentBtn = document.createElement('button');
+            clearRecentBtn.type = 'button';
+            clearRecentBtn.className = 'ref-search-clear-recent';
+            clearRecentBtn.textContent = strings.searchClearRecent || 'Clear';
+            clearRecentBtn.setAttribute('data-clear-recent', 'true');
+            header.appendChild(clearRecentBtn);
+         }
+
+         results.appendChild(header);
+      }
+
+      function appendOption(entry, optionIndex, query) {
+         var url = entry.url || ('/reference/' + searchConfig.lang + '/' + entry.slug);
+         var item = document.createElement('li');
+         item.id = 'reference-search-option-' + optionIndex;
+         item.setAttribute('role', 'option');
+         item.setAttribute('aria-selected', 'false');
+         item.className = 'cursor-pointer rounded-lg px-3 py-2 text-ink-muted transition-colors';
+         item.dataset.url = url;
+         item.dataset.name = entry.name || '';
+         item.dataset.section = entry.section || '';
+         item.dataset.apiPath = entry.apiPath || '';
+         if (entry.isDocs) {
+            item.dataset.isDocs = 'true';
+         }
+
+         var topRow = document.createElement('div');
+         topRow.className = 'flex items-center justify-between gap-2';
+
+         var name = document.createElement('div');
+         name.className = 'min-w-0 truncate text-sm font-medium text-ink';
+         appendHighlighted(name, entry.name, query);
+         topRow.appendChild(name);
+
+         if (entry.apiPath) {
+            var pathPill = document.createElement('span');
+            pathPill.className = 'ref-search-path shrink-0';
+            appendHighlighted(pathPill, entry.apiPath, query);
+            topRow.appendChild(pathPill);
+         } else if (entry.isDocs) {
+            var badge = document.createElement('span');
+            badge.className = 'ref-search-badge shrink-0';
+            badge.textContent = strings.docsLabel || 'Docs';
+            topRow.appendChild(badge);
+         }
+
+         var section = document.createElement('div');
+         section.className = 'truncate text-xs text-ink-faint';
+         section.textContent = entry.section || '';
+
+         item.appendChild(topRow);
+         item.appendChild(section);
+
+         if (entry.description) {
+            var desc = document.createElement('div');
+            desc.className = 'mt-0.5 truncate text-xs text-ink-subtle';
+            appendHighlighted(desc, entry.description, query);
+            item.appendChild(desc);
+         }
+
+         results.appendChild(item);
+      }
+
       function render(query) {
-         var found = matches(query);
-
+         var trimmed = query.trim();
          results.innerHTML = '';
+         var optionCount = 0;
 
-         found.forEach(function (entry, entryIndex) {
-            var item = document.createElement('li');
-            item.id = 'reference-search-option-' + entryIndex;
-            item.setAttribute('role', 'option');
-            item.setAttribute('aria-selected', 'false');
-            item.className = 'cursor-pointer rounded-lg px-3 py-2 text-ink-muted';
-            item.dataset.slug = entry.slug;
+         if (!trimmed) {
+            var recent = readRecent().filter(function (entry) {
+               if (activeScope === 'all') {
+                  return true;
+               }
+               if (activeScope === 'docs') {
+                  return Boolean(entry.isDocs);
+               }
+               return !entry.isDocs;
+            });
 
-            var name = document.createElement('div');
-            name.className = 'truncate text-sm font-medium';
-            name.textContent = entry.name;
+            if (recent.length > 0) {
+               appendGroupHeader(strings.searchRecent || 'Recent', true);
+               recent.forEach(function (entry) {
+                  appendOption(entry, optionCount++, '');
+               });
+            }
 
-            var section = document.createElement('div');
-            section.className = 'truncate text-xs text-ink-faint';
-            section.textContent = entry.section;
+            if (activeScope === 'docs') {
+               var docsQuickStarts = [
+                  { name: 'Getting Started', url: '/docs/' + searchConfig.lang + '/introduction/getting-started', section: strings.docsLabel || 'Docs', isDocs: true },
+                  { name: 'Quickstart', url: '/docs/' + searchConfig.lang + '/introduction/quickstart', section: strings.docsLabel || 'Docs', isDocs: true },
+                  { name: 'OpenTelemetry', url: '/docs/' + searchConfig.lang + '/telemetry/open-telemetry', section: strings.docsLabel || 'Docs', isDocs: true },
+                  { name: 'Terraform Provider', url: '/docs/' + searchConfig.lang + '/terraform/quick-start', section: strings.docsLabel || 'Docs', isDocs: true }
+               ];
+               appendGroupHeader(strings.searchQuickStarts || 'Quick starts', false);
+               docsQuickStarts.forEach(function (entry) {
+                  appendOption(entry, optionCount++, '');
+               });
+            } else {
+               var quickStarts = quickStartsForScope();
+               if (quickStarts.length > 0) {
+                  appendGroupHeader(strings.searchQuickStarts || 'Quick starts', false);
+                  quickStarts.forEach(function (entry) {
+                     appendOption(entry, optionCount++, '');
+                  });
+               }
+            }
+         } else {
+            var refHits = matchesReference(query);
+            var docsHits = (activeScope === 'all' || activeScope === 'docs')
+               && docsAnswer && docsAnswer.query === query
+               ? docsAnswer.results.slice(0, activeScope === 'docs' ? 12 : 5)
+               : [];
 
-            item.appendChild(name);
-            item.appendChild(section);
-            results.appendChild(item);
-         });
+            if (refHits.length > 0) {
+               if (docsHits.length > 0) {
+                  appendGroupHeader(strings.resourcesLabel || 'API Reference', false);
+               }
+               refHits.forEach(function (entry) {
+                  appendOption(entry, optionCount++, query);
+               });
+            }
+
+            if (docsHits.length > 0) {
+               appendGroupHeader(strings.searchDocsResults || 'Documentation', false);
+               docsHits.forEach(function (entry) {
+                  appendOption(entry, optionCount++, query);
+               });
+            } else if (activeScope === 'docs' && docsLoadingFor === query) {
+               var pending = document.createElement('li');
+               pending.setAttribute('role', 'presentation');
+               pending.className = 'px-4 py-6 text-center text-sm text-ink-subtle';
+               pending.textContent = strings.searchSearchingDocs || 'Searching documentation...';
+               results.appendChild(pending);
+               if (empty) {
+                  empty.classList.add('hidden');
+               }
+               setActive(-1);
+               return;
+            }
+         }
 
          if (empty) {
-            empty.classList.toggle('hidden', found.length > 0);
+            empty.classList.toggle('hidden', optionCount > 0);
          }
 
          setActive(0);
       }
 
-      function go(slug) {
-         window.location.href = '/reference/' + searchConfig.lang + '/' + slug;
+      function navigateFromOption(option) {
+         if (!option || !option.dataset.url) {
+            return;
+         }
+         saveRecent({
+            name: option.dataset.name || '',
+            url: option.dataset.url,
+            section: option.dataset.section || '',
+            apiPath: option.dataset.apiPath || '',
+            isDocs: option.dataset.isDocs === 'true'
+         });
+         window.location.href = option.dataset.url;
+      }
+
+      function setScope(nextScope) {
+         activeScope = nextScope || 'all';
+         if (filtersContainer) {
+            Array.prototype.forEach.call(filtersContainer.querySelectorAll('[data-search-scope]'), function (btn) {
+               var selected = btn.getAttribute('data-search-scope') === activeScope;
+               btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+               btn.classList.toggle('is-active', selected);
+            });
+         }
+         render(input.value);
+         if (input.value.trim() && (activeScope === 'all' || activeScope === 'docs') && (!docsAnswer || docsAnswer.query !== input.value)) {
+            askDocsServer(input.value);
+         }
       }
 
       function open() {
@@ -835,7 +1188,8 @@
          dialog.classList.remove('hidden');
          document.body.style.overflow = 'hidden';
          input.value = '';
-         render('');
+         updateClearButton();
+         setScope('all');
          input.focus();
       }
 
@@ -859,15 +1213,55 @@
          button.addEventListener('click', shut);
       });
 
+      if (clearBtn) {
+         clearBtn.addEventListener('click', function () {
+            input.value = '';
+            updateClearButton();
+            docsSequence++;
+            docsLoadingFor = null;
+            window.clearTimeout(docsTimer);
+            render('');
+            input.focus();
+         });
+      }
+
+      if (filtersContainer) {
+         filtersContainer.addEventListener('click', function (event) {
+            var btn = event.target && event.target.closest ? event.target.closest('[data-search-scope]') : null;
+            if (btn) {
+               setScope(btn.getAttribute('data-search-scope'));
+               input.focus();
+            }
+         });
+      }
+
       input.addEventListener('input', function () {
-         render(input.value);
+         var rawQuery = input.value;
+         updateClearButton();
+         render(rawQuery);
+         if (rawQuery.trim() && (activeScope === 'all' || activeScope === 'docs')) {
+            askDocsServer(rawQuery);
+         } else {
+            docsSequence++;
+            docsLoadingFor = null;
+            window.clearTimeout(docsTimer);
+         }
       });
 
       results.addEventListener('click', function (event) {
+         var clearRecentBtn = event.target && event.target.closest ? event.target.closest('[data-clear-recent]') : null;
+         if (clearRecentBtn) {
+            event.preventDefault();
+            clearRecent();
+            render(input.value);
+            input.focus();
+            return;
+         }
+
          var option = event.target.closest ? event.target.closest('[role="option"]') : null;
 
          if (option) {
-            go(option.dataset.slug);
+            navigateFromOption(option);
          }
       });
 
@@ -892,7 +1286,7 @@
             var option = results.querySelectorAll('[role="option"]')[active];
             if (option) {
                event.preventDefault();
-               go(option.dataset.slug);
+               navigateFromOption(option);
             }
          } else if (event.key === 'Escape') {
             event.preventDefault();

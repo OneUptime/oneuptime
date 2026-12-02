@@ -100,7 +100,13 @@
     "toggleWrap": "切換自動換行",
     "linkCopied": "連結已複製",
     "zoomImage": "點擊放大圖片",
-    "closePreview": "關閉圖片預覽"
+    "closePreview": "關閉圖片預覽",
+    "searchFilterAll": "全部",
+    "searchFilterLabel": "篩選搜尋範圍",
+    "searchRecent": "最近",
+    "searchClearRecent": "清除",
+    "searchQuickStarts": "熱門入口",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "快速入門",

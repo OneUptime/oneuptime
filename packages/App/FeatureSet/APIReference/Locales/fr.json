@@ -78,7 +78,15 @@
     "copyLinkToSection": "Lien vers",
     "requestTab": "Requête",
     "codeLanguageTabsAria": "Exemples de code par langage",
-    "typeHierarchyAria": "Hiérarchie des types"
+    "typeHierarchyAria": "Hiérarchie des types",
+    "searchClear": "Effacer la recherche",
+    "searchFilterAll": "Tout",
+    "searchFilterLabel": "Filtrer la portée de recherche",
+    "searchRecent": "Récents",
+    "searchClearRecent": "Effacer",
+    "searchQuickStarts": "Démarrages rapides",
+    "searchDocsResults": "Documentation",
+    "searchSearchingDocs": "Recherche dans la documentation..."
   },
   "pages": {
     "introduction": {

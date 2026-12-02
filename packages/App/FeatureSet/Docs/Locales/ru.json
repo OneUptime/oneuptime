@@ -100,7 +100,13 @@
     "toggleWrap": "Переключить перенос строк",
     "linkCopied": "Ссылка скопирована",
     "zoomImage": "Нажмите, чтобы увеличить изображение",
-    "closePreview": "Закрыть просмотр"
+    "closePreview": "Закрыть просмотр",
+    "searchFilterAll": "Все",
+    "searchFilterLabel": "Фильтр области поиска",
+    "searchRecent": "Недавние",
+    "searchClearRecent": "Очистить",
+    "searchQuickStarts": "Популярные разделы",
+    "searchApiBadge": "API"
   },
   "navSections": {
     "Get Started": "Начало работы",

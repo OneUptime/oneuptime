@@ -78,7 +78,15 @@
     "copyLinkToSection": "링크:",
     "requestTab": "요청",
     "codeLanguageTabsAria": "언어별 코드 예제",
-    "typeHierarchyAria": "유형 계층 구조"
+    "typeHierarchyAria": "유형 계층 구조",
+    "searchClear": "검색 지우기",
+    "searchFilterAll": "전체",
+    "searchFilterLabel": "검색 범위 필터",
+    "searchRecent": "최근",
+    "searchClearRecent": "지우기",
+    "searchQuickStarts": "빠른 시작",
+    "searchDocsResults": "문서",
+    "searchSearchingDocs": "문서 검색 중..."
   },
   "pages": {
     "introduction": {

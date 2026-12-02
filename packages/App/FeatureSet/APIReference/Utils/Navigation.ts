@@ -317,29 +317,40 @@ export interface ReferenceSearchEntry {
   name: string;
   slug: string;
   section: string;
+  sectionId: string;
   description: string;
+  apiPath?: string;
 }
 
 /**
  * Flat list the command palette filters over. Every entry carries the section
- * it came from so a result can say whether "Monitor" is a resource or a guide.
+ * it came from so a result can say whether "Monitor" is a resource or a guide,
+ * plus `sectionId` for category filter pills and `apiPath` for endpoint lookup.
  */
 export function buildSearchIndex(
   sections: Array<ReferenceNavSection>,
+  apiPathBySlug?: Record<string, string>,
 ): Array<ReferenceSearchEntry> {
   const entries: Array<ReferenceSearchEntry> = [];
 
   for (const section of sections) {
     for (const group of section.groups) {
       for (const item of group.items) {
-        entries.push({
+        const entry: ReferenceSearchEntry = {
           name: item.name,
           slug: item.slug,
           section: group.title
             ? `${section.title} · ${group.title}`
             : section.title,
+          sectionId: section.id,
           description: item.description || "",
-        });
+        };
+
+        if (section.id === RESOURCES_SECTION_ID) {
+          entry.apiPath = apiPathBySlug?.[item.slug] || `/api/${item.slug}`;
+        }
+
+        entries.push(entry);
       }
     }
   }

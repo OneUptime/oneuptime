@@ -312,4 +312,15 @@ describe("Docs landmarks, accessibility, and navigation regressions (#11967)", (
     expect(scripts).toContain("data-quicklaunch");
     expect(scripts).toContain("docs-lightbox");
   });
+
+  it("renders scope filter pills and wires recent searches + cross-site API Reference hits in Cmd+K (#11970)", async () => {
+    const html: string = await renderDocsTemplate("Index.ejs", "en");
+
+    expect(html).toContain('id="search-filters"');
+    expect(html).toContain('data-search-scope="all"');
+    expect(html).toContain('data-search-scope="docs"');
+    expect(html).toContain('data-search-scope="api"');
+    expect(html).toContain("oneuptime-docs-recent-searches");
+    expect(html).toContain("/reference/search-index/");
+  });
 });

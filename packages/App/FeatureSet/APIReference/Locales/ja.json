@@ -78,7 +78,15 @@
     "copyLinkToSection": "リンク:",
     "requestTab": "リクエスト",
     "codeLanguageTabsAria": "言語別のコード例",
-    "typeHierarchyAria": "型の階層"
+    "typeHierarchyAria": "型の階層",
+    "searchClear": "検索をクリア",
+    "searchFilterAll": "すべて",
+    "searchFilterLabel": "検索範囲を絞り込む",
+    "searchRecent": "最近",
+    "searchClearRecent": "クリア",
+    "searchQuickStarts": "クイックスタート",
+    "searchDocsResults": "ドキュメント",
+    "searchSearchingDocs": "ドキュメントを検索中..."
   },
   "pages": {
     "introduction": {

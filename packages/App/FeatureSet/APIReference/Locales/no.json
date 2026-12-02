@@ -78,7 +78,15 @@
     "copyLinkToSection": "Lenke til",
     "requestTab": "Forespørsel",
     "codeLanguageTabsAria": "Kodeeksempler etter språk",
-    "typeHierarchyAria": "Typehierarki"
+    "typeHierarchyAria": "Typehierarki",
+    "searchClear": "Tøm søk",
+    "searchFilterAll": "Alle",
+    "searchFilterLabel": "Filtrer søkeområde",
+    "searchRecent": "Nylige",
+    "searchClearRecent": "Tøm",
+    "searchQuickStarts": "Hurtigstarter",
+    "searchDocsResults": "Dokumentasjon",
+    "searchSearchingDocs": "Søker i dokumentasjon..."
   },
   "pages": {
     "introduction": {
