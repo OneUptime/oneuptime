@@ -70832,6 +70832,13 @@
   "The installed license leaves SCIM provisioning out, so your identity provider's SCIM requests are refused and it cannot provision or deprovision users. Nothing configured here is deleted: activate a license that includes SCIM in the Admin Dashboard and everything resumes as configured.": "已安装的许可证不包含 SCIM 预配，因此您的身份提供商发出的 SCIM 请求会被拒绝，它也无法预配或取消预配用户。此处配置的内容不会被删除：在管理员仪表板中激活包含 SCIM 的许可证后，一切都会按配置恢复。",
   "You can still reset a SCIM bearer token.": "您仍然可以重置 SCIM Bearer 令牌。",
   "Without a valid Enterprise license this configuration is read-only and SCIM requests are refused, but resetting a bearer token is always allowed, because it can only tighten security. SCIM requests are accepted again as soon as a license is activated, so if a token has leaked, use Reset Bearer Token now to replace it, then give the new token to your identity provider.": "没有有效的 Enterprise 许可证时，此配置为只读，SCIM 请求也会被拒绝，但始终可以重置 Bearer 令牌，因为这只会加强安全性。许可证一旦激活，SCIM 请求会立即重新被接受，因此如果令牌已泄露，请现在就使用“重置 Bearer 令牌”替换它，然后将新令牌提供给您的身份提供商。",
+  "An approval step has no active approvers yet: public notes that reach it will wait until someone joins its teams, accepts their invitation, or is added.": "某个审批步骤目前还没有活跃审批人：到达该步骤的公开备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。",
+  "No active approvers are on the first step yet: this note will wait until someone joins its teams, accepts their invitation, or is added.": "第一步目前还没有活跃审批人：此备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。",
+  "No active approvers yet": "尚无活跃审批人",
+  "Nobody else on this step can approve this note, because everyone on it sent or already approved it. A Project Admin can add another approver in Settings > Public Note Approval.": "此步骤中没有其他人可以批准此备注，因为该步骤的所有人都已提交或已批准过它。项目管理员可以在“设置 > 公开备注审批”中添加其他审批人。",
+  "Nobody in this step is an active project member yet, so nobody was notified. Notes wait until someone joins its teams, accepts their invitation, or is added in Settings > Public Note Approval.": "此步骤中目前没有活跃项目成员，因此无人收到通知。备注将等待有人加入其团队、接受邀请或在“设置 > 公开备注审批”中添加审批人。",
+  "Nobody in this step is an active project member yet. Notes that reach it will wait until someone joins its teams, accepts their invitation, or is added.": "此步骤中目前没有活跃项目成员。到达该步骤的备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。",
+  "{{count}} approval steps have no active approvers yet: public notes that reach them will wait until someone joins their teams, accepts their invitation, or is added.": "有 {{count}} 个审批步骤目前还没有活跃审批人：到达这些步骤的公开备注将一直等待，直到有人加入其团队、接受邀请或被添加为审批人。",
   "The Database Agent of {{server}} reads every database its login can read": "{{server}} 的 Database Agent 读取其登录账号可读的所有数据库",
   "The database on that server to read. Leave empty to watch every database its login can read.": "要在该服务器上读取的数据库。留空以监控其登录账号可读的所有数据库。"
 }

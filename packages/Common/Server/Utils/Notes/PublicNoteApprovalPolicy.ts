@@ -15,6 +15,7 @@ import ProjectService from "../../Services/ProjectService";
 import PublicNoteApprovalStepService from "../../Services/PublicNoteApprovalStepService";
 import TeamMemberService from "../../Services/TeamMemberService";
 import QueryHelper from "../../Types/Database/QueryHelper";
+import ProjectMembership from "../TeamMember/ProjectMembership";
 import CaptureSpan from "../Telemetry/CaptureSpan";
 
 /*
@@ -58,6 +59,13 @@ export const PublicNoteApprovalPolicyMessages: {
 export interface PublicNoteApprovalPolicyRead {
   isRequired: boolean;
   steps: Array<PublicNoteApprovalStepRule>;
+}
+
+export interface PublicNoteApprovalStepMembership {
+  // Directly named approver user IDs (lower-cased) who hold an accepted project membership.
+  acceptedUserIds: Set<string>;
+  // Accepted member user IDs of each team named by the steps, keyed by team ID.
+  teamMembers: Record<string, Array<string>>;
 }
 
 export default class PublicNoteApprovalPolicy {
@@ -239,6 +247,55 @@ export default class PublicNoteApprovalPolicy {
     }
 
     return byTeam;
+  }
+
+  /*
+   * Who of the people and teams named by `steps` are active (accepted)
+   * members of `projectId` right now: at most two batched reads for every
+   * step at once. Used to tell settings, the composer and waiting notes when
+   * a step currently has nobody who can approve (an empty team, pending
+   * invitations, or former members).
+   */
+  @CaptureSpan()
+  public static async getStepMembership(data: {
+    projectId: ObjectID;
+    steps: ReadonlyArray<PublicNoteApprovalStepRule>;
+  }): Promise<PublicNoteApprovalStepMembership> {
+    const userIds: Array<string> = Array.from(
+      new Set<string>(
+        data.steps.flatMap((step: PublicNoteApprovalStepRule) => {
+          return step.userIds;
+        }),
+      ),
+    ).filter(Boolean);
+
+    const teamIds: Array<string> = Array.from(
+      new Set<string>(
+        data.steps.flatMap((step: PublicNoteApprovalStepRule) => {
+          return step.teamIds;
+        }),
+      ),
+    ).filter(Boolean);
+
+    const [acceptedUserIds, teamMembers]: [
+      Set<string>,
+      Record<string, Array<string>>,
+    ] = await Promise.all([
+      userIds.length > 0
+        ? ProjectMembership.getMemberUserIds({
+            projectId: data.projectId,
+            userIds,
+          })
+        : Promise.resolve(new Set<string>()),
+      teamIds.length > 0
+        ? this.getTeamMemberIds({
+            projectId: data.projectId,
+            teamIds,
+          })
+        : Promise.resolve({}),
+    ]);
+
+    return { acceptedUserIds, teamMembers };
   }
 
   /*

@@ -21,16 +21,49 @@ it, so it never holds a release back.
 Until a maintainer has done the setup below, the job is skipped with the notice
 "Upbound Marketplace skipped", naming the secrets that are not set.
 
-## Before you set it up
+## What is on Upbound
 
-Pushing to `xpkg.upbound.io` needs an Upbound organization and a robot account.
-Upbound's docs name no cost for a public repository, but in November 2026
-Upbound's pricing page listed no free plan; the cheapest was Standard, from
-$1,000 a month. Check what the organization costs before you create it. If it
-needs a paid plan, leave the secrets unset: the release keeps publishing to
-GHCR and Docker Hub, and the docs keep installing from GHCR.
+Set up on 1 December 2026 ([History](#history)):
 
-## One-time setup (a maintainer)
+| What           | Where and how                                                                                                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Organization   | `oneuptime` ("OneUptime"), on Upbound's free Community plan. Its one admin signs in at [accounts.upbound.io](https://accounts.upbound.io) with GitHub, as `simlarsen`.                                              |
+| Repository     | `xpkg.upbound.io/oneuptime/provider-oneuptime`: public, published on the Marketplace, listing tier Community. Managed at `https://marketplace.upbound.io/manage/oneuptime/repositories/provider-oneuptime/details`. |
+| Listing        | `https://marketplace.upbound.io/providers/oneuptime/provider-oneuptime/`, since v18.2.0.                                                                                                                            |
+| Team           | `crossplane-provider-release`, with Write on the repository.                                                                                                                                                        |
+| Robot          | `oneuptime`, in that team, with the token `githubpublishing`.                                                                                                                                                       |
+| GitHub secrets | `UPBOUND_ROBOT_ACCESS_ID` (the token's access ID) and `UPBOUND_ROBOT_TOKEN`, on `OneUptime/oneuptime`.                                                                                                              |
+
+The Community plan costs nothing and allows unlimited public repositories
+(Upbound's pricing page, December 2026); the paid plans start at Standard, from
+$1,000 a month. Upbound's console offers "free credits" on every page:
+accepting them starts a 90-day trial of a paid plan, and charges apply once it
+ends or the credits run out. The listing needs none of it, so leave the offer
+alone unless OneUptime decides to pay for Upbound.
+
+## Keeping it running
+
+- **Rotate the token.** On the robot `oneuptime`'s page
+  (`https://accounts.upbound.io/o/oneuptime/robots`, then the robot), create a
+  token. Its access ID and token are shown once, so set both secrets from it
+  straight away (step 5 below), and delete the old token once the next
+  release's Upbound job has passed. The robots list's **Tokens** column can
+  read 0 while the robot has a token: open the robot to see its tokens.
+- **Give another maintainer access.** The organization has one admin. Invite
+  another maintainer as an admin in the organization's **Users** settings, so
+  the listing does not depend on one person's sign-in.
+- **After each release,** do what [Check that it worked](#check-that-it-worked)
+  says.
+- **Stop publishing to Upbound** by deleting the two secrets: the job is then
+  skipped with its notice. The repository and its versions stay on Upbound
+  until someone deletes them in the repository's **Settings**.
+
+## Setting it up from scratch (a maintainer)
+
+This was done on 1 December 2026. Do it again only if the organization is ever
+rebuilt, and check what Upbound's plans cost first: the release does not need a
+paid one. Until the two secrets are set, the release keeps publishing to GHCR
+and Docker Hub, and the docs keep installing from GHCR.
 
 1. Create the Upbound organization `oneuptime` at
    [accounts.upbound.io](https://accounts.upbound.io). The job pushes to
@@ -63,8 +96,11 @@ GHCR and Docker Hub, and the docs keep installing from GHCR.
    ```
 
    A personal API token does not work: `xpkg.upbound.io` answers it with 401.
+
 5. Set the two repository secrets the job reads. Each command asks for the
-   value, so it stays out of your shell history:
+   value, so it stays out of your shell history. Run them in a terminal that
+   can ask: without one (in a script, or a tool that only captures output),
+   `gh secret set` reads the value from standard input instead.
 
    ```bash
    gh secret set UPBOUND_ROBOT_ACCESS_ID --repo OneUptime/oneuptime
@@ -155,11 +191,15 @@ After each release:
     --certificate-oidc-issuer https://token.actions.githubusercontent.com
   ```
 
-Once the listing is live, name it in the docs' **Install the provider** section,
-in all 17 languages (`packages/App/FeatureSet/Docs/Content/<lang>/crossplane/index.md`;
+The docs' **Install the provider** section names the copy on Upbound and links
+the listing, in all 17 languages
+(`packages/App/FeatureSet/Docs/Content/<lang>/crossplane/index.md`;
 `CrossplaneDocsTranslations.test.ts` checks every translation against English).
-Keep GHCR as the package the docs install. `CrossplaneDocsFacts.test.ts` holds
-the pages to the repositories they name, so add the Upbound one there.
+GHCR stays the package the docs install. `CrossplaneDocsFacts.test.ts` holds the
+pages to the repositories the release publishes to, and the listing they link to
+the repository the Upbound job copies to. If the organization or repository on
+Upbound is ever renamed, change the job's `--repository`, that line of the docs
+and the test together.
 
 ## When the job fails
 
@@ -193,3 +233,33 @@ re-run the job.
 
 To stop publishing to Upbound, delete the two secrets. The job is then skipped
 with its notice again.
+
+## History
+
+Add a row for every change to the organization, the repository, its listing or
+the robot's tokens.
+
+| Date       | What happened                                                                                                                                                                                             | Who                                      |
+| ---------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| 2026-12-01 | Upbound account made by signing in with GitHub (`simlarsen`), Upbound's Terms of Service accepted; it made the organization `oneuptime` on the Community plan                                             | Maintainer                               |
+| 2026-12-01 | Repository `provider-oneuptime` made public; its Marketplace listing published (Upbound Marketplace Terms of Service accepted); team `crossplane-provider-release` made and given Write on the repository | Claude Code, in the maintainer's browser |
+| 2026-12-01 | Robot `oneuptime` made with the token `githubpublishing`; `UPBOUND_ROBOT_ACCESS_ID` and `UPBOUND_ROBOT_TOKEN` set on `OneUptime/oneuptime` from that token                                                | Maintainer                               |
+| 2026-12-01 | Robot `oneuptime` added to the team `crossplane-provider-release`                                                                                                                                         | Claude Code, in the maintainer's browser |
+| 2026-12-02 | 18.2.0 published `v18.2.0` (`sha256:04e1d61a…`), the first version on Upbound: the listing went live with the placeholder icon                                                                            | Release run                              |
+| 2026-12-02 | #11946: every release from the next one on adds OneUptime's icon to its copy                                                                                                                              | Pull request                             |
+
+## Notes for agents driving the browser
+
+- Work in the maintainer's own signed-in Upbound session. Never make Upbound
+  accounts or organizations without the maintainer's go-ahead, and never fill
+  in, read or copy a robot token: it is shown once, on the robot's page, right
+  after it is made, so leave that page to the maintainer. Ask before accepting
+  any terms.
+- Never click **Claim your free credits today** or **Upgrade to Standard**: they
+  start a paid plan's trial.
+- Repository settings live under `https://marketplace.upbound.io/manage/oneuptime/`,
+  and the organization's teams, robots and users under
+  `https://accounts.upbound.io/o/oneuptime/`. A team gets its permission on a
+  repository from the repository's **Permissions** tab, not from the team's page.
+- If clicks or screenshots stop working in a tab, often after a form was
+  filled, open the page in a new tab.

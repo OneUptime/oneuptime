@@ -848,19 +848,20 @@ describe("the keyboard moves over headings and the products on screen", () => {
 
 describe("search ignores folding", () => {
   test.each([
-    ["k8s", "Kubernetes"],
-    ["RUM", "Real User Monitoring"],
-    ["syslog", "Logs"],
-    ["users", "Users"],
-    ["docker", "Docker"],
+    ["k8s", "Kubernetes", ["Kubernetes"]],
+    ["RUM", "Real User Monitoring", ["Real User Monitoring"]],
+    ["syslog", "Logs", ["Logs"]],
+    // Singular/plural matching also finds Real User Monitoring, ranked after Users.
+    ["users", "Users", ["Users", "Real User Monitoring"]],
+    ["docker", "Docker", ["Docker"]],
   ])(
-    "%j finds %s, though its category is folded",
-    (query: string, title: string) => {
+    "%j finds %s first, though its category is folded",
+    (query: string, title: string, expectedTitles: Array<string>) => {
       renderMenu();
 
       queryFor(query);
 
-      expect(productTitles()).toEqual([title]);
+      expect(productTitles()).toEqual(expectedTitles);
       expect(cursorText()).toBe(title);
     },
   );
