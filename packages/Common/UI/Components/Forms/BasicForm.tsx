@@ -1632,11 +1632,20 @@ const BasicForm: ForwardRefExoticComponent<any> = forwardRef(
                               total: translator.formatNumber(formSteps.length),
                             },
                           )}
-                          <span className="text-sm font-semibold text-gray-900">
-                            {activeStep.isTitleProductName
-                              ? activeStep.title
-                              : translateString(activeStep.title) ??
-                                activeStep.title}
+                          {/*
+                           * The active step's title is already visible in the
+                           * pill strip right below; keep it screen-reader-only
+                           * here so the live status region announces the step
+                           * change without duplicating the title visibly on
+                           * phones or creating a second exact text match.
+                           */}
+                          <span className="sr-only">
+                            {`: ${
+                              activeStep.isTitleProductName
+                                ? activeStep.title
+                                : translateString(activeStep.title) ??
+                                  activeStep.title
+                            }`}
                           </span>
                         </p>
                       </div>

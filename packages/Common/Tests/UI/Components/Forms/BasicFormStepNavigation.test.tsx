@@ -446,9 +446,12 @@ describe("BasicForm step navigation", () => {
       "50%",
     );
 
-    // Only one [aria-current="step"] and one "Confirmation" label exist in the DOM.
+    // Only one [aria-current="step"] and one exact label per step (active or inactive) exist in the DOM.
     expect(container.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
-    expect(screen.getAllByText("Confirmation")).toHaveLength(1);
+    expect(screen.getAllByText("Details", { exact: true })).toHaveLength(1);
+    expect(screen.getAllByText("Confirmation", { exact: true })).toHaveLength(
+      1,
+    );
 
     // On Step 1: Details is active (aria-current="step"), Confirmation is not a button.
     const activePill: HTMLElement = screen.getByTestId("form-step-details");
