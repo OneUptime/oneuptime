@@ -71063,5 +71063,6 @@
   "This AI insight": "この AI インサイト",
   "Updating {{completed}} of {{total}}…": "{{total}} 件中 {{completed}} 件を更新中…",
   "Which open AI insights need attention first, and what is their impact?": "最初に対応すべき未対応の AI インサイトはどれで、影響はどの程度ですか？",
-  "Which services have the most open AI insights in the last 7 days?": "過去 7 日間で未対応の AI インサイトが最も多いサービスはどれですか？"
+  "Which services have the most open AI insights in the last 7 days?": "過去 7 日間で未対応の AI インサイトが最も多いサービスはどれですか？",
+  "Change severity: {{severity}}": "重大度を変更: {{severity}}"
 }

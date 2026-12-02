@@ -5,7 +5,9 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import Pill from "Common/UI/Components/Pill/Pill";
 import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
 import API from "Common/UI/Utils/API/API";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import { isRecordNameAsWritten } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import React, {
@@ -41,6 +43,7 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
   props: EventSeverityPickerProps,
 ): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const translateLabel: (label: string) => string = (label: string): string => {
     return translateString(label) || label;
   };
@@ -158,7 +161,15 @@ const EventSeverityPicker: FunctionComponent<EventSeverityPickerProps> = (
         data-testid="event-severity-picker-trigger"
         aria-haspopup="listbox"
         aria-expanded={isOpen}
-        aria-label={`${translateLabel("Change severity")}: ${severityDisplayName}`}
+        /*
+         * One sentence with the severity in it, so each language puts the
+         * name where it reads, with its own punctuation, not after
+         * English's colon (#12092).
+         */
+        aria-label={translator.translateTemplate(
+          "Change severity: {{severity}}",
+          { severity: severityDisplayName },
+        )}
         title={translateLabel("Change severity")}
         disabled={isDisabled}
         onClick={() => {

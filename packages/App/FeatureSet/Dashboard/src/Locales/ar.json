@@ -71063,5 +71063,6 @@
   "This AI insight": "رؤية الذكاء الاصطناعي هذه",
   "Updating {{completed}} of {{total}}…": "جارٍ تحديث {{completed}} من {{total}}…",
   "Which open AI insights need attention first, and what is their impact?": "ما رؤى الذكاء الاصطناعي المفتوحة التي تحتاج إلى اهتمام أولاً وما تأثيرها؟",
-  "Which services have the most open AI insights in the last 7 days?": "ما الخدمات التي لديها أكبر عدد من رؤى الذكاء الاصطناعي المفتوحة خلال آخر 7 أيام؟"
+  "Which services have the most open AI insights in the last 7 days?": "ما الخدمات التي لديها أكبر عدد من رؤى الذكاء الاصطناعي المفتوحة خلال آخر 7 أيام؟",
+  "Change severity: {{severity}}": "تغيير الخطورة: {{severity}}"
 }

@@ -71063,5 +71063,6 @@
   "This AI insight": "此 AI 洞察",
   "Updating {{completed}} of {{total}}…": "正在更新第 {{completed}} / {{total}} 项…",
   "Which open AI insights need attention first, and what is their impact?": "哪些未关闭的 AI 洞察需要优先关注，它们的影响是什么？",
-  "Which services have the most open AI insights in the last 7 days?": "过去 7 天中哪些服务的未关闭 AI 洞察最多？"
+  "Which services have the most open AI insights in the last 7 days?": "过去 7 天中哪些服务的未关闭 AI 洞察最多？",
+  "Change severity: {{severity}}": "更改严重级别：{{severity}}"
 }
