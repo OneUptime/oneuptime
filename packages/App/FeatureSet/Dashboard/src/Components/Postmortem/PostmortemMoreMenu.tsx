@@ -17,7 +17,7 @@ export const POSTMORTEM_MORE_OPTIONS: string = translationKey(
 );
 
 export interface ComponentProps {
-  // The gate of writing the postmortem: what Edit Postmortem Note takes.
+  // The gate of writing the postmortem: what changing its words takes.
   writeGate: PermissionGateResult;
   hasTemplates: boolean;
   isAiOffered: boolean;
@@ -60,12 +60,14 @@ export const hasPostmortemMoreMenuItems: (data: {
 };
 
 /*
- * The ⋯ beside Edit Postmortem Note on a written postmortem: Apply Template,
- * once the project has a template, and Generate with AI, while AI is on.
- * Both replace the note - in the editor, saved only on Save Changes - which
- * a written postmortem rarely needs, so they are folded away rather than
- * buttons of their own. Locked, with the reason, for someone who may not
- * edit the postmortem, as Edit is.
+ * A postmortem's ⋯. On an incident's, written together on its page
+ * (#12072): Insert Incident Timeline, Apply Template once the project has
+ * a template and Generate with AI while AI is on - the two replace what it
+ * says, after asking, which a written postmortem rarely needs, so they are
+ * folded away - and Copy and Download as Markdown, for anyone who reads
+ * it. On an episode's, beside Edit Postmortem: Apply Template and Generate
+ * with AI, which open its editor. Locked, with the reason, for someone who
+ * may not write the postmortem.
  */
 const PostmortemMoreMenu: FunctionComponent<ComponentProps> = (
   props: ComponentProps,

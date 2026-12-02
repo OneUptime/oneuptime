@@ -70987,7 +70987,6 @@
   "A big section heading.": "大號章節標題。",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "對事件事後分析的評論（針對其中部分文字或整篇內容）及其回覆：作為一個整體解決的討論串。",
   "A line between parts.": "分隔各部分的線條。",
-  "A list of points.": "要點清單。",
   "A section heading.": "章節標題。",
   "A small heading.": "小標題。",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "每當大家停止編輯事後分析時，都會保留一個版本。為版本命名並儲存，以便日後查找。",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "新增 {{count}} 行",
   "{{count}} lines added_one": "新增 {{count}} 行",
   "{{count}} lines removed": "刪除 {{count}} 行",
-  "{{count}} lines removed_one": "刪除 {{count}} 行"
+  "{{count}} lines removed_one": "刪除 {{count}} 行",
+  "Points, each on a line of its own.": "要點，每條單獨一行。"
 }

@@ -70987,7 +70987,6 @@
   "A big section heading.": "En stor seksjonsoverskrift.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "En kommentar til etteranalysen av en hendelse, til ord i den eller til hele etteranalysen, og svarene på den: en tråd som løses samlet.",
   "A line between parts.": "En linje mellom deler.",
-  "A list of points.": "En liste med punkter.",
   "A section heading.": "En seksjonsoverskrift.",
   "A small heading.": "En liten overskrift.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "Det lagres en versjon hver gang folk slutter å redigere etteranalysen. Lagre en med navn for å finne den igjen.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "{{count}} linjer lagt til",
   "{{count}} lines added_one": "{{count}} linje lagt til",
   "{{count}} lines removed": "{{count}} linjer fjernet",
-  "{{count}} lines removed_one": "{{count}} linje fjernet"
+  "{{count}} lines removed_one": "{{count}} linje fjernet",
+  "Points, each on a line of its own.": "Punkter, hvert på sin egen linje."
 }

@@ -70987,7 +70987,6 @@
   "A big section heading.": "Крупный заголовок раздела.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "Комментарий к постмортему инцидента — к отдельным словам или ко всему тексту — и ответы на него: обсуждение, которое отмечается решённым целиком.",
   "A line between parts.": "Линия между частями.",
-  "A list of points.": "Список пунктов.",
   "A section heading.": "Заголовок раздела.",
   "A small heading.": "Небольшой заголовок.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "Версия сохраняется каждый раз, когда все перестают редактировать постмортем. Сохраните версию с названием, чтобы потом легко её найти.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "Добавлено строк: {{count}}",
   "{{count}} lines added_one": "Добавлена {{count}} строка",
   "{{count}} lines removed": "Удалено строк: {{count}}",
-  "{{count}} lines removed_one": "Удалена {{count}} строка"
+  "{{count}} lines removed_one": "Удалена {{count}} строка",
+  "Points, each on a line of its own.": "Пункты, каждый на отдельной строке."
 }

@@ -70987,7 +70987,6 @@
   "A big section heading.": "Een grote sectiekop.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "Een opmerking bij de postmortem van een incident, bij woorden eruit of bij het geheel, en de antwoorden erop: een discussie die als geheel wordt opgelost.",
   "A line between parts.": "Een lijn tussen onderdelen.",
-  "A list of points.": "Een lijst met punten.",
   "A section heading.": "Een sectiekop.",
   "A small heading.": "Een kleine kop.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "Er wordt een versie bewaard telkens wanneer mensen stoppen met het bewerken van de postmortem. Sla er een op met een naam om die terug te vinden.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "{{count}} regels toegevoegd",
   "{{count}} lines added_one": "{{count}} regel toegevoegd",
   "{{count}} lines removed": "{{count}} regels verwijderd",
-  "{{count}} lines removed_one": "{{count}} regel verwijderd"
+  "{{count}} lines removed_one": "{{count}} regel verwijderd",
+  "Points, each on a line of its own.": "Punten, elk op een eigen regel."
 }

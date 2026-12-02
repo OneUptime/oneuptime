@@ -442,7 +442,7 @@ export class Service extends ProjectReferencesService<Model> {
 
       if (isSomeoneElses) {
         throw new NotAuthorizedException(
-          "Only the person who wrote this comment, or a project owner or admin, can delete it. Resolve the thread instead.",
+          "Only the person who wrote this comment, or a Project Owner or Project Admin, can delete it. Resolve the thread instead.",
         );
       }
     }

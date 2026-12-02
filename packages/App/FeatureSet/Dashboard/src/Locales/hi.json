@@ -70987,7 +70987,6 @@
   "A big section heading.": "किसी अनुभाग का बड़ा शीर्षक।",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "किसी घटना के पोस्टमॉर्टम पर टिप्पणी, उसके कुछ शब्दों पर या पूरे पोस्टमॉर्टम पर, और उसके जवाब: एक थ्रेड, जिसे एक साथ सुलझाया जाता है।",
   "A line between parts.": "हिस्सों के बीच एक रेखा।",
-  "A list of points.": "बिंदुओं की सूची।",
   "A section heading.": "अनुभाग का शीर्षक।",
   "A small heading.": "छोटा शीर्षक।",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "जब भी लोग पोस्टमॉर्टम का संपादन रोकते हैं, एक संस्करण रखा जाता है। किसी संस्करण को नाम देकर सहेजें, ताकि वह फिर से आसानी से मिल जाए।",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "{{count}} पंक्तियाँ जोड़ी गईं",
   "{{count}} lines added_one": "{{count}} पंक्ति जोड़ी गई",
   "{{count}} lines removed": "{{count}} पंक्तियाँ हटाई गईं",
-  "{{count}} lines removed_one": "{{count}} पंक्ति हटाई गई"
+  "{{count}} lines removed_one": "{{count}} पंक्ति हटाई गई",
+  "Points, each on a line of its own.": "बिंदु, हर एक अपनी अलग पंक्ति में।"
 }

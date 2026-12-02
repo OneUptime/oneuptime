@@ -77,7 +77,7 @@ export const getPostmortemSlashCommands: (data: {
     {
       id: "bullet-list",
       title: "Bullet List",
-      description: translationKey("A list of points."),
+      description: translationKey("Points, each on a line of its own."),
       icon: IconProp.ListBullet,
       keywords: ["ul", "unordered", "points"],
       run: (editor: Editor): void => {

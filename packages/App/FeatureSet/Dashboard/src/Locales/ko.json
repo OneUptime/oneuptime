@@ -70987,7 +70987,6 @@
   "A big section heading.": "큰 섹션 제목.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "인시던트 포스트모템의 일부 단어나 전체에 남긴 댓글과 그 답장입니다. 하나의 스레드로 함께 해결됩니다.",
   "A line between parts.": "부분 사이를 나누는 선.",
-  "A list of points.": "요점 목록.",
   "A section heading.": "섹션 제목.",
   "A small heading.": "작은 제목.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "포스트모템 편집이 멈출 때마다 버전이 보관됩니다. 나중에 다시 찾으려면 이름을 붙여 저장하세요.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "추가된 줄 {{count}}개",
   "{{count}} lines added_one": "추가된 줄 {{count}}개",
   "{{count}} lines removed": "삭제된 줄 {{count}}개",
-  "{{count}} lines removed_one": "삭제된 줄 {{count}}개"
+  "{{count}} lines removed_one": "삭제된 줄 {{count}}개",
+  "Points, each on a line of its own.": "항목을 한 줄에 하나씩 나열합니다."
 }

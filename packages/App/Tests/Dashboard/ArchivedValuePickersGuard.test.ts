@@ -66,6 +66,8 @@ const HANDLES_ARCHIVED: Array<string> = [
  * monitor finds it, archived or not, as it did.
  */
 const READS_EVERY_VALUE: Record<string, string> = {
+  "Components/Postmortem/Document/usePostmortemIncidentFacts.ts":
+    "works out an incident's times to acknowledge and resolve from its state timeline, for the facts above its postmortem, as its overview does: a timeline may name a state archived since",
   "Components/Alert/AlertRootCauseMetricChart.tsx":
     "works out an alert's times and moments from its state timeline, for the ranges and marks of its metrics",
   "Components/AlertEpisode/AlertEpisodeRootCauseMetricChart.tsx":

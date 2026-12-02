@@ -70987,7 +70987,6 @@
   "A big section heading.": "عنوان كبير لقسم.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "تعليق على تقرير ما بعد الحادثة لحادثة ما، على كلمات منه أو عليه كله، والردود عليه: سلسلة تعليقات تُحل كوحدة واحدة.",
   "A line between parts.": "خط بين الأجزاء.",
-  "A list of points.": "قائمة نقاط.",
   "A section heading.": "عنوان قسم.",
   "A small heading.": "عنوان صغير.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "يُحفظ إصدار في كل مرة يتوقف فيها الأشخاص عن تعديل تقرير ما بعد الحادثة. احفظ إصدارًا باسم لتجده لاحقًا.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "{{count}} من الأسطر المضافة",
   "{{count}} lines added_one": "{{count}} سطر مضاف",
   "{{count}} lines removed": "{{count}} من الأسطر المحذوفة",
-  "{{count}} lines removed_one": "{{count}} سطر محذوف"
+  "{{count}} lines removed_one": "{{count}} سطر محذوف",
+  "Points, each on a line of its own.": "نقاط، كلٌّ منها في سطر مستقل."
 }

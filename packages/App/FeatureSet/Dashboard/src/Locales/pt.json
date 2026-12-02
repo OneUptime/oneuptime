@@ -70987,7 +70987,6 @@
   "A big section heading.": "Um título de seção grande.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "Um comentário no post-mortem de um incidente, sobre um trecho dele ou sobre ele todo, e as respostas a ele: uma discussão que é resolvida como um todo.",
   "A line between parts.": "Uma linha entre partes.",
-  "A list of points.": "Uma lista de itens.",
   "A section heading.": "Um título de seção.",
   "A small heading.": "Um título pequeno.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "Uma versão é guardada sempre que as pessoas param de editar o post-mortem. Salve uma com nome para encontrá-la depois.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "{{count}} linhas adicionadas",
   "{{count}} lines added_one": "{{count}} linha adicionada",
   "{{count}} lines removed": "{{count}} linhas removidas",
-  "{{count}} lines removed_one": "{{count}} linha removida"
+  "{{count}} lines removed_one": "{{count}} linha removida",
+  "Points, each on a line of its own.": "Pontos, cada um em sua própria linha."
 }

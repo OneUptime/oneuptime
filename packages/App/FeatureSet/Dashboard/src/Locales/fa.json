@@ -70987,7 +70987,6 @@
   "A big section heading.": "عنوان بزرگ یک بخش.",
   "A comment on an incident's postmortem, on words of it or on all of it, and the replies to it: a thread that is resolved as one.": "نظری روی گزارش پس از حادثهٔ یک حادثه، روی واژه‌هایی از آن یا روی کل آن، همراه با پاسخ‌هایش: یک رشتهٔ گفتگو که یکجا برطرف می‌شود.",
   "A line between parts.": "خطی میان بخش‌ها.",
-  "A list of points.": "فهرستی از نکته‌ها.",
   "A section heading.": "عنوان یک بخش.",
   "A small heading.": "عنوانی کوچک.",
   "A version is kept each time people stop editing the postmortem. Save one by name to find it again.": "هر بار که افراد ویرایش گزارش پس از حادثه را متوقف می‌کنند، یک نسخه نگه داشته می‌شود. نسخه‌ای را با یک نام ذخیره کنید تا دوباره پیدایش کنید.",
@@ -71110,5 +71109,6 @@
   "{{count}} lines added": "{{count}} خط اضافه شد",
   "{{count}} lines added_one": "{{count}} خط اضافه شد",
   "{{count}} lines removed": "{{count}} خط حذف شد",
-  "{{count}} lines removed_one": "{{count}} خط حذف شد"
+  "{{count}} lines removed_one": "{{count}} خط حذف شد",
+  "Points, each on a line of its own.": "نکته‌ها، هر کدام در یک خط جداگانه."
 }

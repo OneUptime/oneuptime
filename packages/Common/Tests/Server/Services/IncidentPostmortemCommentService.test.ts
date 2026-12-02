@@ -789,7 +789,7 @@ describe("deleting a comment", () => {
   test("anyone else is refused, and told to resolve the thread instead", async () => {
     await expect(remove(propsOf(ANA))).rejects.toThrow(NotAuthorizedException);
     await expect(remove(propsOf(ANA))).rejects.toThrow(
-      "Only the person who wrote this comment, or a project owner or admin, can delete it. Resolve the thread instead.",
+      "Only the person who wrote this comment, or a Project Owner or Project Admin, can delete it. Resolve the thread instead.",
     );
   });
 
