@@ -47,6 +47,8 @@ import TelemetryQueueService from "../../FeatureSet/Telemetry/Services/Queue/Tel
 
 const BACKLOG_BY_QUEUE: Record<string, number> = {
   [QueueName.Worker]: 5,
+  [QueueName.WorkerCritical]: 4,
+  [QueueName.WorkerNotifications]: 6,
   [QueueName.Workflow]: 7,
   [QueueName.MonitorIngest]: 8,
   [QueueName.TelemetryMonitorEvaluation]: 3,
@@ -56,8 +58,8 @@ const BACKLOG_BY_QUEUE: Record<string, number> = {
   [QueueName.AIInvestigation]: 3,
 };
 
-// Monitoring + non-telemetry queues: 5 + 7 + 8 + 3 + 2 + 3 = 28.
-const NON_BULK_TOTAL: number = 28;
+// Monitoring + non-telemetry queues: 5 + 4 + 6 + 7 + 8 + 3 + 2 + 3 = 38.
+const NON_BULK_TOTAL: number = 38;
 // Bulk telemetry + session replay queues excluded when ClickHouse pushes back.
 const BULK_TOTAL: number = 700_400;
 
@@ -115,6 +117,8 @@ describe("AppQueueService.getQueueBacklogSize", () => {
     expect(queried.sort()).toEqual(
       [
         QueueName.Worker,
+        QueueName.WorkerCritical,
+        QueueName.WorkerNotifications,
         QueueName.Workflow,
         QueueName.Telemetry,
         QueueName.MonitorIngest,
