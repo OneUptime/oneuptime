@@ -401,4 +401,202 @@ describe("LLMService hands an HTTP error over in parts, its message unchanged", 
     expect(error).not.toBeInstanceOf(LLMProviderHTTPException);
     expect(error.message).toContain(LLMService.CONTEXT_WINDOW_OVERFLOW_ERROR);
   });
+
+  describe("Anthropic non-Messages credentials rejected by api.anthropic.com", () => {
+    const INVALID_KEY_BODY: JSONObject = {
+      type: "error",
+      error: {
+        type: "authentication_error",
+        message: "invalid x-api-key",
+      },
+    };
+
+    test.each([
+      ["OAuth access token (401)", 401, "sk-ant-oat01-secret-token-value"],
+      ["OAuth access token (403)", 403, "sk-ant-oat01-secret-token-value"],
+      ["OAuth refresh token (401)", 401, "sk-ant-ort01-secret-refresh-value"],
+      [
+        "OAuth token with surrounding spaces and mixed case",
+        401,
+        "  SK-ANT-OAT01-secret-token-value  ",
+      ],
+    ])(
+      "%s gets guidance explaining subscription OAuth tokens are restricted",
+      async (_label: string, statusCode: number, token: string) => {
+        postSpy.mockResolvedValue(
+          new HTTPErrorResponse(statusCode, INVALID_KEY_BODY, {}) as never,
+        );
+
+        const error: Error = await failureOf({
+          llmType: LlmType.Anthropic,
+          apiKey: token,
+          modelName: "claude-sonnet-5-5",
+        });
+
+        expect(error).toBeInstanceOf(LLMProviderHTTPException);
+
+        const parts: LLMProviderHTTPException =
+          error as LLMProviderHTTPException;
+        const expectedHint: string = `Anthropic did not accept this token (HTTP ${statusCode}). Claude subscription OAuth tokens (such as from claude setup-token) are restricted by Anthropic to Claude Code and native Claude apps. Create an API key at console.anthropic.com under API Keys instead.`;
+
+        expect(parts.statusCode).toBe(statusCode);
+        expect(parts.llmType).toBe(LlmType.Anthropic);
+        expect(parts.hint).toBe(expectedHint);
+        expect(
+          error.message.startsWith(`Anthropic API error: ${expectedHint}`),
+        ).toBe(true);
+        expect(LlmProviderTestFailure.describe(error, LlmType.Anthropic)).toBe(
+          `${expectedHint}\nAnthropic answered: invalid x-api-key`,
+        );
+        expect(
+          LLMService.formatProviderErrorForLog(error, "fallback"),
+        ).toContain(expectedHint);
+        expect(JSON.stringify(error)).not.toContain(token.trim());
+      },
+    );
+
+    test.each([
+      ["Admin API key (401)", 401, "sk-ant-admin01-secret-admin-key"],
+      ["Admin API key (403)", 403, "sk-ant-admin01-secret-admin-key"],
+      [
+        "Admin API key with surrounding spaces",
+        401,
+        "  sk-ant-admin01-secret-admin-key  ",
+      ],
+    ])(
+      "%s gets guidance explaining Admin API keys cannot call the Messages API",
+      async (_label: string, statusCode: number, adminKey: string) => {
+        postSpy.mockResolvedValue(
+          new HTTPErrorResponse(statusCode, INVALID_KEY_BODY, {}) as never,
+        );
+
+        const error: Error = await failureOf({
+          llmType: LlmType.Anthropic,
+          apiKey: adminKey,
+          modelName: "claude-sonnet-5-5",
+        });
+
+        expect(error).toBeInstanceOf(LLMProviderHTTPException);
+
+        const parts: LLMProviderHTTPException =
+          error as LLMProviderHTTPException;
+        const expectedHint: string = `Anthropic did not accept this key (HTTP ${statusCode}). Anthropic Admin API keys cannot call the Messages API. Create an API key at console.anthropic.com under API Keys instead.`;
+
+        expect(parts.statusCode).toBe(statusCode);
+        expect(parts.hint).toBe(expectedHint);
+        expect(LlmProviderTestFailure.describe(error, LlmType.Anthropic)).toBe(
+          `${expectedHint}\nAnthropic answered: invalid x-api-key`,
+        );
+        expect(JSON.stringify(error)).not.toContain(adminKey.trim());
+      },
+    );
+
+    test("explicit api.anthropic.com Base URL still receives the OAuth token hint", async () => {
+      postSpy.mockResolvedValue(
+        new HTTPErrorResponse(401, INVALID_KEY_BODY, {}) as never,
+      );
+
+      const error: Error = await failureOf({
+        llmType: LlmType.Anthropic,
+        apiKey: "sk-ant-oat01-secret-token-value",
+        baseUrl: "https://api.anthropic.com/v1",
+        modelName: "claude-sonnet-5-5",
+      });
+
+      const parts: LLMProviderHTTPException = error as LLMProviderHTTPException;
+      expect(parts.hint).toContain("Claude subscription OAuth tokens");
+    });
+
+    test("the OAuth token hint still surfaces when includeProviderErrorDetails is false", async () => {
+      postSpy.mockResolvedValue(
+        new HTTPErrorResponse(401, INVALID_KEY_BODY, {}) as never,
+      );
+
+      const error: Error = await failureOf(
+        {
+          llmType: LlmType.Anthropic,
+          apiKey: "sk-ant-oat01-secret-token-value",
+          modelName: "claude-sonnet-5-5",
+        },
+        false,
+      );
+
+      const parts: LLMProviderHTTPException = error as LLMProviderHTTPException;
+      expect(parts.hint).toContain("Claude subscription OAuth tokens");
+      expect(parts.providerMessage).toBe("");
+      expect(error.message).toContain("Claude subscription OAuth tokens");
+      expect(error.message).not.toContain("invalid x-api-key");
+      expect(JSON.stringify(error)).not.toContain("secret-token-value");
+    });
+
+    test.each([401, 403])(
+      "standard Anthropic API key on HTTP %d keeps the generic status advice",
+      async (statusCode: number) => {
+        postSpy.mockResolvedValue(
+          new HTTPErrorResponse(statusCode, INVALID_KEY_BODY, {}) as never,
+        );
+
+        const error: Error = await failureOf({
+          llmType: LlmType.Anthropic,
+          apiKey: "sk-ant-api03-revoked-key",
+          modelName: "claude-sonnet-5-5",
+        });
+
+        const parts: LLMProviderHTTPException =
+          error as LLMProviderHTTPException;
+        expect(parts.hint).toBeUndefined();
+      },
+    );
+
+    test.each([400, 404, 429, 500])(
+      "non-auth HTTP %d leaves hint unset even for an OAuth token prefix",
+      async (statusCode: number) => {
+        postSpy.mockResolvedValue(
+          new HTTPErrorResponse(
+            statusCode,
+            { type: "error", error: { message: "other failure" } },
+            {},
+          ) as never,
+        );
+
+        const error: Error = await failureOf({
+          llmType: LlmType.Anthropic,
+          apiKey: "sk-ant-oat01-secret-token-value",
+          modelName: "claude-sonnet-5-5",
+        });
+
+        const parts: LLMProviderHTTPException =
+          error as LLMProviderHTTPException;
+        expect(parts.hint).toBeUndefined();
+      },
+    );
+
+    test.each([
+      ["custom gateway", "https://gateway.example.com/v1"],
+      ["Microsoft Foundry", "https://contoso.services.ai.azure.com/anthropic"],
+    ])(
+      "%s Base URL never gets the api.anthropic.com credential hint",
+      async (_label: string, baseUrl: string) => {
+        postSpy.mockResolvedValue(
+          new HTTPErrorResponse(401, INVALID_KEY_BODY, {}) as never,
+        );
+
+        for (const apiKey of [
+          "sk-ant-oat01-gateway-token",
+          "sk-ant-admin01-gateway-key",
+        ]) {
+          const error: Error = await failureOf({
+            llmType: LlmType.Anthropic,
+            apiKey: apiKey,
+            baseUrl: baseUrl,
+            modelName: "claude-sonnet-5-5",
+          });
+
+          const parts: LLMProviderHTTPException =
+            error as LLMProviderHTTPException;
+          expect(parts.hint).toBeUndefined();
+        }
+      },
+    );
+  });
 });

@@ -417,6 +417,71 @@ describe("a wrong API key: the dialog says the key was not accepted, then the pr
     });
   });
 
+  test("Anthropic with a Claude subscription OAuth token explains why it was rejected", async () => {
+    const oauthToken: string = "sk-ant-oat01-claude-subscription-secret";
+    const encryptedOauthToken: string = await Encryption.encrypt(oauthToken);
+
+    useProvider({
+      ...caseNamed("Anthropic"),
+      row: {
+        llmType: LlmType.Anthropic,
+        apiKey: encryptedOauthToken,
+        modelName: "claude-sonnet-5-5",
+      },
+    });
+    refuse(401, {
+      type: "error",
+      error: { type: "authentication_error", message: "invalid x-api-key" },
+    });
+
+    await pressTest();
+
+    const result: { success: boolean; message: string } = dialogSays();
+    expect(result).toEqual({
+      success: false,
+      message:
+        "Anthropic did not accept this token (HTTP 401). Claude subscription OAuth tokens (such as from claude setup-token) are restricted by Anthropic to Claude Code and native Claude apps. Create an API key at console.anthropic.com under API Keys instead.\nAnthropic answered: invalid x-api-key",
+    });
+    expect(result.message).not.toContain(oauthToken);
+
+    const sentHeaders: Record<string, string> = requestsSent()[0]!
+      .headers as Record<string, string>;
+    expect(sentHeaders["x-api-key"]).toBe(oauthToken);
+    expect(sentHeaders["Authorization"]).toBeUndefined();
+    expect(sentHeaders["anthropic-beta"]).toBeUndefined();
+  });
+
+  test("Anthropic with an Admin API key explains it cannot call the Messages API", async () => {
+    const adminKey: string = "sk-ant-admin01-org-management-secret";
+    const encryptedAdminKey: string = await Encryption.encrypt(adminKey);
+
+    useProvider({
+      ...caseNamed("Anthropic"),
+      row: {
+        llmType: LlmType.Anthropic,
+        apiKey: encryptedAdminKey,
+        modelName: "claude-sonnet-5-5",
+      },
+    });
+    refuse(403, {
+      type: "error",
+      error: {
+        type: "permission_error",
+        message: "Admin API keys cannot access this endpoint.",
+      },
+    });
+
+    await pressTest();
+
+    const result: { success: boolean; message: string } = dialogSays();
+    expect(result).toEqual({
+      success: false,
+      message:
+        "Anthropic did not accept this key (HTTP 403). Anthropic Admin API keys cannot call the Messages API. Create an API key at console.anthropic.com under API Keys instead.\nAnthropic answered: Admin API keys cannot access this endpoint.",
+    });
+    expect(result.message).not.toContain(adminKey);
+  });
+
   test("Azure OpenAI / Microsoft Foundry: Azure's own advice leads", async () => {
     useProvider(caseNamed("Azure OpenAI / Microsoft Foundry"));
     refuse(401, {
