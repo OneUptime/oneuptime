@@ -755,9 +755,9 @@ describe("what an agent reads", () => {
     incident.projectId = PROJECT_ID;
     incident.title = "Checkout API returns 502";
     incident.currentIncidentState = state;
-    incident.currentIncidentStateId = new ObjectID(state._id);
+    incident.currentIncidentStateId = new ObjectID(state._id!);
     incident.incidentSeverity = severity;
-    incident.incidentSeverityId = new ObjectID(severity._id);
+    incident.incidentSeverityId = new ObjectID(severity._id!);
 
     return incident;
   }
@@ -854,9 +854,9 @@ describe("what an agent reads", () => {
     alert.projectId = PROJECT_ID;
     alert.title = "Disk almost full on db-1";
     alert.currentAlertState = state;
-    alert.currentAlertStateId = new ObjectID(state._id);
+    alert.currentAlertStateId = new ObjectID(state._id!);
     alert.alertSeverity = severity;
-    alert.alertSeverityId = new ObjectID(severity._id);
+    alert.alertSeverityId = new ObjectID(severity._id!);
 
     answerWith(Alert, alert);
 
@@ -888,7 +888,7 @@ describe("what an agent reads", () => {
     monitor.projectId = PROJECT_ID;
     monitor.name = "Checkout API";
     monitor.currentMonitorStatus = status;
-    monitor.currentMonitorStatusId = new ObjectID(status._id);
+    monitor.currentMonitorStatusId = new ObjectID(status._id!);
 
     answerWith(Monitor, monitor);
 

@@ -140,7 +140,7 @@ function getNamingFieldsOfColumn(
     return null;
   }
 
-  const relatedTableName: string | undefined = getCanonicalModelOrNew(
+  const relatedTableName: string | null = getCanonicalModelOrNew(
     column.modelType,
   ).tableName;
 
