@@ -2,7 +2,10 @@ import Reviews from "../../Utils/Reviews";
 import Pricing, { getWatchedTablePricingContent } from "../../Utils/Pricing";
 import { getCompareMark } from "../../Utils/CompareMark";
 import ProductCompare, {
+  Product,
+  getCompareIndexGroups,
   getProductCompareSlugs,
+  getRelatedComparisons,
 } from "../../Utils/ProductCompare";
 import { getSelfHostedContent } from "../../Utils/SelfHosted";
 import { getResellersPageContent } from "../../Utils/Resellers";
@@ -174,19 +177,18 @@ export interface MarketingPage {
   locals: () => Promise<Record<string, unknown>>;
 }
 
-// The first comparison page with the most competitor pricing tiers.
+// The first comparison page with the most workflow scenarios.
 const compareProduct: () => string = (): string => {
   const slugs: Array<string> = getProductCompareSlugs();
   let best: string = slugs[0]!;
 
   for (const slug of slugs) {
-    const tiers: number = (ProductCompare(slug).competitorPricingTiers || [])
+    const scenarios: number = (ProductCompare(slug).workflowScenarios || [])
       .length;
-    const bestTiers: number = (
-      ProductCompare(best).competitorPricingTiers || []
-    ).length;
+    const bestScenarios: number = (ProductCompare(best).workflowScenarios || [])
+      .length;
 
-    if (tiers > bestTiers) {
+    if (scenarios > bestScenarios) {
       best = slug;
     }
   }
@@ -240,10 +242,10 @@ export const MARKETING_PAGES: Array<MarketingPage> = [
     },
   },
   {
-    name: "a comparison page",
-    template: "product-compare.ejs",
+    name: "the comparison index",
+    template: "compare-index.ejs",
     locals: async (): Promise<Record<string, unknown>> => {
-      const slug: string = compareProduct();
+      const allSlugs: Array<string> = getProductCompareSlugs();
       return {
         support: false,
         enableGoogleTagManager: false,
@@ -251,8 +253,35 @@ export const MARKETING_PAGES: Array<MarketingPage> = [
         cta: true,
         blackLogo: false,
         requestDemoCta: false,
-        productConfig: ProductCompare(slug),
-        productMark: getCompareMark(ProductCompare(slug)),
+        compareGroups: getCompareIndexGroups(allSlugs),
+        compareCount: allSlugs.length,
+        seo: seoFor("/compare"),
+      };
+    },
+  },
+  {
+    name: "a comparison page",
+    template: "product-compare.ejs",
+    locals: async (): Promise<Record<string, unknown>> => {
+      const slug: string = compareProduct();
+      const productConfig: Product = ProductCompare(slug);
+      return {
+        support: false,
+        enableGoogleTagManager: false,
+        footerCards: true,
+        cta: true,
+        blackLogo: false,
+        requestDemoCta: false,
+        productConfig: productConfig,
+        productSlug: slug,
+        productMark: getCompareMark(productConfig),
+        allComparisonGroups: getCompareIndexGroups(getProductCompareSlugs()),
+        relatedComparisons: getRelatedComparisons(slug),
+        featuredReviews: [
+          Reviews.reviewsList1[0],
+          Reviews.reviewsList2[0],
+          Reviews.reviewsList3[0],
+        ].filter(Boolean),
         onlyShowCompareTable: false,
         seo: seoFor(`/compare/${slug}`),
       };

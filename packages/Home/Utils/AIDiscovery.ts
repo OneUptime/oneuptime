@@ -33,9 +33,11 @@ import {
   getCloudMarketplacesContent,
 } from "./CloudMarketplaces";
 import ProductCompare, {
+  CapabilityScorecardItem,
   Product,
   PricingTier,
   UseCaseComparison,
+  WorkflowScenario,
   getProductCompareSlugs,
 } from "./ProductCompare";
 import BlogTag from "./BlogTag";
@@ -1211,6 +1213,19 @@ export function generateCompareMarkdown(
     lines.push(`Last updated: ${product.lastUpdated}`);
   }
 
+  if (product.scorecard && product.scorecard.length > 0) {
+    lines.push("");
+    lines.push("## Capability Scorecard");
+    lines.push("");
+    lines.push(`| Pillar | ${tableCell(product.productName)} | OneUptime |`);
+    lines.push("|---|---|---|");
+    for (const row of product.scorecard as Array<CapabilityScorecardItem>) {
+      lines.push(
+        `| ${tableCell(row.pillar)} | ${tableCell(row.competitorLabel)} | ${tableCell(row.oneuptimeLabel)} |`,
+      );
+    }
+  }
+
   if (product.keyDifferences && product.keyDifferences.length > 0) {
     lines.push("");
     lines.push("## Key Differences");
@@ -1219,6 +1234,19 @@ export function generateCompareMarkdown(
       lines.push(`### ${difference.title}`);
       lines.push("");
       lines.push(difference.description);
+    }
+  }
+
+  if (product.workflowScenarios && product.workflowScenarios.length > 0) {
+    lines.push("");
+    lines.push("## In Production: Workflow Comparison");
+    lines.push("");
+    lines.push(`| Scenario | ${tableCell(product.productName)} | OneUptime |`);
+    lines.push("|---|---|---|");
+    for (const wf of product.workflowScenarios as Array<WorkflowScenario>) {
+      lines.push(
+        `| ${tableCell(wf.scenario)} | ${tableCell(`${wf.competitorExperience} (${wf.competitorOutcome})`)} | ${tableCell(`${wf.oneuptimeExperience} (${wf.oneuptimeOutcome})`)} |`,
+      );
     }
   }
 

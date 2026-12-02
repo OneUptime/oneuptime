@@ -156,7 +156,7 @@ export const PageSEOConfig: Record<string, PageSEOData> = {
   "/compare": {
     title: "Compare Monitoring, On-Call & Status Page Tools | OneUptime",
     description:
-      "Compare OneUptime with PagerDuty, Datadog, Grafana, Opsgenie, Statuspage and 25+ other tools. See features, pricing, and why teams consolidate monitoring, on-call, incidents, and status pages onto one open-source platform.",
+      "Compare OneUptime with PagerDuty, Datadog, Grafana, Opsgenie, Statuspage and 25+ tools on architecture, AI root cause, OpenTelemetry observability, and migration.",
     canonicalPath: "/compare",
     twitterCard: "summary_large_image",
     pageType: "compare",
@@ -2302,7 +2302,7 @@ export const getPageSEO: (path: string) => PageSEOData = (
 
     return {
       title,
-      description: `${productName} vs OneUptime: compare features, pricing and migration. Monitoring, status pages, incidents and on-call in one open-source platform.`,
+      description: `${productName} vs OneUptime: compare architecture, AI root cause, OpenTelemetry observability, on-call, and status pages.`,
       canonicalPath: path,
       twitterCard: "summary_large_image",
       pageType: "compare",
