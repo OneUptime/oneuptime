@@ -141,7 +141,7 @@ export function ViewSwitch<T extends string>({
             style={({ pressed }: { pressed: boolean }): ViewStyle => {
               return {
                 flex: 1,
-                minHeight: 38,
+                minHeight: 40,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",

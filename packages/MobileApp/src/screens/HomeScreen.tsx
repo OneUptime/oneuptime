@@ -748,6 +748,141 @@ export default function HomeScreen(): React.JSX.Element {
       />
     ) : null;
 
+  /*
+   * Needs response now: the incidents and alerts to open first. Under the
+   * counts as a rule; half open on a table, rows to tap belong in the half
+   * under the hand, so they lead it, and the half above the fold keeps the
+   * counts and the on-call card in view.
+   */
+  const urgentBelowFold: boolean = foldSplit !== null;
+  const urgentSection: React.JSX.Element | null =
+    urgentItems.length > 0 ? (
+      <View
+        testID="home-urgent-section"
+        style={{
+          marginTop: urgentBelowFold ? 0 : spacing.lg,
+          gap: spacing.sm,
+        }}
+      >
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingHorizontal: spacing.lg,
+            minHeight: 24,
+          }}
+        >
+          <AppText
+            accessibilityRole="header"
+            variant="footnote"
+            weight="600"
+            tone="secondary"
+          >
+            Needs response now
+          </AppText>
+          <Pressable
+            testID="home-urgent-view-all"
+            accessibilityRole="button"
+            accessibilityLabel="View all active incidents and alerts in inbox"
+            onPress={() => {
+              lightImpact();
+              navigation.navigate("Inbox", {
+                screen: "InboxList",
+                params: {
+                  initialView: showIncidents ? "incidents" : "alerts",
+                  initialSegment: showIncidents ? "incidents" : "alerts",
+                  initialFilter: "active",
+                },
+              });
+            }}
+            hitSlop={12}
+          >
+            <AppText variant="footnote" weight="600" tone="accent">
+              View all
+            </AppText>
+          </Pressable>
+        </View>
+        <ListGroup
+          testID="home-urgent-list"
+          separatorInset={LIST_SEPARATOR_INSET_WITH_ICON}
+        >
+          {urgentItems.map((urgent: HomeUrgentItem) => {
+            const age: string = urgent.createdAt
+              ? formatRelativeTime(urgent.createdAt)
+              : "";
+            const subtitleParts: string[] = [
+              urgent.number,
+              urgent.severityName,
+              urgent.stateName,
+              age && age !== "—" ? age : undefined,
+            ].filter((part: string | undefined): part is string => {
+              return Boolean(part);
+            });
+            const dotColor: string = getReadableIndicatorColor(
+              urgent.severityColor ?? urgent.stateColor,
+              theme.colors.backgroundElevated,
+              theme.dark,
+            );
+            return (
+              <ListItem
+                key={`${urgent.kind}-${urgent.id}`}
+                testID={`home-urgent-${urgent.kind}-${urgent.id}`}
+                title={urgent.title}
+                subtitle={subtitleParts.join(" · ")}
+                showChevron
+                leading={
+                  /*
+                   * Severity as a dot in the icon column, lined up with
+                   * the first line of the title.
+                   */
+                  <View
+                    style={{
+                      width: 24,
+                      alignSelf: "flex-start",
+                      alignItems: "center",
+                      paddingTop: 8,
+                    }}
+                  >
+                    <View
+                      testID={`home-urgent-${urgent.kind}-${urgent.id}-dot`}
+                      style={{
+                        width: 9,
+                        height: 9,
+                        borderRadius: 5,
+                        backgroundColor: dotColor,
+                      }}
+                    />
+                  </View>
+                }
+                accessibilityLabel={`${urgent.kind === "incident" ? "Incident" : "Alert"}: ${urgent.title}. ${subtitleParts.join(", ")}. Tap to open.`}
+                onPress={() => {
+                  lightImpact();
+                  if (urgent.kind === "incident") {
+                    navigation.navigate("Inbox", {
+                      screen: "IncidentDetail",
+                      params: {
+                        incidentId: urgent.id,
+                        projectId: urgent.projectId,
+                      },
+                    });
+                  } else {
+                    navigation.navigate("Inbox", {
+                      screen: "AlertDetail",
+                      params: {
+                        alertId: urgent.id,
+                        projectId: urgent.projectId,
+                      },
+                    });
+                  }
+                }}
+              />
+            );
+          })}
+        </ListGroup>
+      </View>
+    ) : null;
+
   const needsAttention: React.JSX.Element | null =
     showIncidents || showAlerts || securityCounts.isAvailable ? (
       <View>
@@ -812,129 +947,7 @@ export default function HomeScreen(): React.JSX.Element {
             ) : null}
           </View>
         ) : null}
-        {urgentItems.length > 0 ? (
-          <View
-            testID="home-urgent-section"
-            style={{ marginTop: spacing.lg, gap: spacing.sm }}
-          >
-            <View
-              style={{
-                flexDirection: "row",
-                alignItems: "center",
-                justifyContent: "space-between",
-                paddingHorizontal: spacing.lg,
-                minHeight: 24,
-              }}
-            >
-              <AppText
-                accessibilityRole="header"
-                variant="footnote"
-                weight="600"
-                tone="secondary"
-              >
-                Needs response now
-              </AppText>
-              <Pressable
-                testID="home-urgent-view-all"
-                accessibilityRole="button"
-                accessibilityLabel="View all active incidents and alerts in inbox"
-                onPress={() => {
-                  lightImpact();
-                  navigation.navigate("Inbox", {
-                    screen: "InboxList",
-                    params: {
-                      initialView: showIncidents ? "incidents" : "alerts",
-                      initialSegment: showIncidents ? "incidents" : "alerts",
-                      initialFilter: "active",
-                    },
-                  });
-                }}
-                hitSlop={12}
-              >
-                <AppText variant="footnote" weight="600" tone="accent">
-                  View all
-                </AppText>
-              </Pressable>
-            </View>
-            <ListGroup
-              testID="home-urgent-list"
-              separatorInset={LIST_SEPARATOR_INSET_WITH_ICON}
-            >
-              {urgentItems.map((urgent: HomeUrgentItem) => {
-                const age: string = urgent.createdAt
-                  ? formatRelativeTime(urgent.createdAt)
-                  : "";
-                const subtitleParts: string[] = [
-                  urgent.number,
-                  urgent.severityName,
-                  urgent.stateName,
-                  age && age !== "—" ? age : undefined,
-                ].filter((part: string | undefined): part is string => {
-                  return Boolean(part);
-                });
-                const dotColor: string = getReadableIndicatorColor(
-                  urgent.severityColor ?? urgent.stateColor,
-                  theme.colors.backgroundElevated,
-                  theme.dark,
-                );
-                return (
-                  <ListItem
-                    key={`${urgent.kind}-${urgent.id}`}
-                    testID={`home-urgent-${urgent.kind}-${urgent.id}`}
-                    title={urgent.title}
-                    subtitle={subtitleParts.join(" · ")}
-                    showChevron
-                    leading={
-                      /*
-                       * Severity as a dot in the icon column, lined up with
-                       * the first line of the title.
-                       */
-                      <View
-                        style={{
-                          width: 24,
-                          alignSelf: "flex-start",
-                          alignItems: "center",
-                          paddingTop: 8,
-                        }}
-                      >
-                        <View
-                          testID={`home-urgent-${urgent.kind}-${urgent.id}-dot`}
-                          style={{
-                            width: 9,
-                            height: 9,
-                            borderRadius: 5,
-                            backgroundColor: dotColor,
-                          }}
-                        />
-                      </View>
-                    }
-                    accessibilityLabel={`${urgent.kind === "incident" ? "Incident" : "Alert"}: ${urgent.title}. ${subtitleParts.join(", ")}. Tap to open.`}
-                    onPress={() => {
-                      lightImpact();
-                      if (urgent.kind === "incident") {
-                        navigation.navigate("Inbox", {
-                          screen: "IncidentDetail",
-                          params: {
-                            incidentId: urgent.id,
-                            projectId: urgent.projectId,
-                          },
-                        });
-                      } else {
-                        navigation.navigate("Inbox", {
-                          screen: "AlertDetail",
-                          params: {
-                            alertId: urgent.id,
-                            projectId: urgent.projectId,
-                          },
-                        });
-                      }
-                    }}
-                  />
-                );
-              })}
-            </ListGroup>
-          </View>
-        ) : null}
+        {urgentBelowFold ? null : urgentSection}
         {securityCounts.isAvailable ? (
           <ListGroup testID="home-security" style={{ marginTop: spacing.md }}>
             <CountRow
@@ -1145,7 +1158,8 @@ export default function HomeScreen(): React.JSX.Element {
   /*
    * Half open on a table: what needs the reader - the two counts and whether
    * they are on call - stands above the fold, readable from across the
-   * table; the rows that open lists lie below it, under the hand. Each half
+   * table; the rows that open lists and records - Needs response now
+   * first - lie below it, under the hand. Each half
    * scrolls on its own, so no card or row ever sits in the crease. Half a
    * screen has no room for the greeting: the bar names the project, and the
    * tab says this is Home. Each half sets its two sections side by side when
@@ -1188,6 +1202,7 @@ export default function HomeScreen(): React.JSX.Element {
             gap={spacing.xxl}
             refreshControl={refreshControlFor("below")}
           >
+            {urgentSection}
             <HomeSections testID="home-health" twoColumns={twoColumns}>
               {serviceHealth}
               {groupedEvents}

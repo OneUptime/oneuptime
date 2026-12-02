@@ -1732,6 +1732,48 @@ describe("Home half open on a table", () => {
     expect(within(onCall).getByTestId("home-oncall-card")).toBeTruthy();
   });
 
+  test("Needs response now lies below the fold, under the hand, and leaves the counts and on-call card above it", async () => {
+    mockUrgentItems.current = [
+      {
+        kind: "incident",
+        id: "inc-42",
+        projectId: "proj-1",
+        number: "INC-42",
+        title: "Checkout API 500s",
+        stateName: "Created",
+        stateColor: "#ef4444",
+        isAcknowledged: false,
+        severityName: "Critical",
+        severityColor: "#b42318",
+      },
+    ];
+    try {
+      const size: { width: number; height: number } = {
+        width: 412,
+        height: 914,
+      };
+      await renderFolded(
+        size,
+        createTestPostureSource(tabletopReport(size, 457)),
+      );
+
+      const above: ReturnType<typeof screen.getByTestId> =
+        screen.getByTestId("home-above-fold");
+      const below: ReturnType<typeof screen.getByTestId> =
+        screen.getByTestId("home-below-fold");
+      expect(within(below).getByTestId("home-urgent-section")).toBeTruthy();
+      expect(within(below).getByText("Checkout API 500s")).toBeTruthy();
+      expect(within(above).queryByTestId("home-urgent-section")).toBeNull();
+      expect(within(above).getByTestId("home-tile-incidents")).toBeTruthy();
+      expect(within(above).getByTestId("home-oncall-card")).toBeTruthy();
+      // It leads the half, so it needs no gap above it of its own.
+      expect(styleOf("home-urgent-section")).toMatchObject({ marginTop: 0 });
+      expect(within(below).getByTestId("home-service-health")).toBeTruthy();
+    } finally {
+      mockUrgentItems.current = [];
+    }
+  });
+
   test("a Galaxy Z Flip half open: one column in each half, and no extra heading", async () => {
     const size: { width: number; height: number } = { width: 412, height: 914 };
     await renderFolded(

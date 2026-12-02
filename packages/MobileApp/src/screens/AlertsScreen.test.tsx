@@ -1457,10 +1457,10 @@ describe("The alerts/episodes switch", () => {
     );
     expect(selected).toHaveStyle({
       backgroundColor: lightColors.backgroundElevated,
-      minHeight: 38,
+      minHeight: 40,
     });
     /*
-     * Each half is 38 points inside a 2-point inset, and answers to the
+     * Each half is 40 points inside a 2-point inset, and answers to the
      * track's full 44: the inset is part of its target.
      */
     expect(selected.props.hitSlop).toEqual({ top: 2, bottom: 2 });
