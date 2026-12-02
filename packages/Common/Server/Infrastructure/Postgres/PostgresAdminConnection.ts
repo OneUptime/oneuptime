@@ -10,7 +10,7 @@ import {
   DatabaseUsername,
   ShouldDatabaseSslEnable,
 } from "../../EnvironmentConfig";
-import PostgresPassword from "./PostgresPassword";
+import PostgresPassword, { PostgresPasswordOption } from "./PostgresPassword";
 
 /*
  * One connection of its own to OneUptime's PostgreSQL server, outside the
@@ -28,6 +28,13 @@ import PostgresPassword from "./PostgresPassword";
  * The same host, port, user, password and TLS settings as the app's pool
  * (DATABASE_*), so it reaches exactly the server the app does. It is never
  * pooled: every use opens one connection and closes it.
+ *
+ * The app's own target carries the password as the pool does: with
+ * DATABASE_PASSWORD_FILE, a function that reads the file (PostgresPassword).
+ * A target outlives a rotation - the backup engine makes its own once, when
+ * it is created, and keeps it for as long as the process runs - so each
+ * connection opened to it, and each pg_dump or pg_restore started for it
+ * (getPassword), logs in with the password the file holds then.
  */
 
 // How a use names its connection to Postgres, and how long it waits for a statement.
@@ -50,7 +57,8 @@ export interface PostgresConnectionTarget {
   host: string;
   port: number;
   user: string;
-  password: string;
+  // The password, or what reads the current one (PostgresPasswordOption).
+  password: PostgresPasswordOption;
   database: string;
   ssl?:
     | {
@@ -78,8 +86,11 @@ export default class PostgresAdminConnection {
       host: DatabaseHost.toString(),
       port: DatabasePort.toNumber(),
       user: DatabaseUsername,
-      // As it is now: with DATABASE_PASSWORD_FILE, a rotated one.
-      password: PostgresPassword.read(),
+      /*
+       * Read whenever a connection opens, not now: with
+       * DATABASE_PASSWORD_FILE, a password rotated after the target was made.
+       */
+      password: PostgresPassword.forConnections(),
       database: database || DatabaseName,
       ...(ShouldDatabaseSslEnable
         ? {
@@ -92,6 +103,13 @@ export default class PostgresAdminConnection {
           }
         : {}),
     };
+  }
+
+  // The password a connection to `target` logs in with now.
+  public static getPassword(target: PostgresConnectionTarget): string {
+    return typeof target.password === "function"
+      ? target.password()
+      : target.password;
   }
 
   // The same server and user, on another database.
@@ -157,6 +175,7 @@ export default class PostgresAdminConnection {
       host: target.host,
       port: target.port,
       user: target.user,
+      // A function is called by node-postgres when the server asks for it.
       password: target.password,
       database: target.database,
       application_name: options?.applicationName || DEFAULT_APPLICATION_NAME,
