@@ -176,6 +176,15 @@ const NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   "DataSecurityIssueGroup",
 
   /*
+   * The live document an incident's postmortem is written in together
+   * (#12071). Nobody reads this table through the API: its access lists are
+   * empty, and the postmortem editor's realtime channel reads it as root for
+   * whoever reads the incident (PostmortemCollaboration), the incident's own
+   * read deciding it.
+   */
+  "IncidentPostmortemDocument",
+
+  /*
    * The inbound call policy, its attached phone numbers, and its escalation
    * rules are configured under Settings -> Calls rather than alongside on-call
    * schedules, so they follow the Settings tiers. So do its owners, which are

@@ -1,0 +1,864 @@
+import Realtime from "../Realtime";
+import logger, { LogAttributes } from "../Logger";
+import CaptureSpan from "../Telemetry/CaptureSpan";
+import RealtimeAudience from "./RealtimeAudience";
+import {
+  normalizeRealtimeId,
+  RealtimeReadAccess,
+  RealtimeReader,
+} from "./RealtimeReadAccess";
+import RealtimeReaders, { RealtimeReaderIdentity } from "./RealtimeReaders";
+import {
+  PostmortemDocumentAccess,
+  PostmortemDocumentDelivery,
+  PostmortemDocumentMembership,
+  PostmortemDocumentOpening,
+  PostmortemDocumentOutgoingEvent,
+  PostmortemDocumentSocket,
+} from "./PostmortemDocumentRealtime";
+import {
+  AwarenessEntry,
+  AwarenessPerson,
+  readAwarenessUpdate,
+  withAwarenessPerson,
+  writeAwarenessLeft,
+  writeAwarenessUpdate,
+} from "./PostmortemAwareness";
+import ModelPermission from "../../Types/Database/Permissions/Index";
+import Query from "../../Types/Database/Query";
+import IncidentService from "../../Services/IncidentService";
+import IncidentPostmortemDocumentService, {
+  ClosedPostmortemEditingSession,
+  OpenedPostmortemDocument,
+  POSTMORTEM_EDITING_SESSION_IDLE_MS,
+  POSTMORTEM_WRITE_BACK_MAX_WAIT_MS,
+  POSTMORTEM_WRITE_BACK_QUIET_MS,
+  PostmortemWriteBack,
+} from "../../Services/IncidentPostmortemDocumentService";
+import UserService from "../../Services/UserService";
+import IncidentPostmortemVersionService from "../../Services/IncidentPostmortemVersionService";
+import PostmortemMentionNotifications, {
+  PostmortemMentionPlace,
+} from "../Incident/PostmortemMentionNotifications";
+import {
+  DocumentNode,
+  DocumentNodeType,
+  getDocumentPlainText,
+} from "../../../Utils/CollaborativeDocument/DocumentJson";
+import Incident from "../../../Models/DatabaseModels/Incident";
+import User from "../../../Models/DatabaseModels/User";
+import QueryDeepPartialEntity from "../../../Types/Database/PartialEntity";
+import ObjectID from "../../../Types/ObjectID";
+import PositiveNumber from "../../../Types/PositiveNumber";
+import { PostmortemDocumentEventKind } from "../../../Types/Realtime/PostmortemDocumentMessages";
+import RealtimeUtil from "../../../Utils/Realtime";
+import {
+  bytesToBase64,
+  createYDocFromState,
+  getMentionedIds,
+  yDocToDocument,
+} from "../../../Utils/CollaborativeDocument/DocumentYjs";
+import { pickColorForName } from "../../../Utils/DistinctColor";
+import * as Y from "yjs";
+
+/*
+ * WRITING AN INCIDENT'S POSTMORTEM TOGETHER, LIVE (#12071).
+ *
+ * The pages editing one postmortem meet in its document's room
+ * (RealtimeUtil.getPostmortemDocumentRoomId) on the Dashboard's realtime
+ * connection. Realtime holds the sockets and sends every event; this works
+ * out what it sends and to whom may hear it:
+ *
+ *   - Who may join: whoever reads the incident, by the incident's own read
+ *     (IncidentService's realtime read access: a private incident's teams,
+ *     labels) - and edit: whoever may update its postmortem note, by the
+ *     update query the API would run (ModelPermission, which keeps a private
+ *     incident's writes to its owning teams). Asked again at most every 30
+ *     seconds while they edit (RealtimeReaders.remember).
+ *   - What each page holds: its memberships, by socket, with the awareness
+ *     clients it speaks for - so a page that goes takes its cursors with it
+ *     - and the person it is, whose name and colour are set on every
+ *     awareness update it sends.
+ *   - What leaves: edits and cursors are held for DELIVERY_DELAY_MS, merged,
+ *     then handed to Realtime.deliverPostmortemDocumentEvents, which sends
+ *     them to the room's sockets whose person may read the incident now.
+ *   - What is kept: each edit at once (IncidentPostmortemDocumentService),
+ *     the incident's note written back once the edits settle, and the
+ *     editing session closed once nobody has edited for a while - here, by
+ *     a timer on the App server that heard the edits, and by the Workers'
+ *     sweep for an App server that stopped (settle).
+ */
+
+interface PendingDelivery extends PostmortemDocumentDelivery {
+  timer: ReturnType<typeof setTimeout>;
+}
+
+interface WriteBackTimer {
+  timer: ReturnType<typeof setTimeout>;
+  firstScheduledAt: number;
+}
+
+export default class PostmortemCollaboration {
+  // How long edits and cursors wait to leave together.
+  public static readonly DELIVERY_DELAY_MS: number = 40;
+
+  // How long the read of who may hear an event is waited for.
+  public static readonly ACCESS_DECISION_TIMEOUT_MS: number = 10_000;
+
+  private static memberships: WeakMap<
+    PostmortemDocumentSocket,
+    Map<string, PostmortemDocumentMembership>
+  > = new WeakMap<
+    PostmortemDocumentSocket,
+    Map<string, PostmortemDocumentMembership>
+  >();
+
+  private static pendingDeliveries: Map<string, PendingDelivery> = new Map<
+    string,
+    PendingDelivery
+  >();
+
+  private static writeBackTimers: Map<string, WriteBackTimer> = new Map<
+    string,
+    WriteBackTimer
+  >();
+
+  private static sessionTimers: Map<string, ReturnType<typeof setTimeout>> =
+    new Map<string, ReturnType<typeof setTimeout>>();
+
+  // ---- who may join and edit ---------------------------------------------------
+
+  // Who may hear a postmortem's document: whoever reads its incident.
+  public static getIncidentReadAccess(): RealtimeReadAccess {
+    return IncidentService.getRealtimeReadAccess();
+  }
+
+  /*
+   * Whether the person may read the incident, by the incident's own read
+   * (as a live update of it is decided), and change its postmortem.
+   */
+  @CaptureSpan()
+  public static async decideAccess(data: {
+    identity: RealtimeReaderIdentity;
+    tenantId: string;
+    incidentId: string;
+  }): Promise<PostmortemDocumentAccess> {
+    const readable: Map<
+      string,
+      Set<string>
+    > = await RealtimeAudience.getReadableIds({
+      tenantId: data.tenantId,
+      access: IncidentService.getRealtimeReadAccess(),
+      readers: [data.identity],
+      modelIds: [data.incidentId],
+      deadlineMs: Date.now() + this.ACCESS_DECISION_TIMEOUT_MS,
+    });
+
+    const canRead: boolean = Boolean(
+      readable
+        .get(RealtimeReaders.getKey(data.identity, data.tenantId))
+        ?.has(normalizeRealtimeId(data.incidentId)),
+    );
+
+    if (!canRead) {
+      return { canRead: false, canEdit: false };
+    }
+
+    return {
+      canRead: true,
+      canEdit: await this.canEditPostmortem(data),
+    };
+  }
+
+  /*
+   * Whether the person may change the incident's postmortem note: the
+   * update the API would make for them reaches the incident. Kept with
+   * their reader for as long as it lives (30 seconds, or until their
+   * permissions change), so an edit a moment later does not ask again.
+   */
+  @CaptureSpan()
+  public static async canEditPostmortem(data: {
+    identity: RealtimeReaderIdentity;
+    tenantId: string;
+    incidentId: string;
+  }): Promise<boolean> {
+    let reader: RealtimeReader | null = null;
+
+    try {
+      reader = await RealtimeReaders.getReader(data.identity, data.tenantId);
+    } catch (error) {
+      logger.error(error, { projectId: data.tenantId } as LogAttributes);
+      return false;
+    }
+
+    if (!reader) {
+      return false;
+    }
+
+    const props: RealtimeReader["props"] = reader.props;
+
+    return await reader.remember(
+      `postmortem-document-edit:${normalizeRealtimeId(data.incidentId)}`,
+      async (): Promise<boolean> => {
+        try {
+          const query: Query<Incident> =
+            await ModelPermission.checkUpdateQueryPermissions(
+              Incident,
+              {
+                _id: data.incidentId,
+                projectId: new ObjectID(data.tenantId),
+              } as Query<Incident>,
+              { postmortemNote: "" } as QueryDeepPartialEntity<Incident>,
+              props,
+            );
+
+          const count: PositiveNumber = await IncidentService.countBy({
+            query: query,
+            props: { isRoot: true },
+          });
+
+          return count.toNumber() > 0;
+        } catch {
+          // A refusal is an answer: they may not change it.
+          return false;
+        }
+      },
+    );
+  }
+
+  // The person a page is, as everyone in the postmortem sees them.
+  @CaptureSpan()
+  public static async describePerson(userId: string): Promise<AwarenessPerson> {
+    let name: string = "";
+
+    try {
+      const user: User | null = await UserService.findOneById({
+        id: new ObjectID(userId),
+        select: { name: true, email: true },
+        props: { isRoot: true },
+      });
+
+      name = user?.name?.toString() || user?.email?.toString() || "";
+    } catch (error) {
+      logger.error(error);
+    }
+
+    return {
+      id: userId.toLowerCase(),
+      name: name,
+      color: pickColorForName(userId.trim().toLowerCase()).toString(),
+    };
+  }
+
+  // ---- the pages in each room ----------------------------------------------------
+
+  public static getMembership(
+    socket: PostmortemDocumentSocket,
+    roomId: string,
+  ): PostmortemDocumentMembership | null {
+    return this.memberships.get(socket)?.get(roomId) || null;
+  }
+
+  public static getMemberships(
+    socket: PostmortemDocumentSocket,
+  ): Array<PostmortemDocumentMembership> {
+    return Array.from(this.memberships.get(socket)?.values() || []);
+  }
+
+  public static addMembership(
+    socket: PostmortemDocumentSocket,
+    membership: PostmortemDocumentMembership,
+  ): void {
+    const rooms: Map<string, PostmortemDocumentMembership> =
+      this.memberships.get(socket) ||
+      new Map<string, PostmortemDocumentMembership>();
+
+    // Joining again (a reconnect) keeps the awareness clients it spoke for.
+    const previous: PostmortemDocumentMembership | undefined = rooms.get(
+      membership.roomId,
+    );
+
+    if (previous) {
+      for (const [clientId, clock] of previous.awarenessClients) {
+        membership.awarenessClients.set(clientId, clock);
+      }
+    }
+
+    rooms.set(membership.roomId, membership);
+    this.memberships.set(socket, rooms);
+  }
+
+  /*
+   * Takes the page out of the room's memberships, and says its cursors are
+   * gone to the others there.
+   */
+  public static removeMembership(
+    socket: PostmortemDocumentSocket,
+    roomId: string,
+  ): PostmortemDocumentMembership | null {
+    const rooms: Map<string, PostmortemDocumentMembership> | undefined =
+      this.memberships.get(socket);
+    const membership: PostmortemDocumentMembership | undefined =
+      rooms?.get(roomId);
+
+    if (!rooms || !membership) {
+      return null;
+    }
+
+    rooms.delete(roomId);
+
+    if (membership.awarenessClients.size > 0) {
+      this.queueEvent({
+        tenantId: membership.tenantId,
+        incidentId: membership.incidentId,
+        event: {
+          kind: PostmortemDocumentEventKind.Awareness,
+          update: writeAwarenessLeft(
+            Array.from(membership.awarenessClients.entries()).map(
+              ([clientId, clock]: [number, number]): {
+                clientId: number;
+                clock: number;
+              } => {
+                return { clientId: clientId, clock: clock };
+              },
+            ),
+          ),
+          exceptSocketId: socket.id,
+        },
+      });
+    }
+
+    return membership;
+  }
+
+  // ---- opening, editing, cursors ---------------------------------------------------
+
+  /*
+   * The incident's postmortem document for a page that holds `stateVector`
+   * of it: what it is missing, and what the server holds. Null when the
+   * incident is gone.
+   */
+  @CaptureSpan()
+  public static async openForPage(data: {
+    incidentId: string;
+    stateVector: Uint8Array;
+  }): Promise<PostmortemDocumentOpening | null> {
+    const opened: OpenedPostmortemDocument | null =
+      await IncidentPostmortemDocumentService.openDocument({
+        incidentId: new ObjectID(data.incidentId),
+      });
+
+    if (!opened) {
+      return null;
+    }
+
+    let update: Uint8Array = opened.state;
+
+    if (data.stateVector.byteLength > 0) {
+      try {
+        update = Y.diffUpdate(opened.state, data.stateVector);
+      } catch {
+        // A state vector that does not read: the page gets all of it.
+        update = opened.state;
+      }
+    }
+
+    return {
+      update: update,
+      stateVector: Y.encodeStateVectorFromUpdate(opened.state),
+      mergedUpdate: opened.mergedUpdate,
+    };
+  }
+
+  /*
+   * Keeps an edit a page made, sends it to the others in the room, and
+   * writes the postmortem back once the edits settle. Throws what the
+   * document service throws for an edit it does not keep.
+   */
+  @CaptureSpan()
+  public static async applyEdit(data: {
+    socketId: string;
+    membership: PostmortemDocumentMembership;
+    update: Uint8Array;
+    userId: string;
+  }): Promise<void> {
+    await IncidentPostmortemDocumentService.applyUpdate({
+      incidentId: new ObjectID(data.membership.incidentId),
+      update: data.update,
+      userId: new ObjectID(data.userId),
+    });
+
+    this.queueEvent({
+      tenantId: data.membership.tenantId,
+      incidentId: data.membership.incidentId,
+      event: {
+        kind: PostmortemDocumentEventKind.Update,
+        update: data.update,
+        exceptSocketId: data.socketId,
+      },
+    });
+
+    this.scheduleWriteBack(data.membership.incidentId);
+  }
+
+  /*
+   * A page's cursor and presence: the clients it speaks for remembered, the
+   * person on each set to who the page is, and sent to the others in the
+   * room. Returns false for an update that is not an awareness update.
+   */
+  public static applyAwareness(data: {
+    socketId: string;
+    membership: PostmortemDocumentMembership;
+    update: Uint8Array;
+  }): boolean {
+    const entries: Array<AwarenessEntry> | null = readAwarenessUpdate(
+      data.update,
+    );
+
+    if (!entries) {
+      return false;
+    }
+
+    for (const entry of entries) {
+      if (entry.state === null) {
+        data.membership.awarenessClients.delete(entry.clientId);
+      } else {
+        data.membership.awarenessClients.set(entry.clientId, entry.clock);
+      }
+    }
+
+    this.queueEvent({
+      tenantId: data.membership.tenantId,
+      incidentId: data.membership.incidentId,
+      event: {
+        kind: PostmortemDocumentEventKind.Awareness,
+        update: writeAwarenessUpdate(
+          withAwarenessPerson(entries, data.membership.person),
+        ),
+        exceptSocketId: data.socketId,
+      },
+    });
+
+    return true;
+  }
+
+  /*
+   * A note written somewhere else - the API, a template, OneUptime AI -
+   * merged into the incident's document, and sent to the pages editing it.
+   * Nothing happens for an incident whose postmortem nobody opened yet: its
+   * note is what its document will be made from.
+   */
+  @CaptureSpan()
+  public static async onNoteWrittenElsewhere(data: {
+    projectId: ObjectID;
+    incidentId: ObjectID;
+    note: string;
+  }): Promise<void> {
+    const update: Uint8Array | null =
+      await IncidentPostmortemDocumentService.mergeNoteWrittenElsewhere({
+        incidentId: data.incidentId,
+        note: data.note,
+      });
+
+    if (update) {
+      this.queueEvent({
+        tenantId: data.projectId.toString(),
+        incidentId: data.incidentId.toString(),
+        event: {
+          kind: PostmortemDocumentEventKind.Update,
+          update: update,
+          exceptSocketId: null,
+        },
+      });
+    }
+  }
+
+  // ---- sending -----------------------------------------------------------------------
+
+  /*
+   * Holds an event for its room for DELIVERY_DELAY_MS, with the others that
+   * arrive meanwhile: edits from one page merged into one, a page's cursor
+   * only as it last was.
+   */
+  public static queueEvent(data: {
+    tenantId: string;
+    incidentId: string;
+    event: PostmortemDocumentOutgoingEvent;
+  }): void {
+    const roomId: string = RealtimeUtil.getPostmortemDocumentRoomId(
+      data.tenantId,
+      data.incidentId,
+    );
+
+    let pending: PendingDelivery | undefined =
+      this.pendingDeliveries.get(roomId);
+
+    if (!pending) {
+      pending = {
+        tenantId: normalizeRealtimeId(data.tenantId),
+        incidentId: normalizeRealtimeId(data.incidentId),
+        roomId: roomId,
+        events: [],
+        timer: setTimeout((): void => {
+          this.flush(roomId).catch((error: unknown): void => {
+            logger.error(error, {
+              projectId: data.tenantId,
+            } as LogAttributes);
+          });
+        }, this.DELIVERY_DELAY_MS),
+      };
+
+      this.unrefTimer(pending.timer);
+      this.pendingDeliveries.set(roomId, pending);
+    }
+
+    pending.events = mergeOutgoingEvent(pending.events, data.event);
+  }
+
+  // Sends what a room is holding now.
+  public static async flush(roomId: string): Promise<void> {
+    const pending: PendingDelivery | undefined =
+      this.pendingDeliveries.get(roomId);
+
+    if (!pending) {
+      return;
+    }
+
+    clearTimeout(pending.timer);
+    this.pendingDeliveries.delete(roomId);
+
+    await Realtime.deliverPostmortemDocumentEvents({
+      tenantId: pending.tenantId,
+      incidentId: pending.incidentId,
+      roomId: pending.roomId,
+      events: pending.events,
+    });
+  }
+
+  // Sends what every room is holding: for the tests, and a server stopping.
+  public static async flushAll(): Promise<void> {
+    await Promise.all(
+      Array.from(this.pendingDeliveries.keys()).map(
+        (roomId: string): Promise<void> => {
+          return this.flush(roomId);
+        },
+      ),
+    );
+  }
+
+  // ---- settling ---------------------------------------------------------------------
+
+  /*
+   * Writes the postmortem back once its edits have been quiet for
+   * POSTMORTEM_WRITE_BACK_QUIET_MS, or POSTMORTEM_WRITE_BACK_MAX_WAIT_MS
+   * after the first of them however much typing goes on; then closes the
+   * editing session once nobody has edited for its idle time.
+   */
+  public static scheduleWriteBack(incidentId: string): void {
+    const key: string = normalizeRealtimeId(incidentId);
+    const now: number = Date.now();
+    const existing: WriteBackTimer | undefined = this.writeBackTimers.get(key);
+    const firstScheduledAt: number = existing ? existing.firstScheduledAt : now;
+
+    if (existing) {
+      clearTimeout(existing.timer);
+    }
+
+    const delay: number = Math.max(
+      0,
+      Math.min(
+        POSTMORTEM_WRITE_BACK_QUIET_MS,
+        firstScheduledAt + POSTMORTEM_WRITE_BACK_MAX_WAIT_MS - now,
+      ),
+    );
+
+    const timer: ReturnType<typeof setTimeout> = setTimeout((): void => {
+      this.writeBackTimers.delete(key);
+      this.writeBack(key).catch((error: unknown): void => {
+        logger.error(error);
+      });
+    }, delay);
+
+    this.unrefTimer(timer);
+    this.writeBackTimers.set(key, {
+      timer: timer,
+      firstScheduledAt: firstScheduledAt,
+    });
+
+    // The session closes after the last edit's idle time, unless another comes.
+    const sessionTimer: ReturnType<typeof setTimeout> | undefined =
+      this.sessionTimers.get(key);
+
+    if (sessionTimer) {
+      clearTimeout(sessionTimer);
+    }
+
+    const nextSessionTimer: ReturnType<typeof setTimeout> = setTimeout(
+      (): void => {
+        this.sessionTimers.delete(key);
+        this.settle(new ObjectID(key)).catch((error: unknown): void => {
+          logger.error(error);
+        });
+      },
+      POSTMORTEM_EDITING_SESSION_IDLE_MS + 1000,
+    );
+
+    this.unrefTimer(nextSessionTimer);
+    this.sessionTimers.set(key, nextSessionTimer);
+  }
+
+  // Writes the incident's postmortem back now, if it has edits to write.
+  @CaptureSpan()
+  public static async writeBack(incidentId: string): Promise<void> {
+    const result: PostmortemWriteBack =
+      await IncidentPostmortemDocumentService.writeBack({
+        incidentId: new ObjectID(incidentId),
+      });
+
+    if (result.mergedUpdate) {
+      const incident: Incident | null = await IncidentService.findOneById({
+        id: new ObjectID(incidentId),
+        select: { projectId: true },
+        props: { isRoot: true },
+      });
+
+      if (incident?.projectId) {
+        this.queueEvent({
+          tenantId: incident.projectId.toString(),
+          incidentId: incidentId,
+          event: {
+            kind: PostmortemDocumentEventKind.Update,
+            update: result.mergedUpdate,
+            exceptSocketId: null,
+          },
+        });
+      }
+    }
+  }
+
+  /*
+   * Everything an editing session leaves to do, for an incident whose
+   * edits stopped: written back, and - once nobody has edited for the
+   * session's idle time - the session closed. Called by the timers above
+   * and by the Workers' sweep (PostmortemDocument:Settle), for what an App
+   * server that stopped left.
+   */
+  @CaptureSpan()
+  public static async settle(incidentId: ObjectID): Promise<void> {
+    await this.writeBack(incidentId.toString());
+
+    const closed: ClosedPostmortemEditingSession | null =
+      await IncidentPostmortemDocumentService.closeEditingSession({
+        incidentId: incidentId,
+        idleBefore: new Date(Date.now() - POSTMORTEM_EDITING_SESSION_IDLE_MS),
+        mentionedUserIds: (state: Uint8Array): Array<string> => {
+          return getMentionedIds(
+            yDocToDocument(createYDocFromState(bytesToBase64(state))),
+          );
+        },
+      });
+
+    if (closed) {
+      await this.onEditingSessionClosed(closed);
+    }
+  }
+
+  /*
+   * What an editing session leaves, once it closes:
+   *
+   *   - the people the postmortem mentions now that it did not before are
+   *     told (PostmortemMentionNotifications), as the person who last edited
+   *     it, whatever else the session did;
+   *   - a session that changed the postmortem says so once in the incident's
+   *     feed and its channels, and is kept as a version (#12076).
+   */
+  private static async onEditingSessionClosed(
+    closed: ClosedPostmortemEditingSession,
+  ): Promise<void> {
+    const mentionedBefore: Set<string> = new Set<string>(
+      closed.mentionedUserIdsBefore,
+    );
+    const newlyMentioned: Array<string> = closed.mentionedUserIds.filter(
+      (id: string): boolean => {
+        return !mentionedBefore.has(id);
+      },
+    );
+
+    if (newlyMentioned.length > 0) {
+      try {
+        await PostmortemMentionNotifications.notify({
+          projectId: closed.projectId,
+          incidentId: closed.incidentId,
+          userIds: newlyMentioned,
+          mentionedByUserId: closed.lastEditedByUserId,
+          place: PostmortemMentionPlace.Postmortem,
+          text: getMentionContext(closed.state, newlyMentioned),
+        });
+      } catch (error) {
+        logger.error(error, {
+          projectId: closed.projectId.toString(),
+        } as LogAttributes);
+      }
+    }
+
+    if (closed.markdown === closed.markdownBefore) {
+      return;
+    }
+
+    await IncidentService.writePostmortemNoteFeedItem({
+      incidentId: closed.incidentId,
+      projectId: closed.projectId,
+      note: closed.markdown,
+      userId: closed.lastEditedByUserId || undefined,
+    });
+
+    await IncidentPostmortemVersionService.keepEditingSessionVersion({
+      projectId: closed.projectId,
+      incidentId: closed.incidentId,
+      markdown: closed.markdown,
+      editorUserIds: closed.editorUserIds,
+      lastEditedByUserId: closed.lastEditedByUserId,
+    });
+  }
+
+  private static unrefTimer(timer: ReturnType<typeof setTimeout>): void {
+    const unref: (() => void) | undefined = (
+      timer as unknown as { unref?: () => void }
+    ).unref;
+
+    if (typeof unref === "function") {
+      unref.call(timer);
+    }
+  }
+
+  // Forgets every timer and held event: for the tests.
+  public static resetForTests(): void {
+    for (const pending of this.pendingDeliveries.values()) {
+      clearTimeout(pending.timer);
+    }
+
+    for (const writeBack of this.writeBackTimers.values()) {
+      clearTimeout(writeBack.timer);
+    }
+
+    for (const timer of this.sessionTimers.values()) {
+      clearTimeout(timer);
+    }
+
+    this.pendingDeliveries.clear();
+    this.writeBackTimers.clear();
+    this.sessionTimers.clear();
+    this.memberships = new WeakMap<
+      PostmortemDocumentSocket,
+      Map<string, PostmortemDocumentMembership>
+    >();
+  }
+}
+
+/*
+ * The words around the first of the people mentioned: the block the
+ * mention is in, as plain text, for the message that tells them.
+ */
+export const getMentionContext: (
+  state: Uint8Array,
+  userIds: Array<string>,
+) => string = (state: Uint8Array, userIds: Array<string>): string => {
+  const document: DocumentNode = yDocToDocument(
+    createYDocFromState(bytesToBase64(state)),
+  );
+  const wanted: Set<string> = new Set<string>(
+    userIds.map((id: string): string => {
+      return id.toLowerCase();
+    }),
+  );
+
+  for (const block of document.content || []) {
+    const mentions: Array<string> = getMentionedIds({
+      type: DocumentNodeType.Doc,
+      content: [block],
+    });
+
+    if (
+      mentions.some((id: string): boolean => {
+        return wanted.has(id);
+      })
+    ) {
+      return getDocumentPlainText(block);
+    }
+  }
+
+  return "";
+};
+
+/*
+ * The events a room holds, with one more: an edit from the page that sent
+ * the last one is merged into it, and a page's cursor replaces the cursor
+ * it sent before (an awareness update carries each client's whole state).
+ */
+export const mergeOutgoingEvent: (
+  events: Array<PostmortemDocumentOutgoingEvent>,
+  event: PostmortemDocumentOutgoingEvent,
+) => Array<PostmortemDocumentOutgoingEvent> = (
+  events: Array<PostmortemDocumentOutgoingEvent>,
+  event: PostmortemDocumentOutgoingEvent,
+): Array<PostmortemDocumentOutgoingEvent> => {
+  const last: PostmortemDocumentOutgoingEvent | undefined =
+    events[events.length - 1];
+
+  if (
+    last &&
+    last.kind === PostmortemDocumentEventKind.Update &&
+    event.kind === PostmortemDocumentEventKind.Update &&
+    last.exceptSocketId === event.exceptSocketId
+  ) {
+    return [
+      ...events.slice(0, -1),
+      {
+        ...last,
+        update: Y.mergeUpdates([last.update, event.update]),
+      },
+    ];
+  }
+
+  if (event.kind === PostmortemDocumentEventKind.Awareness) {
+    const newClients: Set<number> = new Set<number>(
+      (readAwarenessUpdate(event.update) || []).map(
+        (entry: AwarenessEntry): number => {
+          return entry.clientId;
+        },
+      ),
+    );
+
+    // The same page's earlier cursor for the same clients is out of date.
+    const kept: Array<PostmortemDocumentOutgoingEvent> = events.filter(
+      (existing: PostmortemDocumentOutgoingEvent): boolean => {
+        if (
+          existing.kind !== PostmortemDocumentEventKind.Awareness ||
+          existing.exceptSocketId !== event.exceptSocketId
+        ) {
+          return true;
+        }
+
+        const existingClients: Array<number> = (
+          readAwarenessUpdate(existing.update) || []
+        ).map((entry: AwarenessEntry): number => {
+          return entry.clientId;
+        });
+
+        return !existingClients.every((clientId: number): boolean => {
+          return newClients.has(clientId);
+        });
+      },
+    );
+
+    return [...kept, event];
+  }
+
+  return [...events, event];
+};
+
+/*
+ * Realtime asks this of every page that opens a postmortem to write it
+ * together; it cannot import it (see PostmortemDocumentRealtime).
+ */
+Realtime.setPostmortemDocuments(PostmortemCollaboration);

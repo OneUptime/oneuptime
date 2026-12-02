@@ -1304,6 +1304,7 @@ export class Service extends DatabaseService<UserNotificationSetting> {
     await this.addSecurityHuntNotificationSettings(userId, projectId);
     await this.addNewMemberCloudBudgetNotificationSettings(userId, projectId);
     await this.addExceptionNotificationSettings(userId, projectId);
+    await this.addPostmortemMentionNotificationSettings(userId, projectId);
     await this.addPublicNoteApprovalNotificationSettings(userId, projectId);
   }
 
@@ -1351,6 +1352,26 @@ export class Service extends DatabaseService<UserNotificationSetting> {
       userId,
       projectId,
       NotificationSettingEventType.SEND_EXCEPTION_ASSIGNED_NOTIFICATION,
+    );
+  }
+
+  /*
+   * Someone mentions the person in an incident's postmortem, or in a comment
+   * on it (PostmortemMentionNotifications, #12074), by email and push: they
+   * are asked to look at something, often while the team is writing.
+   * Idempotent - the notification seeds it too before sending, for the
+   * members who joined before it existed.
+   */
+  @CaptureSpan()
+  public async addPostmortemMentionNotificationSettings(
+    userId: ObjectID,
+    projectId: ObjectID,
+  ): Promise<void> {
+    await this.addNotificationSettingIfNotExists(
+      userId,
+      projectId,
+      NotificationSettingEventType.SEND_POSTMORTEM_MENTION_NOTIFICATION,
+      { alertByPush: true },
     );
   }
 

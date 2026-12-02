@@ -13,6 +13,8 @@ import SecurityCaseAiActionService from "../../../../Server/Services/SecurityCas
 import SecurityCasePullRequestService from "../../../../Server/Services/SecurityCasePullRequestService";
 import DataSecurityIssuePullRequestService from "../../../../Server/Services/DataSecurityIssuePullRequestService";
 import IncidentPostmortemActionItemService from "../../../../Server/Services/IncidentPostmortemActionItemService";
+import IncidentPostmortemCommentService from "../../../../Server/Services/IncidentPostmortemCommentService";
+import IncidentPostmortemVersionService from "../../../../Server/Services/IncidentPostmortemVersionService";
 import AIRunService from "../../../../Server/Services/AIRunService";
 import AIRunEventService from "../../../../Server/Services/AIRunEventService";
 import AIConversationMessageService from "../../../../Server/Services/AIConversationMessageService";
@@ -208,14 +210,21 @@ describe("every live update goes through the one check", () => {
     expect(callers.length).toBeGreaterThan(0);
     /*
      * deliver, for a record's events; deliverProjectUsageChanged, for a
-     * project's usage changing (#8626) - each after the same check.
+     * project's usage changing (#8626); deliverPostmortemDocumentEvents,
+     * for the edits and cursors of a postmortem written together, heard by
+     * whoever reads its incident (#12071) - each after the same check.
      */
     expect(Array.from(new Set(callers)).sort()).toEqual([
       "deliver",
+      "deliverPostmortemDocumentEvents",
       "deliverProjectUsageChanged",
     ]);
 
-    for (const sender of ["deliver", "deliverProjectUsageChanged"]) {
+    for (const sender of [
+      "deliver",
+      "deliverProjectUsageChanged",
+      "deliverPostmortemDocumentEvents",
+    ]) {
       const body: string = methodBody(realtime, sender);
       const audience: number = body.indexOf("RealtimeAudience.getReadableIds(");
       const firstSend: number = body.indexOf("this.sendToSockets(");
@@ -224,6 +233,23 @@ describe("every live update goes through the one check", () => {
       expect(audience).toBeGreaterThan(0);
       expect(firstSend).toBeGreaterThan(audience);
     }
+  });
+
+  test("a postmortem's edits and cursors go to those who read its incident, never back to who sent them", () => {
+    const documentEvents: string = methodBody(
+      realtime,
+      "deliverPostmortemDocumentEvents",
+    );
+
+    // The document's room, its listeners on every server, the incident's own read.
+    expect(documentEvents).toMatch(/this\.fetchListeningSockets\(/);
+    expect(documentEvents).toMatch(
+      /access: documents\.getIncidentReadAccess\(\),/,
+    );
+    expect(documentEvents).toMatch(/modelIds: \[delivery\.incidentId\],/);
+    expect(documentEvents).toMatch(/this\.getReaderOfSocket\(socket\)/);
+    // The page that sent an event does not hear it back.
+    expect(documentEvents).toMatch(/socketId !== event\.exceptSocketId/);
   });
 
   test('a project\'s usage change says only "ask again", to those who read in the project', () => {
@@ -430,6 +456,9 @@ describe("every model that sends live updates is read the way its service reads 
     DataSecurityIssuePullRequestService,
     // A colleague ticking a postmortem's action item off shows on the postmortem at once.
     IncidentPostmortemActionItemService,
+    // A reply, a resolve or a saved version shows on the postmortem at once (#12073, #12076).
+    IncidentPostmortemCommentService,
+    IncidentPostmortemVersionService,
     SecurityPlaybookRunService,
     AIRunService,
     AIRunEventService,

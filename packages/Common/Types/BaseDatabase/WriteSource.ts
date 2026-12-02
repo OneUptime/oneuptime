@@ -11,9 +11,19 @@
 enum WriteSource {
   // Ask AI, acting for the person in userId: a change they asked for and approved.
   AskAi = "AskAi",
+  /*
+   * The postmortem editor writing back what people wrote together (#12071):
+   * the edits of an editing session, last made by the person in userId.
+   * The incident's feed says the postmortem was updated once the session
+   * closes, not at each write-back (IncidentPostmortemDocumentService).
+   */
+  PostmortemEditor = "PostmortemEditor",
 }
 
-export const WRITE_SOURCES: ReadonlyArray<WriteSource> = [WriteSource.AskAi];
+export const WRITE_SOURCES: ReadonlyArray<WriteSource> = [
+  WriteSource.AskAi,
+  WriteSource.PostmortemEditor,
+];
 
 export const isWriteSource: (value: unknown) => value is WriteSource = (
   value: unknown,

@@ -53,6 +53,37 @@ enum EventName {
    * reconnecting lets the subscriptions through.
    */
   SsoAuthorizationRequired = "SsoAuthorizationRequired",
+
+  /*
+   * Client -> server, answered (an acknowledgement). The page opens an
+   * incident's postmortem to write it together (#12071). The payload is
+   * PostmortemDocumentJoinRequest: the project, the incident and the
+   * document's Yjs state vector the page holds (empty the first time). The
+   * join is asked as an API read of the incident is (RealtimeJoinAccess,
+   * then the incident's own read), and editing as an update of its
+   * postmortem note is; the answer (PostmortemDocumentJoinAnswer) carries
+   * what the page is missing and whether it may edit. The socket then
+   * hears the document's room (RealtimeUtil.getPostmortemDocumentRoomId),
+   * where each event is a PostmortemDocumentEvent.
+   */
+  JoinPostmortemDocument = "JoinPostmortemDocument",
+
+  /*
+   * Client -> server, answered. An edit of a postmortem the socket joined
+   * to edit: a Yjs update (PostmortemDocumentUpdateRequest). It is kept,
+   * and sent to everyone else in the room who may read the incident.
+   */
+  PostmortemDocumentUpdate = "PostmortemDocumentUpdate",
+
+  /*
+   * Client -> server. Who is in a postmortem and where their cursor is: a
+   * Yjs awareness update, sent on to everyone else in the room who may read
+   * the incident, and never kept.
+   */
+  PostmortemDocumentAwareness = "PostmortemDocumentAwareness",
+
+  // Client -> server. The page closed the postmortem: it leaves the room.
+  LeavePostmortemDocument = "LeavePostmortemDocument",
 }
 
 export default EventName;

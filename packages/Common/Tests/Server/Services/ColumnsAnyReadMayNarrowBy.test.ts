@@ -12,6 +12,8 @@ import SecurityCasePullRequestService from "../../../Server/Services/SecurityCas
 import DataSecurityIssuePullRequestService from "../../../Server/Services/DataSecurityIssuePullRequestService";
 import SecurityPlaybookRunService from "../../../Server/Services/SecurityPlaybookRunService";
 import IncidentPostmortemActionItemService from "../../../Server/Services/IncidentPostmortemActionItemService";
+import IncidentPostmortemCommentService from "../../../Server/Services/IncidentPostmortemCommentService";
+import IncidentPostmortemVersionService from "../../../Server/Services/IncidentPostmortemVersionService";
 import AIRunService from "../../../Server/Services/AIRunService";
 import AIRunEventService from "../../../Server/Services/AIRunEventService";
 import AIConversationMessageService from "../../../Server/Services/AIConversationMessageService";
@@ -202,6 +204,8 @@ const SERVICES: Array<DatabaseService<BaseModel>> = [
   // And one a person linked to a Data Security issue (#10831): on the issue at once.
   DataSecurityIssuePullRequestService,
   IncidentPostmortemActionItemService,
+  IncidentPostmortemCommentService,
+  IncidentPostmortemVersionService,
   SecurityPlaybookRunService,
   AIRunService,
   AIRunEventService,
@@ -374,6 +378,9 @@ describe("every column a read is narrowed by is one some read may be narrowed by
       "AIConversationMessage.userId",
       // An action item of a private incident.
       "IncidentPostmortemActionItem.incidentId",
+      // A comment on, and a version of, a private incident's postmortem.
+      "IncidentPostmortemComment.incidentId",
+      "IncidentPostmortemVersion.incidentId",
     ]) {
       expect({ column, seen: seen.has(column) }).toEqual({
         column,

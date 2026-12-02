@@ -17,6 +17,7 @@ import {
   isBase64,
   markNameFromAttribute,
   MAX_BLOCK_COMPARISONS,
+  mergeMarkdownIntoYFragment,
   yDocToDocument,
   yDocToMarkdown,
 } from "../../../Utils/CollaborativeDocument/DocumentYjs";
@@ -260,6 +261,98 @@ describe("DocumentYjs", () => {
     getDocumentFragment(document).insert(0, [text]);
 
     expect(yDocToMarkdown(document)).toBe("loose words");
+  });
+});
+
+describe("mergeMarkdownIntoYFragment", () => {
+  const merge: (data: { base: string; ours: string; theirs: string }) => {
+    markdown: string;
+    changed: boolean;
+  } = (data: {
+    base: string;
+    ours: string;
+    theirs: string;
+  }): { markdown: string; changed: boolean } => {
+    const document: Y.Doc = createYDocFromMarkdown(data.base);
+    applyMarkdownToYDoc({ document: document, markdown: data.ours });
+
+    const changed: boolean = mergeMarkdownIntoYFragment({
+      fragment: getDocumentFragment(document),
+      base: data.base,
+      theirs: data.theirs,
+    });
+
+    return { markdown: yDocToMarkdown(document), changed: changed };
+  };
+
+  test("with nothing edited here, their Markdown is what the document says", () => {
+    expect(
+      merge({ base: "A\n\nB", ours: "A\n\nB", theirs: "A\n\nB changed\n\nC" }),
+    ).toEqual({ markdown: "A\n\nB changed\n\nC", changed: true });
+  });
+
+  test("their change to one block and ours to another both stay", () => {
+    expect(
+      merge({
+        base: "Summary\n\nImpact\n\nRoot cause",
+        ours: "Summary, edited here\n\nImpact\n\nRoot cause",
+        theirs: "Summary\n\nImpact\n\nRoot cause, from the API",
+      }).markdown,
+    ).toBe("Summary, edited here\n\nImpact\n\nRoot cause, from the API");
+  });
+
+  test("a block they added goes after the block it followed", () => {
+    expect(
+      merge({
+        base: "A\n\nB",
+        ours: "New first\n\nA\n\nB",
+        theirs: "A\n\nAdded after A\n\nB",
+      }).markdown,
+    ).toBe("New first\n\nA\n\nAdded after A\n\nB");
+  });
+
+  test("a block they removed goes, unless it was edited here", () => {
+    expect(
+      merge({ base: "A\n\nB\n\nC", ours: "A\n\nB\n\nC", theirs: "A\n\nC" })
+        .markdown,
+    ).toBe("A\n\nC");
+
+    expect(
+      merge({
+        base: "A\n\nB\n\nC",
+        ours: "A\n\nB edited\n\nC",
+        theirs: "A\n\nC",
+      }).markdown,
+    ).toBe("A\n\nB edited\n\nC");
+  });
+
+  test("a block both sides changed is kept both ways, nothing lost", () => {
+    expect(
+      merge({
+        base: "A\n\nB",
+        ours: "A\n\nB ours",
+        theirs: "A\n\nB theirs",
+      }).markdown,
+    ).toBe("A\n\nB ours\n\nB theirs");
+  });
+
+  test("their Markdown being the base again changes nothing", () => {
+    expect(
+      merge({ base: "A\n\nB", ours: "A\n\nB ours", theirs: "A\n\nB" }),
+    ).toEqual({ markdown: "A\n\nB ours", changed: false });
+  });
+
+  test("from an empty base, what they wrote is added to ours", () => {
+    expect(merge({ base: "", ours: "Ours", theirs: "Theirs" }).markdown).toBe(
+      "Theirs\n\nOurs",
+    );
+  });
+
+  test("everything removed by them leaves one empty paragraph", () => {
+    expect(merge({ base: "A", ours: "A", theirs: "" })).toEqual({
+      markdown: "",
+      changed: true,
+    });
   });
 });
 

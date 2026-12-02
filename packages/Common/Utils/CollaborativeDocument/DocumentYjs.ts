@@ -459,6 +459,182 @@ export const applyDocumentToYFragment: (data: {
   return true;
 };
 
+const topLevelBlocks: (document: DocumentNode) => Array<DocumentNode> = (
+  document: DocumentNode,
+): Array<DocumentNode> => {
+  return (
+    document.type === DocumentNodeType.Doc ? document.content || [] : [document]
+  ).filter((block: DocumentNode): boolean => {
+    // An empty paragraph reads as nothing, and changes nothing.
+    return blockKey(block) !== blockKey({ type: DocumentNodeType.Paragraph });
+  });
+};
+
+/*
+ * Merges a change made somewhere else - the Markdown went from `base` to
+ * `theirs`, written by the API, a template, OneUptime AI - into the shared
+ * fragment, which may hold edits of its own made since `base` that were not
+ * written anywhere yet. Block by block, three ways:
+ *
+ *   - a block they removed is removed, if it is still as it was in `base`
+ *     (one that was edited here meanwhile stays);
+ *   - a block they added goes after the block it followed in `theirs`, where
+ *     that block is now;
+ *   - every block they left alone stays as it is here, edits and comments
+ *     included.
+ *
+ * A block both sides changed is kept both ways, theirs right after ours:
+ * nothing anyone wrote is lost. Returns whether the fragment changed.
+ */
+export const mergeMarkdownIntoYFragment: (data: {
+  fragment: Y.XmlFragment;
+  base: string | null | undefined;
+  theirs: string | null | undefined;
+  origin?: unknown;
+}) => boolean = (data: {
+  fragment: Y.XmlFragment;
+  base: string | null | undefined;
+  theirs: string | null | undefined;
+  origin?: unknown;
+}): boolean => {
+  const fragment: Y.XmlFragment = data.fragment;
+  const baseBlocks: Array<DocumentNode> = topLevelBlocks(
+    markdownToDocument(data.base),
+  );
+  const theirBlocks: Array<DocumentNode> = topLevelBlocks(
+    markdownToDocument(data.theirs),
+  );
+  const baseKeys: Array<string> = baseBlocks.map(blockKey);
+  const theirKeys: Array<string> = theirBlocks.map(blockKey);
+  const currentKeys: Array<string> = fragment
+    .toArray()
+    .map((child: unknown): string => {
+      return blockKey(readTopLevelChild(child));
+    });
+
+  const theirSteps: Array<BlockStep> | null = getBlockSteps(
+    baseKeys,
+    theirBlocks,
+    theirKeys,
+  );
+  const ourSteps: Array<BlockStep> | null = getBlockSteps(
+    baseKeys,
+    currentKeys.map((key: string): DocumentNode => {
+      return { type: key };
+    }),
+    currentKeys,
+  );
+
+  // Too large to compare: what they wrote is written whole, as before.
+  if (theirSteps === null || ourSteps === null) {
+    return applyDocumentToYFragment({
+      fragment: fragment,
+      document: createDocument(theirBlocks),
+      origin: data.origin,
+    });
+  }
+
+  // Where each block of `base` is here, if it is still as it was.
+  const baseToCurrent: Array<number | null> = baseBlocks.map((): null => {
+    return null;
+  });
+  let baseIndex: number = 0;
+  let currentIndex: number = 0;
+
+  for (const step of ourSteps) {
+    if (step.change === BlockChange.Keep) {
+      baseToCurrent[baseIndex] = currentIndex;
+      baseIndex++;
+      currentIndex++;
+    } else if (step.change === BlockChange.Delete) {
+      baseIndex++;
+    } else {
+      currentIndex++;
+    }
+  }
+
+  // What they did, as deletions here and blocks to add after a block here.
+  const deleted: Set<number> = new Set<number>();
+  const insertedAfter: Map<number, Array<DocumentNode>> = new Map<
+    number,
+    Array<DocumentNode>
+  >();
+  // -1: before the first block.
+  let anchor: number = -1;
+  baseIndex = 0;
+
+  for (const step of theirSteps) {
+    if (step.change === BlockChange.Keep) {
+      const here: number | null = baseToCurrent[baseIndex]!;
+      if (here !== null) {
+        anchor = here;
+      }
+      baseIndex++;
+    } else if (step.change === BlockChange.Delete) {
+      const here: number | null = baseToCurrent[baseIndex]!;
+      if (here !== null) {
+        deleted.add(here);
+        anchor = here;
+      } else {
+        /*
+         * Edited here as well: what they wrote in its place goes after
+         * ours, at the end of the blocks here up to the next one both
+         * sides kept.
+         */
+        let nextKept: number = currentKeys.length;
+
+        for (const mapped of baseToCurrent) {
+          if (mapped !== null && mapped > anchor && mapped < nextKept) {
+            nextKept = mapped;
+          }
+        }
+
+        anchor = Math.max(anchor, nextKept - 1);
+      }
+      baseIndex++;
+    } else {
+      const list: Array<DocumentNode> = insertedAfter.get(anchor) || [];
+      list.push(step.block!);
+      insertedAfter.set(anchor, list);
+    }
+  }
+
+  if (deleted.size === 0 && insertedAfter.size === 0) {
+    return false;
+  }
+
+  const apply: () => void = (): void => {
+    // From the last block back, so the places still to change stay where they are.
+    for (let index: number = currentKeys.length - 1; index >= -1; index--) {
+      const toInsert: Array<DocumentNode> | undefined =
+        insertedAfter.get(index);
+
+      if (toInsert && toInsert.length > 0) {
+        fragment.insert(index + 1, toInsert.map(createYElement));
+      }
+
+      if (index >= 0 && deleted.has(index)) {
+        fragment.delete(index, 1);
+      }
+    }
+
+    // A document is never left with no block at all.
+    if (fragment.length === 0) {
+      fragment.insert(0, [
+        createYElement({ type: DocumentNodeType.Paragraph }),
+      ]);
+    }
+  };
+
+  if (fragment.doc) {
+    fragment.doc.transact(apply, data.origin ?? SERVER_ORIGIN);
+  } else {
+    apply();
+  }
+
+  return true;
+};
+
 // A new shared document holding the Markdown.
 export const createYDocFromMarkdown: (
   markdown: string | null | undefined,
