@@ -61,8 +61,13 @@ import {
   ListGroup,
   ListItem,
 } from "../components/ListGroup";
+import GlobalSearchResults, {
+  describeSearchKinds,
+  type SearchKind,
+} from "../components/GlobalSearchResults";
 import QueryErrorNotice from "../components/QueryErrorNotice";
 import ScreenIntro from "../components/ScreenIntro";
+import SearchField from "../components/SearchField";
 import SectionHeader from "../components/SectionHeader";
 import SkeletonCard from "../components/SkeletonCard";
 import StatusPill, { type StatusTone } from "../components/StatusPill";
@@ -227,8 +232,11 @@ interface CountRowProps {
   count: number | undefined;
   known: boolean;
   iconName: keyof typeof Ionicons.glyphMap;
-  iconColor: string;
-  /** Colour for a non-zero count that deserves a second look. */
+  /**
+   * Colour for a non-zero count that deserves a second look. The row's icon
+   * takes it too while the count does; otherwise the icon is the list's
+   * quiet grey, so a row is only coloured when something in it is wrong.
+   */
   highlightColor?: string;
   accessibilityHint: string;
   testID: string;
@@ -242,7 +250,6 @@ function CountRow({
   count,
   known,
   iconName,
-  iconColor,
   highlightColor,
   accessibilityHint,
   testID,
@@ -259,7 +266,7 @@ function CountRow({
       title={label}
       subtitle={subtitle}
       icon={iconName}
-      iconColor={iconColor}
+      iconColor={highlighted ? highlightColor : undefined}
       showChevron
       accessibilityLabel={countAccessibilityLabel(
         label,
@@ -493,6 +500,57 @@ export default function HomeScreen(): React.JSX.Element {
   }, [lastRefreshedAt, now, countsError]);
 
   const { lightImpact } = useHaptics();
+
+  /*
+   * A search typed on Home: while there is one, the page is its results -
+   * incidents, alerts and monitors - and the overview comes back when it
+   * is cleared.
+   */
+  const [searchQuery, setSearchQuery] = useState<string>("");
+  const searchKinds: SearchKind[] = [
+    ...(showIncidents ? (["incidents"] as SearchKind[]) : []),
+    ...(showAlerts ? (["alerts"] as SearchKind[]) : []),
+    ...(showMonitors ? (["monitors"] as SearchKind[]) : []),
+  ];
+  const searchActive: boolean =
+    searchKinds.length > 0 && searchQuery.trim().length > 0;
+  const openIncidentFromSearch: (
+    incidentId: string,
+    projectId: string,
+  ) => void = useCallback(
+    (incidentId: string, projectId: string): void => {
+      lightImpact();
+      navigation.navigate("Inbox", {
+        screen: "IncidentDetail",
+        params: { incidentId, projectId },
+      });
+    },
+    [lightImpact, navigation],
+  );
+  const openAlertFromSearch: (alertId: string, projectId: string) => void =
+    useCallback(
+      (alertId: string, projectId: string): void => {
+        lightImpact();
+        navigation.navigate("Inbox", {
+          screen: "AlertDetail",
+          params: { alertId, projectId },
+        });
+      },
+      [lightImpact, navigation],
+    );
+  const openMonitorFromSearch: (monitorId: string, projectId: string) => void =
+    useCallback(
+      (monitorId: string, projectId: string): void => {
+        lightImpact();
+        navigation.navigate("Monitors", {
+          screen: "MonitorDetail",
+          // The Monitors list stays under the monitor, so Back leads to it.
+          initial: false,
+          params: { monitorId, projectId },
+        });
+      },
+      [lightImpact, navigation],
+    );
 
   const [unauthenticatedSsoProjects, setUnauthenticatedSsoProjects] = useState<
     ProjectItem[]
@@ -890,7 +948,6 @@ export default function HomeScreen(): React.JSX.Element {
                     : `Approval needed on ${awaitingApproval} cases`
                   : undefined
               }
-              iconColor={theme.colors.statusWarning}
               highlightColor={theme.colors.statusWarning}
               iconName="shield-outline"
               known={securityKnown}
@@ -963,7 +1020,6 @@ export default function HomeScreen(): React.JSX.Element {
           testID="home-row-monitor-issues"
           count={inoperationalMonitorCount}
           label="Monitor issues"
-          iconColor={theme.colors.statusError}
           highlightColor={theme.colors.statusError}
           iconName="alert-circle-outline"
           known={countIsKnown}
@@ -979,7 +1035,6 @@ export default function HomeScreen(): React.JSX.Element {
           testID="home-row-all-monitors"
           count={monitorCount}
           label="All monitors"
-          iconColor={theme.colors.statusSuccess}
           iconName="pulse-outline"
           known={countIsKnown}
           accessibilityHint="Opens every monitor"
@@ -994,7 +1049,6 @@ export default function HomeScreen(): React.JSX.Element {
           testID="home-row-disabled-monitors"
           count={disabledMonitorCount}
           label="Disabled monitors"
-          iconColor={theme.colors.textSecondary}
           iconName="pause-circle-outline"
           known={countIsKnown}
           accessibilityHint="Opens monitors whose checks are switched off"
@@ -1011,7 +1065,6 @@ export default function HomeScreen(): React.JSX.Element {
             count={maintenanceSummary.totalActiveCount}
             label="Active & upcoming maintenance"
             subtitle={maintenanceSubtitle}
-            iconColor={theme.colors.statusInfo}
             highlightColor={
               maintenanceSummary.ongoingCount > 0
                 ? theme.colors.statusInfo
@@ -1050,7 +1103,6 @@ export default function HomeScreen(): React.JSX.Element {
               testID="home-row-incident-episodes"
               count={incidentEpisodeCount}
               label="Incident Episodes"
-              iconColor={theme.colors.severityCritical}
               iconName="layers-outline"
               known={countIsKnown}
               accessibilityHint="Opens active incident episodes in the inbox"
@@ -1071,7 +1123,6 @@ export default function HomeScreen(): React.JSX.Element {
               testID="home-row-alert-episodes"
               count={alertEpisodeCount}
               label="Alert Episodes"
-              iconColor={theme.colors.severityMajor}
               iconName="layers-outline"
               known={countIsKnown}
               accessibilityHint="Opens active alert episodes in the inbox"
@@ -1217,6 +1268,9 @@ export default function HomeScreen(): React.JSX.Element {
         gap: spacing.xxl,
       }}
       refreshControl={refreshControl}
+      // A result tapped while the keyboard is up opens on the first tap.
+      keyboardShouldPersistTaps="handled"
+      keyboardDismissMode="on-drag"
     >
       <View style={{ gap: spacing.xs }}>
         <ScreenIntro
@@ -1296,11 +1350,38 @@ export default function HomeScreen(): React.JSX.Element {
             </View>
           ) : null}
         </View>
+        {searchKinds.length > 0 ? (
+          <View style={{ marginTop: spacing.md }}>
+            <SearchField
+              testID="home-search"
+              value={searchQuery}
+              onChangeText={setSearchQuery}
+              placeholder={`Search ${describeSearchKinds(searchKinds)}`}
+              accessibilityLabel={`Search ${describeSearchKinds(searchKinds)}`}
+            />
+          </View>
+        ) : null}
       </View>
-      {ssoBanner}
+      {searchActive ? (
+        <GlobalSearchResults
+          query={searchQuery}
+          showIncidents={showIncidents}
+          showAlerts={showAlerts}
+          showMonitors={showMonitors}
+          onOpenIncident={openIncidentFromSearch}
+          onOpenAlert={openAlertFromSearch}
+          onOpenMonitor={openMonitorFromSearch}
+        />
+      ) : null}
+      {searchActive ? null : ssoBanner}
       <View
         testID="home-columns"
         style={{
+          /*
+           * Hidden, not unmounted, while a search is up: clearing it brings
+           * the overview straight back, scrolled where it was.
+           */
+          display: searchActive ? "none" : "flex",
           flexDirection: useTwoColumnsLayout ? "row" : "column",
           alignItems: useTwoColumnsLayout ? "flex-start" : "stretch",
           gap: spacing.xl,

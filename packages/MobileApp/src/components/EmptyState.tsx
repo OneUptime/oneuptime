@@ -17,6 +17,7 @@ type EmptyIcon =
   | "access"
   | "success"
   | "error"
+  | "search"
   | "default";
 
 interface EmptyStateProps {
@@ -39,6 +40,7 @@ const iconMap: Record<EmptyIcon, keyof typeof Ionicons.glyphMap> = {
   access: "lock-closed-outline",
   success: "checkmark-circle-outline",
   error: "cloud-offline-outline",
+  search: "search-outline",
   default: "remove-circle-outline",
 };
 

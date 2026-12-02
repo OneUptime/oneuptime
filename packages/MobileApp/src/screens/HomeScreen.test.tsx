@@ -229,6 +229,61 @@ jest.mock("../hooks/useHomeUrgentItems", () => {
   };
 });
 
+/*
+ * The recent lists a search typed on Home reads. Home asks for them only
+ * while a search is up, so the rest of this suite never reaches them.
+ */
+const mockSearchIncidents: { current: Array<Record<string, unknown>> } = {
+  current: [],
+};
+const mockSearchAlerts: { current: Array<Record<string, unknown>> } = {
+  current: [],
+};
+const mockSearchMonitors: { current: Array<Record<string, unknown>> } = {
+  current: [],
+};
+
+function mockSearchList(items: Array<Record<string, unknown>>): {
+  items: Array<Record<string, unknown>>;
+  isLoading: boolean;
+  isError: boolean;
+  refetch: () => Promise<void>;
+} {
+  return {
+    items,
+    isLoading: false,
+    isError: false,
+    refetch: async () => {
+      return undefined;
+    },
+  };
+}
+
+jest.mock("../hooks/useAllProjectIncidents", () => {
+  return {
+    DEFAULT_LIST_FETCH_LIMIT: 100,
+    useAllProjectIncidents: () => {
+      return mockSearchList(mockSearchIncidents.current);
+    },
+  };
+});
+
+jest.mock("../hooks/useAllProjectAlerts", () => {
+  return {
+    useAllProjectAlerts: () => {
+      return mockSearchList(mockSearchAlerts.current);
+    },
+  };
+});
+
+jest.mock("../hooks/useAllProjectMonitors", () => {
+  return {
+    useAllProjectMonitors: () => {
+      return mockSearchList(mockSearchMonitors.current);
+    },
+  };
+});
+
 jest.mock("../hooks/useNow", () => {
   return {
     useNow: () => {
@@ -1127,6 +1182,38 @@ describe("Service health and grouped event rows", () => {
     expect(
       flatStyle(screen.getByTestId("home-row-monitor-issues-count")).color,
     ).toBe(lightColors.textSecondary);
+  });
+
+  test("a row's icon is grey, unless its count is one that needs a look", async () => {
+    const view: Awaited<ReturnType<typeof render>> = await render(
+      <HomeScreen />,
+    );
+
+    /*
+     * A list of icons in five colours read as five warnings. Only a row
+     * whose count deserves a second look colours its icon, with its count.
+     */
+    function iconTint(testID: string): string | undefined {
+      const glyph: RenderedElement = within(
+        screen.getByTestId(`${testID}-icon`),
+      ).getByText(/./);
+      return flatStyle(glyph).color as string | undefined;
+    }
+
+    expect(iconTint("home-row-monitor-issues")).toBe(lightColors.statusError);
+    for (const testID of [
+      "home-row-all-monitors",
+      "home-row-disabled-monitors",
+      "home-row-incident-episodes",
+      "home-row-alert-episodes",
+    ]) {
+      expect(iconTint(testID)).toBe(lightColors.textSecondary);
+    }
+
+    mockCounts.current = countsWith({ inoperationalMonitorCount: 0 });
+    await view.rerender(<HomeScreen />);
+
+    expect(iconTint("home-row-monitor-issues")).toBe(lightColors.textSecondary);
   });
 
   test("unknown counts in rows are muted placeholders", async () => {
@@ -2045,5 +2132,175 @@ describe("Command-center upgrades on Home", () => {
     await render(<HomeScreen />);
 
     expect(screen.queryByTestId("home-row-scheduled-maintenance")).toBeNull();
+  });
+});
+
+describe("Searching from Home", () => {
+  const RED: { r: number; g: number; b: number } = { r: 192, g: 38, b: 28 };
+
+  beforeEach(() => {
+    mockProjects.current = [makeProject()];
+    mockProjectLoadError.current = null;
+    mockOnCall.current = onCallOnDuty();
+    mockColorScheme.current = "light";
+    mockCounts.current = countsWith({ incidentCount: 1, monitorCount: 2 });
+    mockSearchIncidents.current = [
+      {
+        projectId: "project-1",
+        projectName: "Aurora Production",
+        item: {
+          _id: "incident-1",
+          title: "Checkout API latency above threshold",
+          incidentNumber: 1042,
+          incidentNumberWithPrefix: "INC-1042",
+          declaredAt: "2026-12-02T10:00:00.000Z",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          currentIncidentState: { name: "Investigating", color: RED },
+          incidentSeverity: { _id: "sev", name: "Critical", color: RED },
+          monitors: [],
+        },
+      },
+    ];
+    mockSearchAlerts.current = [
+      {
+        projectId: "project-1",
+        projectName: "Aurora Production",
+        item: {
+          _id: "alert-1",
+          title: "Checkout error rate above 2%",
+          alertNumber: 208,
+          alertNumberWithPrefix: "ALT-208",
+          createdAt: "2026-12-02T10:00:00.000Z",
+          currentAlertState: { name: "Acknowledged", color: RED },
+          alertSeverity: { _id: "sev", name: "Warning", color: RED },
+          monitor: null,
+        },
+      },
+    ];
+    mockSearchMonitors.current = [
+      {
+        projectId: "project-1",
+        projectName: "Aurora Production",
+        item: {
+          _id: "monitor-1",
+          name: "Checkout API",
+          monitorType: "Website",
+          firstMeasuredAt: "2026-11-01T00:00:00.000Z",
+          createdAt: "2026-11-01T00:00:00.000Z",
+          currentMonitorStatus: {
+            name: "Operational",
+            color: { r: 8, g: 122, b: 74 },
+            isOperationalState: true,
+          },
+        },
+      },
+    ];
+  });
+
+  afterEach(() => {
+    resetProductsOffOnServer();
+    jest.restoreAllMocks();
+  });
+
+  // Hidden, the overview is out of the screen reader's way as well.
+  function overviewDisplay(): unknown {
+    return StyleSheet.flatten(
+      screen.getByTestId("home-columns", { includeHiddenElements: true }).props
+        .style,
+    ).display;
+  }
+
+  test("the field under the title names what it searches", async () => {
+    await render(<HomeScreen />);
+
+    expect(
+      screen.getByLabelText("Search incidents, alerts and monitors"),
+    ).toBeTruthy();
+    expect(screen.queryByTestId("global-search-results")).toBeNull();
+    expect(overviewDisplay()).toBe("flex");
+  });
+
+  test("a search takes the overview's place, and clearing it brings the overview back", async () => {
+    await render(<HomeScreen />);
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "checkout");
+
+    expect(screen.getByTestId("global-search-results")).toBeTruthy();
+    expect(
+      screen.getByText("Checkout API latency above threshold"),
+    ).toBeTruthy();
+    expect(screen.getByText("Checkout error rate above 2%")).toBeTruthy();
+    expect(screen.getByText("Checkout API")).toBeTruthy();
+    expect(overviewDisplay()).toBe("none");
+    expect(screen.queryByTestId("home-columns")).toBeNull();
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "");
+
+    expect(screen.queryByTestId("global-search-results")).toBeNull();
+    expect(overviewDisplay()).toBe("flex");
+  });
+
+  test("spaces alone are not a search", async () => {
+    await render(<HomeScreen />);
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "   ");
+
+    expect(screen.queryByTestId("global-search-results")).toBeNull();
+    expect(overviewDisplay()).toBe("flex");
+  });
+
+  test("a result opens its record where the Inbox and Monitors tabs keep it", async () => {
+    await render(<HomeScreen />);
+    await fireEvent.changeText(screen.getByTestId("home-search"), "checkout");
+
+    await fireEvent.press(
+      screen.getByTestId("global-search-result-incident-incident-1"),
+    );
+    expect(mockNavigate).toHaveBeenLastCalledWith("Inbox", {
+      screen: "IncidentDetail",
+      params: { incidentId: "incident-1", projectId: "project-1" },
+    });
+
+    await fireEvent.press(
+      screen.getByTestId("global-search-result-alert-alert-1"),
+    );
+    expect(mockNavigate).toHaveBeenLastCalledWith("Inbox", {
+      screen: "AlertDetail",
+      params: { alertId: "alert-1", projectId: "project-1" },
+    });
+
+    await fireEvent.press(
+      screen.getByTestId("global-search-result-monitor-monitor-1"),
+    );
+    expect(mockNavigate).toHaveBeenLastCalledWith("Monitors", {
+      screen: "MonitorDetail",
+      initial: false,
+      params: { monitorId: "monitor-1", projectId: "project-1" },
+    });
+    expect(mockLightImpact).toHaveBeenCalled();
+  });
+
+  test("a tap on a result is not spent closing the keyboard", async () => {
+    await render(<HomeScreen />);
+
+    expect(
+      screen.getByTestId("home-scroll").props.keyboardShouldPersistTaps,
+    ).toBe("handled");
+  });
+
+  test("with Monitors off on the server, the field and its results leave monitors out", async () => {
+    jest
+      .spyOn(ServerProductsApi, "fetchProductsOffOnServer")
+      .mockResolvedValue(new Set([AppProduct.Monitors]));
+    await loadProductsOffOnServer("project-1");
+
+    await render(<HomeScreen />);
+
+    expect(screen.getByLabelText("Search incidents and alerts")).toBeTruthy();
+
+    await fireEvent.changeText(screen.getByTestId("home-search"), "checkout");
+
+    expect(screen.queryByTestId("global-search-monitors")).toBeNull();
+    expect(screen.getByTestId("global-search-incidents")).toBeTruthy();
   });
 });
