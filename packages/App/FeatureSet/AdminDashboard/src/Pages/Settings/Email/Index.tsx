@@ -50,6 +50,7 @@ import {
   UseServerSetupChecklistResult,
 } from "Common/UI/Utils/ServerSetupChecklist";
 import ServerSendingStatusLoader from "Common/UI/Utils/ServerSending";
+import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import GlobalConfig, {
   EmailServerType,
@@ -192,29 +193,35 @@ const Settings: FunctionComponent = (): ReactElement => {
 
   const fetchItem: PromiseVoidFunction = async (): Promise<void> => {
     setIsLoading(true);
+    setError("");
 
-    const globalConfig: GlobalConfig | null =
-      await ModelAPI.getItem<GlobalConfig>({
-        modelType: GlobalConfig,
-        id: ObjectID.getZeroObjectID(),
-        select: {
-          _id: true,
-          emailServerType: true,
-        },
-      });
+    try {
+      const globalConfig: GlobalConfig | null =
+        await ModelAPI.getItem<GlobalConfig>({
+          modelType: GlobalConfig,
+          id: ObjectID.getZeroObjectID(),
+          select: {
+            _id: true,
+            emailServerType: true,
+          },
+        });
 
-    if (globalConfig) {
-      setemailServerType(
-        globalConfig.emailServerType || EmailServerType.CustomSMTP,
-      );
+      if (globalConfig) {
+        setemailServerType(
+          globalConfig.emailServerType || EmailServerType.CustomSMTP,
+        );
+      }
+    } catch (err) {
+      setError(API.getFriendlyMessage(err));
+    } finally {
+      setIsLoading(false);
     }
-
-    setIsLoading(false);
   };
 
   useEffect(() => {
     fetchItem().catch((err: Error) => {
-      setError(err.message);
+      setError(API.getFriendlyMessage(err));
+      setIsLoading(false);
     });
   }, []);
 
@@ -223,7 +230,14 @@ const Settings: FunctionComponent = (): ReactElement => {
   }
 
   if (error) {
-    return <ErrorMessage message={error} />;
+    return (
+      <ErrorMessage
+        message={error}
+        onRefreshClick={() => {
+          void fetchItem();
+        }}
+      />
+    );
   }
 
   // An Email Server Type in the reader's words: a provider's name is its own in every language.
