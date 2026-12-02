@@ -64010,12 +64010,16 @@
     "dismiss": "Dialog oder Bereich schließen",
     "groups": {
       "general": "Allgemein",
-      "goTo": "Gehe zu"
+      "goTo": "Gehe zu",
+      "triage": "Vorfall- & Alarm-Triage"
     },
     "searchList": "Liste auf dieser Seite durchsuchen",
     "showShortcuts": "Tastenkürzel anzeigen",
     "then": "dann",
-    "title": "Tastenkürzel"
+    "title": "Tastenkürzel",
+    "triageAcknowledge": "Vorfall oder Alarm bestätigen",
+    "triageResolve": "Vorfall oder Alarm lösen",
+    "triagePostUpdate": "Update veröffentlichen oder Notiz hinzufügen"
   },
   "keys": "Schlüssel",
   "kube-bench could not finish here: {{output}}": "kube-bench konnte hier nicht abgeschlossen werden: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Projekte durchsuchen…",
   "You're all caught up": "Alles erledigt",
   "No active incidents, alerts, or pending items.": "Keine aktiven Vorfälle, Warnungen oder ausstehenden Elemente.",
-  "Notification settings": "Benachrichtigungseinstellungen"
+  "Notification settings": "Benachrichtigungseinstellungen",
+  "Draft restored": "Entwurf wiederhergestellt",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Kundenorientiertes Update — wird auf Statusseiten veröffentlicht und benachrichtigt Abonnenten, sofern unten nicht abgewählt.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Kundenorientiertes Update — wird auf Ihrer Statusseite veröffentlicht, ohne Abonnenten zu benachrichtigen.",
+  "Public update — no status page shows this record yet.": "Öffentliches Update — noch keine Statusseite zeigt diesen Eintrag an.",
+  "Public update — review status page notifications below before posting.": "Öffentliches Update — prüfen Sie die Statusseiten-Benachrichtigungen unten vor dem Veröffentlichen.",
+  "Internal note — visible only to your team, never on status pages.": "Interne Notiz — nur für Ihr Team sichtbar, niemals auf Statusseiten.",
+  "Switch to Private Note": "Zu privater Notiz wechseln",
+  "Quick triage bar": "Schnell-Triage-Leiste",
+  "Change severity": "Schweregrad ändern",
+  "Loading severities...": "Schweregrade werden geladen...",
+  "No severities available.": "Keine Schweregrade verfügbar.",
+  "Severity updated": "Schweregrad aktualisiert",
+  "Episode acknowledged": "Episode bestätigt",
+  "Could not acknowledge episode": "Episode konnte nicht bestätigt werden",
+  "Automatically refreshes while this tab is active.": "Wird automatisch aktualisiert, solange dieser Tab aktiv ist."
 }

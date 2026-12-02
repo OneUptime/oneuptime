@@ -64010,12 +64010,16 @@
     "dismiss": "Lukk en dialog eller et panel",
     "groups": {
       "general": "Generelt",
-      "goTo": "Gå til"
+      "goTo": "Gå til",
+      "triage": "Triage av hendelser og varsler"
     },
     "searchList": "Søk i listen på denne siden",
     "showShortcuts": "Vis hurtigtaster",
     "then": "deretter",
-    "title": "Hurtigtaster"
+    "title": "Hurtigtaster",
+    "triageAcknowledge": "Bekreft hendelse eller varsel",
+    "triageResolve": "Løs hendelse eller varsel",
+    "triagePostUpdate": "Publiser oppdatering eller legg til notat"
   },
   "keys": "nøkler",
   "kube-bench could not finish here: {{output}}": "kube-bench kunne ikke fullføre her: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Søk i prosjekter…",
   "You're all caught up": "Du er helt ajour",
   "No active incidents, alerts, or pending items.": "Ingen aktive hendelser, varsler eller ventende elementer.",
-  "Notification settings": "Varslingsinnstillinger"
+  "Notification settings": "Varslingsinnstillinger",
+  "Draft restored": "Utkast gjenopprettet",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Kunderettet oppdatering — publiseres på statussider og varsler abonnenter med mindre det er fjernet nedenfor.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Kunderettet oppdatering — publiseres på statussiden din uten å varsle abonnenter.",
+  "Public update — no status page shows this record yet.": "Offentlig oppdatering — ingen statusside viser denne oppføringen ennå.",
+  "Public update — review status page notifications below before posting.": "Offentlig oppdatering — gå gjennom varsler for statussiden nedenfor før du publiserer.",
+  "Internal note — visible only to your team, never on status pages.": "Internt notat — bare synlig for teamet ditt, aldri på statussider.",
+  "Switch to Private Note": "Bytt til privat notat",
+  "Quick triage bar": "Hurtig triage-linje",
+  "Change severity": "Endre alvorlighetsgrad",
+  "Loading severities...": "Laster alvorlighetsgrader...",
+  "No severities available.": "Ingen alvorlighetsgrader tilgjengelig.",
+  "Severity updated": "Alvorlighetsgrad oppdatert",
+  "Episode acknowledged": "Episode bekreftet",
+  "Could not acknowledge episode": "Kunne ikke bekrefte episode",
+  "Automatically refreshes while this tab is active.": "Oppdateres automatisk mens denne fanen er aktiv."
 }

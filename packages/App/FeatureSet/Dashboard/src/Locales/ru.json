@@ -64010,12 +64010,16 @@
     "dismiss": "Закрыть диалог или панель",
     "groups": {
       "general": "Общее",
-      "goTo": "Переход"
+      "goTo": "Переход",
+      "triage": "Реагирование на инциденты и оповещения"
     },
     "searchList": "Искать в списке на этой странице",
     "showShortcuts": "Показать сочетания клавиш",
     "then": "затем",
-    "title": "Сочетания клавиш"
+    "title": "Сочетания клавиш",
+    "triageAcknowledge": "Подтвердить инцидент или оповещение",
+    "triageResolve": "Разрешить инцидент или оповещение",
+    "triagePostUpdate": "Опубликовать обновление или добавить заметку"
   },
   "keys": "ключи",
   "kube-bench could not finish here: {{output}}": "Здесь kube-bench не смог завершить работу: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Поиск проектов…",
   "You're all caught up": "Всё просмотрено",
   "No active incidents, alerts, or pending items.": "Нет активных инцидентов, оповещений или ожидающих элементов.",
-  "Notification settings": "Настройки уведомлений"
+  "Notification settings": "Настройки уведомлений",
+  "Draft restored": "Черновик восстановлен",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Обновление для клиентов — публикуется на страницах статуса и уведомляет подписчиков, если не снять флажок ниже.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Обновление для клиентов — публикуется на вашей странице статуса без уведомления подписчиков.",
+  "Public update — no status page shows this record yet.": "Публичное обновление — ни одна страница статуса пока не отображает эту запись.",
+  "Public update — review status page notifications below before posting.": "Публичное обновление — проверьте уведомления страницы статуса ниже перед публикацией.",
+  "Internal note — visible only to your team, never on status pages.": "Внутренняя заметка — видна только вашей команде и никогда не появляется на страницах статуса.",
+  "Switch to Private Note": "Переключиться на приватную заметку",
+  "Quick triage bar": "Панель быстрого реагирования",
+  "Change severity": "Изменить серьезность",
+  "Loading severities...": "Загрузка уровней серьезности...",
+  "No severities available.": "Нет доступных уровней серьезности.",
+  "Severity updated": "Серьезность обновлена",
+  "Episode acknowledged": "Эпизод подтвержден",
+  "Could not acknowledge episode": "Не удалось подтвердить эпизод",
+  "Automatically refreshes while this tab is active.": "Автоматически обновляется, пока эта вкладка активна."
 }

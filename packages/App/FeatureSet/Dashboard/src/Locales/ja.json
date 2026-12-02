@@ -64010,12 +64010,16 @@
     "dismiss": "ダイアログやパネルを閉じる",
     "groups": {
       "general": "一般",
-      "goTo": "移動"
+      "goTo": "移動",
+      "triage": "インシデントとアラートのトリアージ"
     },
     "searchList": "このページのリストを検索",
     "showShortcuts": "キーボードショートカットを表示",
     "then": "次に",
-    "title": "キーボードショートカット"
+    "title": "キーボードショートカット",
+    "triageAcknowledge": "インシデントまたはアラートを確認済みにする",
+    "triageResolve": "インシデントまたはアラートを解決する",
+    "triagePostUpdate": "アップデートを投稿またはメモを追加"
   },
   "keys": "キー",
   "kube-bench could not finish here: {{output}}": "kube-bench はここで完了できませんでした: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "プロジェクトを検索…",
   "You're all caught up": "すべて確認済みです",
   "No active incidents, alerts, or pending items.": "アクティブなインシデント、アラート、保留中の項目はありません。",
-  "Notification settings": "通知設定"
+  "Notification settings": "通知設定",
+  "Draft restored": "下書きを復元しました",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "顧客向けアップデート — 下のチェックを外さない限り、ステータスページに公開され、購読者に通知されます。",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "顧客向けアップデート — 購読者に通知せず、ステータスページに公開されます。",
+  "Public update — no status page shows this record yet.": "公開アップデート — このレコードを表示しているステータスページはまだありません。",
+  "Public update — review status page notifications below before posting.": "公開アップデート — 投稿前に下のステータスページ通知を確認してください。",
+  "Internal note — visible only to your team, never on status pages.": "内部メモ — チーム内のみに表示され、ステータスページには表示されません。",
+  "Switch to Private Note": "プライベートメモに切り替え",
+  "Quick triage bar": "クイックトリアージバー",
+  "Change severity": "重大度を変更",
+  "Loading severities...": "重大度を読み込み中...",
+  "No severities available.": "利用可能な重大度がありません。",
+  "Severity updated": "重大度を更新しました",
+  "Episode acknowledged": "エピソードを確認済みにしました",
+  "Could not acknowledge episode": "エピソードを確認済みにできませんでした",
+  "Automatically refreshes while this tab is active.": "このタブがアクティブな間、自動的に更新されます。"
 }

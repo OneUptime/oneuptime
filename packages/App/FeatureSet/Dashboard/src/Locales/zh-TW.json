@@ -64010,12 +64010,16 @@
     "dismiss": "關閉對話方塊或面板",
     "groups": {
       "general": "一般",
-      "goTo": "前往"
+      "goTo": "前往",
+      "triage": "事件與告警回應"
     },
     "searchList": "搜尋此頁面上的清單",
     "showShortcuts": "顯示鍵盤快速鍵",
     "then": "然後",
-    "title": "鍵盤快速鍵"
+    "title": "鍵盤快速鍵",
+    "triageAcknowledge": "確認事件或告警",
+    "triageResolve": "解決事件或告警",
+    "triagePostUpdate": "發佈更新或新增備註"
   },
   "keys": "鍵",
   "kube-bench could not finish here: {{output}}": "kube-bench 無法在此節點上完成：{{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "搜尋專案…",
   "You're all caught up": "已全部處理完畢",
   "No active incidents, alerts, or pending items.": "沒有作用中的事件、警示或待處理項目。",
-  "Notification settings": "通知設定"
+  "Notification settings": "通知設定",
+  "Draft restored": "已還原草稿",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "面向客戶的更新 — 將發佈到狀態頁並通知訂閱者，除非取消勾選下方選項。",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "面向客戶的更新 — 將發佈到您的狀態頁，不會通知訂閱者。",
+  "Public update — no status page shows this record yet.": "公開更新 — 目前還沒有狀態頁顯示此記錄。",
+  "Public update — review status page notifications below before posting.": "公開更新 — 發佈前請先檢查下方的狀態頁通知設定。",
+  "Internal note — visible only to your team, never on status pages.": "內部備註 — 僅對您的團隊可見，不會顯示在狀態頁上。",
+  "Switch to Private Note": "切換到私人備註",
+  "Quick triage bar": "快速回應列",
+  "Change severity": "變更嚴重程度",
+  "Loading severities...": "正在載入嚴重程度...",
+  "No severities available.": "目前沒有可用的嚴重程度。",
+  "Severity updated": "已更新嚴重程度",
+  "Episode acknowledged": "已確認事件組",
+  "Could not acknowledge episode": "無法確認事件組",
+  "Automatically refreshes while this tab is active.": "此分頁處於使用中狀態時會自動重新整理。"
 }

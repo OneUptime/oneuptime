@@ -64010,12 +64010,16 @@
     "dismiss": "Een dialoogvenster of paneel sluiten",
     "groups": {
       "general": "Algemeen",
-      "goTo": "Ga naar"
+      "goTo": "Ga naar",
+      "triage": "Incident- en meldingstriage"
     },
     "searchList": "De lijst op deze pagina doorzoeken",
     "showShortcuts": "Sneltoetsen tonen",
     "then": "dan",
-    "title": "Sneltoetsen"
+    "title": "Sneltoetsen",
+    "triageAcknowledge": "Incident of melding bevestigen",
+    "triageResolve": "Incident of melding oplossen",
+    "triagePostUpdate": "Update plaatsen of notitie toevoegen"
   },
   "keys": "sleutels",
   "kube-bench could not finish here: {{output}}": "kube-bench kon hier niet worden voltooid: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Projecten zoeken…",
   "You're all caught up": "Je bent helemaal bij",
   "No active incidents, alerts, or pending items.": "Geen actieve incidenten, waarschuwingen of openstaande items.",
-  "Notification settings": "Meldingsinstellingen"
+  "Notification settings": "Meldingsinstellingen",
+  "Draft restored": "Concept hersteld",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Klantgerichte update — wordt op statuspagina's gepubliceerd en meldt abonnees, tenzij hieronder uitgevinkt.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Klantgerichte update — wordt op uw statuspagina gepubliceerd zonder abonnees te melden.",
+  "Public update — no status page shows this record yet.": "Openbare update — nog geen enkele statuspagina toont dit item.",
+  "Public update — review status page notifications below before posting.": "Openbare update — controleer hieronder de meldingen voor statuspagina's voordat u plaatst.",
+  "Internal note — visible only to your team, never on status pages.": "Interne notitie — alleen zichtbaar voor uw team, nooit op statuspagina's.",
+  "Switch to Private Note": "Overschakelen naar privénotitie",
+  "Quick triage bar": "Snelle triagebalk",
+  "Change severity": "Ernst wijzigen",
+  "Loading severities...": "Ernstniveaus laden...",
+  "No severities available.": "Geen ernstniveaus beschikbaar.",
+  "Severity updated": "Ernst bijgewerkt",
+  "Episode acknowledged": "Episode bevestigd",
+  "Could not acknowledge episode": "Kon episode niet bevestigen",
+  "Automatically refreshes while this tab is active.": "Wordt automatisch vernieuwd terwijl dit tabblad actief is."
 }

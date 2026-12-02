@@ -64010,12 +64010,16 @@
     "dismiss": "Fechar uma caixa de diálogo ou um painel",
     "groups": {
       "general": "Geral",
-      "goTo": "Ir para"
+      "goTo": "Ir para",
+      "triage": "Triagem de incidentes e alertas"
     },
     "searchList": "Pesquisar na lista desta página",
     "showShortcuts": "Mostrar atalhos de teclado",
     "then": "depois",
-    "title": "Atalhos de teclado"
+    "title": "Atalhos de teclado",
+    "triageAcknowledge": "Reconhecer incidente ou alerta",
+    "triageResolve": "Resolver incidente ou alerta",
+    "triagePostUpdate": "Publicar atualização ou adicionar nota"
   },
   "keys": "chaves",
   "kube-bench could not finish here: {{output}}": "O kube-bench não conseguiu terminar aqui: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Pesquisar projetos…",
   "You're all caught up": "Tudo em dia",
   "No active incidents, alerts, or pending items.": "Nenhum incidente ativo, alerta ou item pendente.",
-  "Notification settings": "Configurações de notificação"
+  "Notification settings": "Configurações de notificação",
+  "Draft restored": "Rascunho restaurado",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Atualização para clientes — publicada nas páginas de status e notifica os assinantes, salvo se desmarcada abaixo.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Atualização para clientes — publicada na sua página de status sem notificar os assinantes.",
+  "Public update — no status page shows this record yet.": "Atualização pública — nenhuma página de status exibe este registro ainda.",
+  "Public update — review status page notifications below before posting.": "Atualização pública — revise as notificações da página de status abaixo antes de publicar.",
+  "Internal note — visible only to your team, never on status pages.": "Nota interna — visível apenas para sua equipe, nunca nas páginas de status.",
+  "Switch to Private Note": "Mudar para nota privada",
+  "Quick triage bar": "Barra de triagem rápida",
+  "Change severity": "Alterar gravidade",
+  "Loading severities...": "Carregando gravidades...",
+  "No severities available.": "Nenhuma gravidade disponível.",
+  "Severity updated": "Gravidade atualizada",
+  "Episode acknowledged": "Episódio reconhecido",
+  "Could not acknowledge episode": "Não foi possível reconhecer o episódio",
+  "Automatically refreshes while this tab is active.": "Atualiza automaticamente enquanto esta aba estiver ativa."
 }

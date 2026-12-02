@@ -64010,12 +64010,16 @@
     "dismiss": "Stäng en dialogruta eller panel",
     "groups": {
       "general": "Allmänt",
-      "goTo": "Gå till"
+      "goTo": "Gå till",
+      "triage": "Triage för incidenter och larm"
     },
     "searchList": "Sök i listan på den här sidan",
     "showShortcuts": "Visa kortkommandon",
     "then": "sedan",
-    "title": "Kortkommandon"
+    "title": "Kortkommandon",
+    "triageAcknowledge": "Bekräfta incident eller larm",
+    "triageResolve": "Lös incident eller larm",
+    "triagePostUpdate": "Publicera uppdatering eller lägg till anteckning"
   },
   "keys": "nycklar",
   "kube-bench could not finish here: {{output}}": "kube-bench kunde inte slutföra här: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Sök projekt…",
   "You're all caught up": "Allt är klart",
   "No active incidents, alerts, or pending items.": "Inga aktiva incidenter, larm eller väntande objekt.",
-  "Notification settings": "Aviseringsinställningar"
+  "Notification settings": "Aviseringsinställningar",
+  "Draft restored": "Utkast återställt",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Kundriktad uppdatering — publiceras på statussidor och meddelar prenumeranter om det inte avmarkeras nedan.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Kundriktad uppdatering — publiceras på din statussida utan att meddela prenumeranter.",
+  "Public update — no status page shows this record yet.": "Offentlig uppdatering — ingen statussida visar den här posten ännu.",
+  "Public update — review status page notifications below before posting.": "Offentlig uppdatering — granska aviseringar för statussidan nedan innan du publicerar.",
+  "Internal note — visible only to your team, never on status pages.": "Intern anteckning — synlig endast för ditt team, aldrig på statussidor.",
+  "Switch to Private Note": "Byt till privat anteckning",
+  "Quick triage bar": "Snabbtriagefält",
+  "Change severity": "Ändra allvarlighetsgrad",
+  "Loading severities...": "Läser in allvarlighetsgrader...",
+  "No severities available.": "Inga allvarlighetsgrader tillgängliga.",
+  "Severity updated": "Allvarlighetsgrad uppdaterad",
+  "Episode acknowledged": "Episod bekräftad",
+  "Could not acknowledge episode": "Kunde inte bekräfta episoden",
+  "Automatically refreshes while this tab is active.": "Uppdateras automatiskt medan den här fliken är aktiv."
 }

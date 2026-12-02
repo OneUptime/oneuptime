@@ -64010,12 +64010,16 @@
     "dismiss": "بستن یک پنجره یا پنل",
     "groups": {
       "general": "عمومی",
-      "goTo": "رفتن به"
+      "goTo": "رفتن به",
+      "triage": "بررسی سریع حوادث و هشدارها"
     },
     "searchList": "جستجو در فهرست این صفحه",
     "showShortcuts": "نمایش میان‌برهای صفحه‌کلید",
     "then": "سپس",
-    "title": "میان‌برهای صفحه‌کلید"
+    "title": "میان‌برهای صفحه‌کلید",
+    "triageAcknowledge": "تأیید حادثه یا هشدار",
+    "triageResolve": "حل کردن حادثه یا هشدار",
+    "triagePostUpdate": "انتشار به‌روزرسانی یا افزودن یادداشت"
   },
   "keys": "کلید",
   "kube-bench could not finish here: {{output}}": "kube-bench اینجا نتوانست کارش را تمام کند: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "جستجوی پروژه‌ها…",
   "You're all caught up": "همه موارد بررسی شده است",
   "No active incidents, alerts, or pending items.": "هیچ حادثه یا هشدار فعال یا مورد در انتظاری وجود ندارد.",
-  "Notification settings": "تنظیمات اعلان"
+  "Notification settings": "تنظیمات اعلان",
+  "Draft restored": "پیش‌نویس بازیابی شد",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "به‌روزرسانی عمومی برای مشتریان — در صفحات وضعیت منتشر می‌شود و به مشترکین اطلاع می‌دهد مگر اینکه در پایین لغو انتخاب شود.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "به‌روزرسانی عمومی برای مشتریان — بدون اطلاع‌رسانی به مشترکین در صفحه وضعیت شما منتشر می‌شود.",
+  "Public update — no status page shows this record yet.": "به‌روزرسانی عمومی — هنوز هیچ صفحه وضعیتی این رکورد را نمایش نمی‌دهد.",
+  "Public update — review status page notifications below before posting.": "به‌روزرسانی عمومی — پیش از انتشار، اعلان‌های صفحه وضعیت را در پایین بررسی کنید.",
+  "Internal note — visible only to your team, never on status pages.": "یادداشت داخلی — فقط برای تیم شما قابل مشاهده است و هرگز در صفحات وضعیت نمایش داده نمی‌شود.",
+  "Switch to Private Note": "تغییر به یادداشت خصوصی",
+  "Quick triage bar": "نوار بررسی سریع",
+  "Change severity": "تغییر شدت",
+  "Loading severities...": "در حال بارگذاری سطوح شدت...",
+  "No severities available.": "هیچ سطح شدتی در دسترس نیست.",
+  "Severity updated": "شدت به‌روزرسانی شد",
+  "Episode acknowledged": "اپیزود تأیید شد",
+  "Could not acknowledge episode": "تأیید اپیزود انجام نشد",
+  "Automatically refreshes while this tab is active.": "تا زمانی که این تب فعال باشد به‌طور خودکار تازه‌سازی می‌شود."
 }

@@ -64010,12 +64010,16 @@
     "dismiss": "Close a dialog or panel",
     "groups": {
       "general": "General",
-      "goTo": "Go to"
+      "goTo": "Go to",
+      "triage": "Incident & alert triage"
     },
     "searchList": "Search the list on this page",
     "showShortcuts": "Show keyboard shortcuts",
     "then": "then",
-    "title": "Keyboard shortcuts"
+    "title": "Keyboard shortcuts",
+    "triageAcknowledge": "Acknowledge incident or alert",
+    "triageResolve": "Resolve incident or alert",
+    "triagePostUpdate": "Post update or add note"
   },
   "keys": "keys",
   "kube-bench could not finish here: {{output}}": "kube-bench could not finish here: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Search projects…",
   "You're all caught up": "You're all caught up",
   "No active incidents, alerts, or pending items.": "No active incidents, alerts, or pending items.",
-  "Notification settings": "Notification settings"
+  "Notification settings": "Notification settings",
+  "Draft restored": "Draft restored",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Customer-facing update — publishes to your status page without notifying subscribers.",
+  "Public update — no status page shows this record yet.": "Public update — no status page shows this record yet.",
+  "Public update — review status page notifications below before posting.": "Public update — review status page notifications below before posting.",
+  "Internal note — visible only to your team, never on status pages.": "Internal note — visible only to your team, never on status pages.",
+  "Switch to Private Note": "Switch to Private Note",
+  "Quick triage bar": "Quick triage bar",
+  "Change severity": "Change severity",
+  "Loading severities...": "Loading severities...",
+  "No severities available.": "No severities available.",
+  "Severity updated": "Severity updated",
+  "Episode acknowledged": "Episode acknowledged",
+  "Could not acknowledge episode": "Could not acknowledge episode",
+  "Automatically refreshes while this tab is active.": "Automatically refreshes while this tab is active."
 }
