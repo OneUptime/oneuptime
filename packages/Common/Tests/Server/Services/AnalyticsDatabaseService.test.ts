@@ -1,6 +1,9 @@
 import AnalyticsDatabaseService, {
   MigrationExecuteOptions,
 } from "../../../Server/Services/AnalyticsDatabaseService";
+import ClickhouseDatabase, {
+  ClickhouseClient,
+} from "../../../Server/Infrastructure/ClickhouseDatabase";
 import {
   SQL,
   Statement,
@@ -1003,6 +1006,117 @@ describe("AnalyticsDatabaseService", () => {
             ?.distributed_ddl_task_timeout,
         ),
       ).toMatch(/^-?\d+$/);
+    });
+
+    test("lazily connects migrationDatabase via ensureConnected() when App pool is connected", async () => {
+      const commandMock: jest.Mock<() => Promise<{ query_id: string }>> =
+        jest.fn(async () => {
+          return { query_id: "mig-cmd" };
+        });
+      const queryMock: jest.Mock<
+        () => Promise<{ json: () => Promise<{ data: Array<unknown> }> }>
+      > = jest.fn(async () => {
+        return {
+          json: async () => {
+            return { data: [] };
+          },
+        };
+      });
+      const liveMigrationClient: ClickhouseClient = {
+        command: commandMock,
+        query: queryMock,
+      } as unknown as ClickhouseClient;
+
+      let connectedClient: ClickhouseClient | null = null;
+      const appDb: ClickhouseDatabase = {
+        isConnected: jest.fn(() => {
+          return true;
+        }),
+        getDataSource: jest.fn(() => {
+          return {} as ClickhouseClient;
+        }),
+        getDatasourceOptions: jest.fn(() => {
+          return { database: "oneuptime" };
+        }),
+        isReadReplicaDatabase: jest.fn(() => {
+          return false;
+        }),
+      } as unknown as ClickhouseDatabase;
+
+      const ensureConnectedMock: jest.Mock<() => Promise<ClickhouseClient>> =
+        jest.fn(async () => {
+          connectedClient = liveMigrationClient;
+          return liveMigrationClient;
+        });
+      const migrationDb: ClickhouseDatabase = {
+        isConnected: jest.fn(() => {
+          return Boolean(connectedClient);
+        }),
+        getDataSource: jest.fn(() => {
+          return connectedClient;
+        }),
+        ensureConnected: ensureConnectedMock,
+        getDatasourceOptions: jest.fn(() => {
+          return { database: "oneuptime" };
+        }),
+      } as unknown as ClickhouseDatabase;
+
+      const svc: AnalyticsDatabaseService<TestModel> =
+        new AnalyticsDatabaseService<TestModel>({
+          modelType: TestModel,
+          database: appDb,
+          ingestDatabase: appDb,
+        });
+      svc.migrationDatabase = migrationDb;
+      svc.migrationDatabaseClient = null;
+
+      await svc.execute(
+        "ALTER TABLE oneuptime.TestLocal DELETE WHERE 1 = 0",
+        MigrationExecuteOptions,
+      );
+      expect(ensureConnectedMock).toHaveBeenCalledTimes(1);
+      expect(commandMock).toHaveBeenCalledTimes(1);
+
+      // Subsequent query uses the cached migration client without reconnecting.
+      await svc.executeQuery("SELECT 1", MigrationExecuteOptions);
+      expect(ensureConnectedMock).toHaveBeenCalledTimes(1);
+      expect(queryMock).toHaveBeenCalledTimes(1);
+    });
+
+    test("throws DatabaseNotConnectedException when neither migration nor primary pools are connected", async () => {
+      const ensureConnectedMock: jest.Mock<() => Promise<ClickhouseClient>> =
+        jest.fn(async () => {
+          return {} as ClickhouseClient;
+        });
+      const disconnectedDb: ClickhouseDatabase = {
+        isConnected: jest.fn(() => {
+          return false;
+        }),
+        getDataSource: jest.fn(() => {
+          return null;
+        }),
+        ensureConnected: ensureConnectedMock,
+        getDatasourceOptions: jest.fn(() => {
+          return { database: "oneuptime" };
+        }),
+        isReadReplicaDatabase: jest.fn(() => {
+          return false;
+        }),
+      } as unknown as ClickhouseDatabase;
+
+      const svc: AnalyticsDatabaseService<TestModel> =
+        new AnalyticsDatabaseService<TestModel>({
+          modelType: TestModel,
+          database: disconnectedDb,
+          ingestDatabase: disconnectedDb,
+        });
+      svc.migrationDatabase = disconnectedDb;
+      svc.migrationDatabaseClient = null;
+
+      await expect(
+        svc.execute("SELECT 1", MigrationExecuteOptions),
+      ).rejects.toThrow("ClickHouse migration client is not connected");
+      expect(ensureConnectedMock).not.toHaveBeenCalled();
     });
   });
 });

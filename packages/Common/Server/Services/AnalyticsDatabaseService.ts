@@ -3329,9 +3329,8 @@ export default class AnalyticsDatabaseService<
     statement: Statement | string,
     options?: ClickhouseExecuteOptions,
   ): Promise<CommandResult> {
-    return await this.getClientFor(options).command(
-      this.toExecParams(statement, options),
-    );
+    const client: ClickhouseClient = await this.getClientFor(options);
+    return await client.command(this.toExecParams(statement, options));
   }
 
   /*
@@ -3344,16 +3343,19 @@ export default class AnalyticsDatabaseService<
     statement: Statement | string,
     options?: ClickhouseExecuteOptions,
   ): Promise<string> {
-    const result: ExecResult<Stream> = (await this.getClientFor(options).exec(
+    const client: ClickhouseClient = await this.getClientFor(options);
+    const result: ExecResult<Stream> = (await client.exec(
       this.toExecParams(statement, options),
     )) as ExecResult<Stream>;
 
     return await StreamUtil.convertStreamToText(result.stream);
   }
 
-  private getClientFor(options?: ClickhouseExecuteOptions): ClickhouseClient {
+  private async getClientFor(
+    options?: ClickhouseExecuteOptions,
+  ): Promise<ClickhouseClient> {
     if (options?.useMigrationConnection) {
-      return this.getMigrationClient();
+      return await this.getMigrationClient();
     }
 
     /*
@@ -3404,7 +3406,10 @@ export default class AnalyticsDatabaseService<
     statement: Statement | string,
     options?: ClickhouseExecuteOptions,
   ): Promise<ResultSet<"JSON">> {
-    const read: ClickhouseReadRequest = this.toReadRequest(statement, options);
+    const read: ClickhouseReadRequest = await this.toReadRequest(
+      statement,
+      options,
+    );
 
     let resultSet: ResultSet<"JSON">;
 
@@ -3446,7 +3451,7 @@ export default class AnalyticsDatabaseService<
     budget?: EventLoopBudget | undefined;
     options?: ClickhouseExecuteOptions | undefined;
   }): Promise<ClickhouseRowsRead> {
-    const read: ClickhouseReadRequest = this.toReadRequest(
+    const read: ClickhouseReadRequest = await this.toReadRequest(
       data.statement,
       data.options,
     );
@@ -3491,12 +3496,12 @@ export default class AnalyticsDatabaseService<
    * parameters, its time limit and the settings that go with it
    * (getReadSettings).
    */
-  private toReadRequest(
+  private async toReadRequest(
     statement: Statement | string,
     options?: ClickhouseExecuteOptions,
-  ): ClickhouseReadRequest {
+  ): Promise<ClickhouseReadRequest> {
     const client: ClickhouseClient = options?.useMigrationConnection
-      ? this.getMigrationClient()
+      ? await this.getMigrationClient()
       : this.getDatabaseClient();
 
     const query: string =
@@ -3600,13 +3605,31 @@ export default class AnalyticsDatabaseService<
     return this.ingestDatabaseClient;
   }
 
-  private getMigrationClient(): ClickhouseClient {
+  private async getMigrationClient(): Promise<ClickhouseClient> {
     if (!this.migrationDatabase) {
       this.useDefaultDatabase();
     }
 
     if (!this.migrationDatabaseClient && this.migrationDatabase) {
       this.migrationDatabaseClient = this.migrationDatabase.getDataSource();
+    }
+
+    /*
+     * Defense-in-depth for runtime processes where ClickhouseAppInstance or
+     * ClickhouseIngestInstance is already connected (e.g. non-standard boot
+     * entrypoints or non-fatal boot recovery) but ClickhouseMigrationInstance
+     * was not yet connected: lazily connect the migration pool once (coalesced
+     * by ensureConnected()) instead of failing compliance/retention jobs with
+     * "ClickHouse migration client is not connected".
+     */
+    if (
+      !this.migrationDatabaseClient &&
+      this.migrationDatabase &&
+      typeof this.migrationDatabase.ensureConnected === "function" &&
+      (this.database?.isConnected?.() || this.ingestDatabase?.isConnected?.())
+    ) {
+      this.migrationDatabaseClient =
+        await this.migrationDatabase.ensureConnected();
     }
 
     if (!this.migrationDatabaseClient) {
