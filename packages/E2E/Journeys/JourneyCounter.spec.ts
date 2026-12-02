@@ -536,4 +536,44 @@ test.describe("the newcomer the journeys are written with", () => {
       "raise its budget in Tests/Ops/JourneyBudgets.json",
     );
   });
+
+  test("finds a field inside a portaled modal that opens into document.body after settle()", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(
+      page,
+      "/admin/settings/smtp",
+      `<main><h1>Email</h1><button id="open" type="button">Set up email</button></main>`,
+      `
+        document.getElementById("open").addEventListener("click", () => {
+          setTimeout(() => {
+            const modal = document.createElement("div");
+            modal.setAttribute("data-testid", "modal");
+            modal.innerHTML =
+              '<h2 data-testid="modal-title">Edit SMTP Config</h2>' +
+              '<label for="smtp-host">Hostname</label>' +
+              '<input id="smtp-host" type="text" />';
+            document.body.appendChild(modal);
+          }, 900);
+        });
+      `,
+    );
+
+    const person: Journey = new Journey(page, "portaled-modal");
+    await person.begin(
+      `${ORIGIN}/admin/settings/smtp`,
+      page.getByRole("heading", { name: "Email" }),
+    );
+    await person.press("Set up email");
+    await person.type("Hostname", "smtp.acme-commerce.example");
+
+    await expect(page.locator("#smtp-host")).toHaveValue(
+      "smtp.acme-commerce.example",
+    );
+    const run: JourneyRun = await person.finish();
+    expect(run.measures.dialogs).toBe(1);
+    expect(run.details.dialogs).toEqual(["Edit SMTP Config"]);
+  });
 });
