@@ -71252,7 +71252,7 @@
   "Auto-refresh (30s)": "自動重新整理（30秒）",
   "Choose how OneUptime looks on this browser. System follows your device's light or dark setting.": "選擇 OneUptime 在此瀏覽器中的外觀。「系統」會跟隨裝置的淺色或深色設定。",
   "Clear actor filter": "清除操作者篩選",
-  "Confirm the probe reconnects and reports the new version on this Fleet Console or under Monitors → Settings → Probes.": "確認探測器已重新連線，並在此機隊主控台或「監控器 → 設定 → 探測器」中回報新版本。",
+  "Confirm the probe reconnects and reports the new version on this Fleet Console or under Monitors → Settings → Probes.": "確認探測器已重新連線，並在此機隊主控台或「監測器 → 設定 → 探測器」中回報新版本。",
   "Deletes": "刪除紀錄",
   "Devices and browsers currently signed in to your account. Revoke any session you do not recognize.": "目前登入您帳號的裝置與瀏覽器。若發現不認識的工作階段，請立即撤銷。",
   "Done anyway": "仍要完成",
