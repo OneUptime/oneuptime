@@ -30,6 +30,7 @@ import {
   PublicFormRequestMessage,
   PublicFormRequestPerson,
   PublicFormRequestState,
+  PublicFormRequestStateChange,
   PublicFormRequestSummary,
   readFormFollowUpCredential,
 } from "Common/Types/Form/FormFollowUp";
@@ -382,6 +383,45 @@ const readState: (value: unknown) => PublicFormRequestState | null = (
   return state;
 };
 
+/*
+ * One move of the request's record into another state: a row the page can
+ * draw - its id, when, and the state's name - or nothing.
+ */
+const readStateChange: (
+  value: unknown,
+) => PublicFormRequestStateChange | null = (
+  value: unknown,
+): PublicFormRequestStateChange | null => {
+  if (
+    !isPlainObject(value) ||
+    !readText(value["id"]) ||
+    !readDate(value["changedAt"]) ||
+    !readText(value["name"]).trim()
+  ) {
+    return null;
+  }
+
+  const change: PublicFormRequestStateChange = {
+    id: readText(value["id"]),
+    changedAt: readDate(value["changedAt"]),
+    name: readText(value["name"]).trim(),
+  };
+
+  const list: string = readText(value["list"]);
+
+  if ((FORM_FOLLOW_UP_STATE_LISTS as ReadonlyArray<string>).includes(list)) {
+    change.list = list as FormFollowUpStateList;
+  }
+
+  const color: string = readText(value["color"]);
+
+  if (STATE_COLOR.test(color)) {
+    change.color = color;
+  }
+
+  return change;
+};
+
 const readPerson: (value: unknown) => PublicFormRequestPerson | null = (
   value: unknown,
 ): PublicFormRequestPerson | null => {
@@ -545,6 +585,17 @@ export const readPublicFormRequest: ReadPublicFormRequestFunction = (
             },
           )
       : [],
+    stateChanges: Array.isArray(data["stateChanges"])
+      ? (data["stateChanges"] as Array<unknown>)
+          .map(readStateChange)
+          .filter(
+            (
+              change: PublicFormRequestStateChange | null,
+            ): change is PublicFormRequestStateChange => {
+              return change !== null;
+            },
+          )
+      : [],
     people: Array.isArray(data["people"])
       ? (data["people"] as Array<unknown>)
           .map(readPerson)
@@ -626,6 +677,80 @@ export const readPublicFormMyRequests: ReadPublicFormMyRequestsFunction = (
     signedInAs: readText(data["signedInAs"]),
     requests: requests,
   };
+};
+
+// One entry of a request's conversation, as the page draws it.
+export type FormRequestConversationEntry =
+  | { kind: "message"; message: PublicFormRequestMessage }
+  | { kind: "stateChange"; change: PublicFormRequestStateChange };
+
+export type GetFormRequestConversationFunction = (
+  request: Pick<PublicFormRequest, "messages" | "stateChanges">,
+) => Array<FormRequestConversationEntry>;
+
+/*
+ * A request's conversation, oldest first: its messages, and its record's
+ * moves into another state, each at the moment it happened - so a reply
+ * reads after the move it explains. A move and a message at the same moment
+ * keep the move first; within each, the server's order stands.
+ */
+export const getFormRequestConversation: GetFormRequestConversationFunction = (
+  request: Pick<PublicFormRequest, "messages" | "stateChanges">,
+): Array<FormRequestConversationEntry> => {
+  const timed: Array<{
+    entry: FormRequestConversationEntry;
+    at: number;
+    rank: number;
+  }> = [
+    ...request.stateChanges.map(
+      (
+        change: PublicFormRequestStateChange,
+      ): {
+        entry: FormRequestConversationEntry;
+        at: number;
+        rank: number;
+      } => {
+        return {
+          entry: { kind: "stateChange", change: change },
+          at: Date.parse(change.changedAt),
+          rank: 0,
+        };
+      },
+    ),
+    ...request.messages.map(
+      (
+        message: PublicFormRequestMessage,
+      ): {
+        entry: FormRequestConversationEntry;
+        at: number;
+        rank: number;
+      } => {
+        return {
+          entry: { kind: "message", message: message },
+          at: Date.parse(message.createdAt),
+          rank: 1,
+        };
+      },
+    ),
+  ];
+
+  // Array.prototype.sort is stable: equal entries keep the order above.
+  return timed
+    .sort(
+      (
+        a: { at: number; rank: number },
+        b: { at: number; rank: number },
+      ): number => {
+        return a.at - b.at || a.rank - b.rank;
+      },
+    )
+    .map(
+      (timedEntry: {
+        entry: FormRequestConversationEntry;
+      }): FormRequestConversationEntry => {
+        return timedEntry.entry;
+      },
+    );
 };
 
 export type GetSubmissionFollowUpViewFunction = (
