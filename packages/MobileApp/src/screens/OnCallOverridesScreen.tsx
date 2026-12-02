@@ -353,7 +353,7 @@ export default function OnCallOverridesScreen(): React.JSX.Element {
         testID={`overrides-section-${state}`}
         style={{ marginTop: spacing.xxl }}
       >
-        <SectionHeader title={title} iconName={iconName} count={items.length} />
+        <SectionHeader title={title} count={items.length} />
         <View style={{ gap: spacing.md }}>
           {items.map((override: OnCallOverrideItem) => {
             return (

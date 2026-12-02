@@ -81,7 +81,7 @@ export default function ForgotPasswordScreen(): React.JSX.Element {
   return (
     <AuthLayout
       title={isSent ? "Check your email" : "Reset your password"}
-      eyebrow="ACCOUNT RECOVERY"
+      eyebrow="Account recovery"
       icon={isSent ? "mail-open-outline" : "key-outline"}
       iconTone={isSent ? "success" : "accent"}
       compact

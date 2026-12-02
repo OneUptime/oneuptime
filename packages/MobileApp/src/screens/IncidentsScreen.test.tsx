@@ -1,11 +1,12 @@
 import React from "react";
 import { Alert, StyleSheet } from "react-native";
 import {
+  act,
+  fireEvent,
   render,
   screen,
-  fireEvent,
   waitFor,
-  act,
+  within,
 } from "@testing-library/react-native";
 import { afterEach, describe, expect, test, beforeEach } from "@jest/globals";
 import IncidentsScreen from "./IncidentsScreen";
@@ -27,7 +28,7 @@ import {
   makeNamedEntityWithColor,
 } from "../__tests__/testSupport";
 import { ThemeProvider, darkColors, lightColors } from "../theme";
-import { radius, spacing } from "../theme/tokens";
+import { radius, spacing, typography } from "../theme/tokens";
 import type {
   IncidentItem,
   IncidentState,
@@ -774,7 +775,9 @@ describe("Active and Resolved are decided by state id, never by state name", () 
       expect(screen.getByRole("header", { name: "Active" })).toBeTruthy();
     });
 
-    expect(screen.getByText("Acknowledge")).toBeTruthy();
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toBeTruthy();
   });
 
   test("a resolved incident whose state is named something else is still filed as resolved", async () => {
@@ -1473,12 +1476,13 @@ describe("The incidents/episodes switch", () => {
     expect(screen.queryByLabelText(ACTIVE_INCIDENT_LABEL)).toBeNull();
   });
 
-  test("the switch is a filled track whose selected half is a raised card", async () => {
+  test("the switch is a 44-point track whose selected half is a raised card", async () => {
     await renderIncidentsScreen();
 
     expect(screen.getByTestId("response-view-switch")).toHaveStyle({
       backgroundColor: lightColors.backgroundTertiary,
-      borderRadius: radius.md,
+      borderRadius: radius.md - 2,
+      padding: 2,
     });
     const selected: RenderedElement = screen.getByTestId(
       "response-view-incidents",
@@ -1488,8 +1492,13 @@ describe("The incidents/episodes switch", () => {
     );
     expect(selected).toHaveStyle({
       backgroundColor: lightColors.backgroundElevated,
-      minHeight: 44,
+      minHeight: 40,
     });
+    /*
+     * Each half is 40 points inside a 2-point inset, and answers to the
+     * track's full 44: the inset is part of its target.
+     */
+    expect(selected.props.hitSlop).toEqual({ top: 2, bottom: 2 });
     expect(styleOf(selected).boxShadow).toEqual(expect.any(String));
     expect(unselected).toHaveStyle({ backgroundColor: "transparent" });
     expect(styleOf(unselected).boxShadow).toBeUndefined();
@@ -1546,11 +1555,11 @@ describe("Section headings and their counts", () => {
     ).toHaveTextContent("1");
   });
 
-  test("headings use the design system's title style", async () => {
+  test("headings use the design system's headline style", async () => {
     await renderIncidentsScreen();
 
     expect(screen.getByRole("header", { name: "Active" })).toHaveStyle({
-      fontSize: 18,
+      fontSize: typography.headline.fontSize,
       fontWeight: "600",
       color: lightColors.textPrimary,
     });
@@ -1743,7 +1752,9 @@ describe("The acknowledge swipe as drawn", () => {
       borderRadius: radius.lg,
       bottom: spacing.md,
     });
-    expect(screen.getByText("Acknowledge")).toHaveStyle({
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toHaveStyle({
       color: lightColors.textInverse,
     });
   });
@@ -1804,7 +1815,9 @@ describe("In dark mode", () => {
     expect(screen.getByTestId("swipe-action-right")).toHaveStyle({
       backgroundColor: darkColors.statusSuccess,
     });
-    expect(screen.getByText("Acknowledge")).toHaveStyle({
+    expect(
+      within(screen.getByTestId("swipe-action-right")).getByText("Acknowledge"),
+    ).toHaveStyle({
       color: darkColors.textInverse,
     });
   });

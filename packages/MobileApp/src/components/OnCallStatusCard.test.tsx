@@ -5,8 +5,7 @@ import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import OnCallStatusCard from "./OnCallStatusCard";
 import { ThemeProvider } from "../theme";
 import { darkColors, lightColors } from "../theme/colors";
-import { radius, spacing } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
+import { elevation, radius, spacing } from "../theme/tokens";
 import type { OnCallDutySummary } from "../oncall/duty";
 import type { OnCallShift } from "../api/types";
 import { onAPhoneThatReads } from "../__tests__/phoneClock";
@@ -325,7 +324,11 @@ describe("OnCallStatusCard when the duty read failed", () => {
 });
 
 describe("OnCallStatusCard surfaces in light mode", () => {
-  test("on call is the filled hero, tinted from its label colour", async (): Promise<void> => {
+  test("on call sits on the card surface; the chip and icon say it in the on-call green", async (): Promise<void> => {
+    /*
+     * The whole card used to turn indigo. At 3am that was the brightest
+     * thing on the phone and it said no more than the chip does.
+     */
     await render(
       <OnCallStatusCard
         now={NOW}
@@ -337,21 +340,27 @@ describe("OnCallStatusCard surfaces in light mode", () => {
     );
 
     const card: Record<string, unknown> = flatStyle("oncall-status-card");
-    expect(card.backgroundColor).toBe(lightColors.actionPrimary);
+    expect(card.backgroundColor).toBe(lightColors.backgroundElevated);
+    expect(card.borderColor).toBe(lightColors.borderSubtle);
     expect(card.borderRadius).toBe(radius.lg);
     expect(card.padding).toBe(spacing.xl);
+    expect(card.boxShadow).toBe(elevation("card", false).boxShadow);
     expect(flatStyle("oncall-status-icon").backgroundColor).toBe(
-      withAlpha(lightColors.textInverse, 0.16),
+      lightColors.oncallActiveBg,
     );
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
-      withAlpha(lightColors.textInverse, 0.16),
+      lightColors.oncallActiveBg,
     );
+    expect(screen.getByText("ON CALL")).toHaveStyle({
+      color: lightColors.oncallActive,
+    });
     expect(flatStyle("oncall-status-meta").borderTopColor).toBe(
-      withAlpha(lightColors.textInverse, 0.24),
+      lightColors.borderSubtle,
     );
     expect(screen.getByText("You're on call")).toHaveStyle({
-      color: lightColors.textInverse,
+      color: lightColors.textPrimary,
     });
+    expect(screen.queryByTestId("oncall-status-gradient")).toBeNull();
     expectNoHexAlphaColours();
   });
 
@@ -416,7 +425,7 @@ describe("OnCallStatusCard in dark mode", () => {
     mockColorScheme = "light";
   });
 
-  test("on call uses the deep midnight-indigo gradient with crisp light ink", async (): Promise<void> => {
+  test("on call uses the dark card surface with the dark on-call green", async (): Promise<void> => {
     await render(
       <ThemeProvider>
         <OnCallStatusCard
@@ -431,23 +440,23 @@ describe("OnCallStatusCard in dark mode", () => {
     );
 
     expect(flatStyle("oncall-status-card").backgroundColor).toBe(
-      darkColors.accentGradientMid,
+      darkColors.backgroundElevated,
     );
-    expect(screen.getByTestId("oncall-status-gradient")).toBeTruthy();
+    expect(screen.queryByTestId("oncall-status-gradient")).toBeNull();
     expect(screen.getByText("You're on call")).toHaveStyle({
       color: darkColors.textPrimary,
     });
     expect(screen.getByText("Handoff in 3h")).toHaveStyle({
-      color: withAlpha(darkColors.textPrimary, 0.86),
+      color: darkColors.textSecondary,
     });
     expect(flatStyle("oncall-status-icon").backgroundColor).toBe(
-      withAlpha(darkColors.textPrimary, 0.16),
+      darkColors.oncallActiveBg,
     );
     expect(flatStyle("oncall-status-eyebrow").backgroundColor).toBe(
-      withAlpha(darkColors.textPrimary, 0.16),
+      darkColors.oncallActiveBg,
     );
     expect(flatStyle("oncall-status-meta").borderTopColor).toBe(
-      withAlpha(darkColors.textPrimary, 0.24),
+      darkColors.borderSubtle,
     );
 
     const colours: string[] = collectColours(screen.toJSON() as JsonNode);

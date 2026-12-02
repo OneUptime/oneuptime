@@ -961,24 +961,25 @@ describe("CreateOnCallOverrideScreen form layout", () => {
     ).toHaveTextContent("Acme");
   });
 
-  test("duration presets are chips: the selected one is filled", async (): Promise<void> => {
+  test("duration presets are chips: the selected one takes the soft accent fill", async (): Promise<void> => {
     await render(<CreateOnCallOverrideScreen />);
 
     expect(flatStyle("duration-4").backgroundColor).toBe(
-      lightColors.actionPrimary,
+      lightColors.cardAccent,
     );
+    expect(flatStyle("duration-4").borderColor).toBe(lightColors.actionPrimary);
     expect(flatStyle("duration-8").backgroundColor).toBe(
       lightColors.backgroundElevated,
     );
     expect(flatStyle("duration-8").minHeight).toBeGreaterThanOrEqual(48);
     expect(
       within(screen.getByTestId("duration-4")).getByText("4 hours"),
-    ).toHaveStyle({ color: lightColors.textInverse });
+    ).toHaveStyle({ color: lightColors.actionPrimary });
 
     await fireEvent.press(screen.getByTestId("duration-8"));
 
     expect(flatStyle("duration-8").backgroundColor).toBe(
-      lightColors.actionPrimary,
+      lightColors.cardAccent,
     );
     expect(flatStyle("duration-4").backgroundColor).toBe(
       lightColors.backgroundElevated,
@@ -1076,11 +1077,11 @@ describe("CreateOnCallOverrideScreen form layout", () => {
         darkColors.backgroundElevated,
       );
       expect(flatStyle("duration-4").backgroundColor).toBe(
-        darkColors.actionPrimary,
+        darkColors.cardAccent,
       );
       expect(
         within(screen.getByTestId("duration-4")).getByText("4 hours"),
-      ).toHaveStyle({ color: darkColors.textInverse });
+      ).toHaveStyle({ color: darkColors.actionPrimary });
       expect(flatStyle("override-preview").backgroundColor).toBe(
         darkColors.cardAccent,
       );

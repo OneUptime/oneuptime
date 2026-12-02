@@ -5,8 +5,7 @@ import {
   type EdgeInsets,
 } from "react-native-safe-area-context";
 import { layout } from "../theme/layout";
-import { spacing } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
+import { radius, spacing } from "../theme/tokens";
 import {
   useHeaderHeightOverride,
   useWindowLayout,
@@ -44,35 +43,43 @@ import {
 const Tab: ReturnType<typeof createBottomTabNavigator<MainTabParamList>> =
   createBottomTabNavigator<MainTabParamList>();
 
+/*
+ * A tab's icon: filled in the accent colour while its tab is open, an outline
+ * in the secondary ink while it is not - the way the system's own tab bars
+ * mark the current tab. Only the rail adds an indicator behind the icon, as
+ * Material's rail does, because down the side of a wide window a filled
+ * glyph alone is easy to lose.
+ */
 function TabIcon({
   name,
   focusedName,
   color,
   focused,
-  accentColor,
-  borderColor,
+  indicator,
 }: {
   name: keyof typeof Ionicons.glyphMap;
   focusedName: keyof typeof Ionicons.glyphMap;
   color: string;
   focused: boolean;
-  accentColor: string;
-  borderColor: string;
+  /** The rail's indicator colour, or undefined on the bottom bar. */
+  indicator?: string;
 }): React.JSX.Element {
   return (
     <View
       style={{
         alignItems: "center",
         justifyContent: "center",
-        width: 48,
-        height: 30,
-        borderRadius: 11,
-        backgroundColor: focused ? accentColor : "transparent",
-        borderWidth: focused ? 1 : 0,
-        borderColor: focused ? borderColor : "transparent",
+        width: indicator ? 52 : 48,
+        height: indicator ? 30 : 28,
+        borderRadius: radius.pill,
+        backgroundColor: focused && indicator ? indicator : "transparent",
       }}
     >
-      <Ionicons name={focused ? focusedName : name} size={20} color={color} />
+      <Ionicons
+        name={focused ? focusedName : name}
+        size={indicator ? 21 : 23}
+        color={color}
+      />
     </View>
   );
 }
@@ -135,10 +142,9 @@ export default function MainTabNavigator(): React.JSX.Element {
     elevation: 0,
   };
 
-  const activeTabBorder: string = withAlpha(
-    theme.colors.actionPrimary,
-    theme.dark ? 0.3 : 0.16,
-  );
+  const tabIndicator: string | undefined = rail
+    ? theme.colors.cardAccent
+    : undefined;
 
   const barStyle: ViewStyle = {
     position: "absolute",
@@ -151,10 +157,11 @@ export default function MainTabNavigator(): React.JSX.Element {
     height: layout.tabBarHeight + (insets?.bottom ?? 0),
     paddingBottom: 8 + (insets?.bottom ?? 0),
     paddingTop: 6,
+    /*
+     * A hairline, not a shadow: the bar is part of the window's frame, and
+     * a shadow above it made every screen look as if it were sinking.
+     */
     elevation: 0,
-    boxShadow: theme.dark
-      ? "0px -4px 16px rgba(0, 0, 0, 0.24)"
-      : "0px -4px 18px rgba(11, 18, 32, 0.06)",
   };
 
   return (
@@ -183,8 +190,9 @@ export default function MainTabNavigator(): React.JSX.Element {
           sceneStyle: { backgroundColor: theme.colors.backgroundPrimary },
           tabBarPosition: rail ? "left" : "bottom",
           /*
-           * Material's rail: the icon on its pill with the label beneath.
-           * TabIcon draws the pill, so the item itself is not tinted too.
+           * Material's rail: the icon on its indicator with the label
+           * beneath. TabIcon draws the indicator, so the item itself is not
+           * tinted too.
            */
           tabBarVariant: rail ? "material" : "uikit",
           tabBarActiveBackgroundColor: rail ? "transparent" : undefined,
@@ -213,10 +221,10 @@ export default function MainTabNavigator(): React.JSX.Element {
           },
           tabBarLabelStyle: {
             fontSize: 11,
-            lineHeight: 15,
-            fontWeight: "600",
-            marginTop: 3,
-            letterSpacing: 0,
+            lineHeight: 14,
+            fontWeight: "500",
+            marginTop: 2,
+            letterSpacing: 0.1,
           },
           tabBarItemStyle: rail
             ? {
@@ -258,8 +266,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                   focusedName="home"
                   color={color}
                   focused={focused}
-                  accentColor={theme.colors.cardAccent}
-                  borderColor={activeTabBorder}
+                  indicator={tabIndicator}
                 />
               );
             },
@@ -285,8 +292,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                     focusedName="pulse"
                     color={color}
                     focused={focused}
-                    accentColor={theme.colors.cardAccent}
-                    borderColor={activeTabBorder}
+                    indicator={tabIndicator}
                   />
                 );
               },
@@ -323,8 +329,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                     focusedName="file-tray"
                     color={color}
                     focused={focused}
-                    accentColor={theme.colors.cardAccent}
-                    borderColor={activeTabBorder}
+                    indicator={tabIndicator}
                   />
                 );
               },
@@ -352,8 +357,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                     focusedName="call"
                     color={color}
                     focused={focused}
-                    accentColor={theme.colors.cardAccent}
-                    borderColor={activeTabBorder}
+                    indicator={tabIndicator}
                   />
                 );
               },
@@ -373,8 +377,7 @@ export default function MainTabNavigator(): React.JSX.Element {
                   focusedName="settings"
                   color={props.color}
                   focused={props.focused}
-                  accentColor={theme.colors.cardAccent}
-                  borderColor={activeTabBorder}
+                  indicator={tabIndicator}
                 />
               );
             },

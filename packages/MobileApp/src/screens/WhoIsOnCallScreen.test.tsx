@@ -295,7 +295,7 @@ describe("WhoIsOnCallScreen", () => {
 
     await render(<WhoIsOnCallScreen />);
 
-    expect(screen.getByText("YOU")).toBeTruthy();
+    expect(screen.getByText("You")).toBeTruthy();
   });
 
   test("filters as the responder types", async (): Promise<void> => {

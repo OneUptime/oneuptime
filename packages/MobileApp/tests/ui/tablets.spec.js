@@ -234,7 +234,7 @@ test.describe("in dark mode", () => {
       const root = document.querySelector("#root > div") || document.body;
       return getComputedStyle(root).backgroundColor;
     });
-    expect(canvas).not.toBe("rgb(243, 244, 247)");
+    expect(canvas).not.toBe("rgb(245, 245, 247)");
     await capture(page, "home-dark", testInfo);
 
     await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();

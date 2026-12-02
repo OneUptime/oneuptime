@@ -1,6 +1,5 @@
 import React from "react";
 import { Pressable, Text, View, type ViewStyle } from "react-native";
-import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
 import { withAlpha } from "../utils/color";
@@ -23,9 +22,10 @@ export function ListSectionHeader({
   isActive: boolean;
 }): React.JSX.Element {
   const { theme } = useTheme();
-  const tone: string = isActive
-    ? theme.colors.statusError
-    : theme.colors.statusSuccess;
+  /*
+   * The heading is its words and its count. Only the count of what is still
+   * open carries colour: it is the number somebody on call is looking for.
+   */
   return (
     <View
       testID={`response-section-${isActive ? "active" : "resolved"}`}
@@ -34,20 +34,14 @@ export function ListSectionHeader({
         alignItems: "center",
         gap: spacing.sm,
         minHeight: 28,
-        paddingTop: isActive ? spacing.xs : spacing.md,
-        marginBottom: spacing.sm + 2,
+        paddingTop: isActive ? spacing.xs : spacing.lg,
+        marginBottom: spacing.sm,
       }}
     >
-      <Ionicons
-        name={isActive ? "flame" : "checkmark-done"}
-        size={18}
-        color={tone}
-        style={{ width: 20, textAlign: "center" }}
-      />
       <Text
         accessibilityRole="header"
         style={{
-          ...typography.title3,
+          ...typography.headline,
           flexShrink: 1,
           color: theme.colors.textPrimary,
         }}
@@ -57,26 +51,24 @@ export function ListSectionHeader({
       <View
         testID={`response-section-${isActive ? "active" : "resolved"}-count`}
         style={{
-          minWidth: 24,
-          paddingHorizontal: spacing.sm - 1,
+          minWidth: 22,
+          paddingHorizontal: spacing.sm - 2,
           paddingVertical: 1,
           borderRadius: radius.pill,
           alignItems: "center",
           backgroundColor: isActive
             ? theme.colors.statusErrorBg
             : theme.colors.backgroundTertiary,
-          borderWidth: 1,
-          borderColor: isActive
-            ? withAlpha(tone, theme.dark ? 0.3 : 0.2)
-            : theme.colors.borderSubtle,
         }}
       >
         <Text
           style={{
             ...typography.caption,
-            fontWeight: "700",
+            fontWeight: "600",
             fontVariant: ["tabular-nums"],
-            color: isActive ? tone : theme.colors.textSecondary,
+            color: isActive
+              ? theme.colors.statusError
+              : theme.colors.textSecondary,
           }}
         >
           {count}
@@ -89,15 +81,16 @@ export function ListSectionHeader({
 export interface ViewOption<T extends string> {
   key: T;
   label: string;
-  icon: keyof typeof Ionicons.glyphMap;
   accessibilityHint: string;
 }
 
 /**
- * Individual rows or the episodes that group them. A filled segmented track
- * makes the choice obvious at a glance. Each half is a toggle button, like the
- * state chips below it, so a screen reader hears "Episodes, button, selected"
- * and the switch is not confused with the Inbox category tabs above it.
+ * Individual rows or the episodes that group them. A segmented track, as the
+ * system draws one: the selected half is a raised card, the other is text on
+ * the track. Each half is a toggle button, like the state chips below it, so a
+ * screen reader hears "Episodes, button, selected" and the switch is not
+ * confused with the Inbox category tabs above it. The track is 44 points
+ * tall, and each half answers to the whole of it.
  */
 export function ViewSwitch<T extends string>({
   options,
@@ -120,9 +113,9 @@ export function ViewSwitch<T extends string>({
       testID="response-view-switch"
       style={{
         flexDirection: "row",
-        padding: 3,
-        gap: 3,
-        borderRadius: radius.md,
+        padding: 2,
+        gap: 2,
+        borderRadius: radius.md - 2,
         backgroundColor: trackBg,
         ...(theme.dark
           ? { borderWidth: 1, borderColor: theme.colors.borderSubtle }
@@ -144,16 +137,16 @@ export function ViewSwitch<T extends string>({
                 onSelect(option.key);
               }
             }}
+            hitSlop={{ top: 2, bottom: 2 }}
             style={({ pressed }: { pressed: boolean }): ViewStyle => {
               return {
                 flex: 1,
-                minHeight: 44,
+                minHeight: 40,
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: spacing.xs + 2,
                 paddingHorizontal: spacing.sm,
-                borderRadius: radius.md - 3,
+                borderRadius: radius.md - 4,
                 backgroundColor: active
                   ? activeBg
                   : pressed
@@ -166,18 +159,11 @@ export function ViewSwitch<T extends string>({
               };
             }}
           >
-            <Ionicons
-              name={option.icon}
-              size={16}
-              color={
-                active ? theme.colors.actionPrimary : theme.colors.textSecondary
-              }
-            />
             <Text
               numberOfLines={1}
               style={{
                 ...typography.subhead,
-                fontWeight: active ? "700" : "600",
+                fontWeight: active ? "600" : "500",
                 color: active
                   ? theme.colors.textPrimary
                   : theme.colors.textSecondary,

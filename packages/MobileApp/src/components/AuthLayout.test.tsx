@@ -157,7 +157,7 @@ describe("The auth frame", () => {
     await render(
       <AuthLayout
         title="Unlock your workspace"
-        eyebrow="WELCOME BACK"
+        eyebrow="Welcome back"
         description="Use Face ID to unlock"
         icon="lock-closed"
         showBrand

@@ -54,11 +54,11 @@ export default function FilterButton({
       hitSlop={4}
       style={({ pressed }: { pressed: boolean }): ViewStyle => {
         return {
-          minHeight: 48,
-          minWidth: 48,
+          minHeight: 44,
+          minWidth: 44,
           paddingHorizontal: compact ? spacing.sm + 2 : spacing.md,
           borderRadius: radius.md,
-          borderWidth: active ? 2 : 1,
+          borderWidth: 1,
           borderColor: active
             ? theme.colors.actionPrimary
             : theme.colors.borderDefault,
@@ -74,12 +74,12 @@ export default function FilterButton({
         };
       }}
     >
-      <Ionicons name="options-outline" size={18} color={contentColor} />
+      <Ionicons name="options-outline" size={17} color={contentColor} />
       {showWord ? (
         <Text
           style={{
             ...typography.subhead,
-            fontWeight: "600",
+            fontWeight: "500",
             color: contentColor,
           }}
         >
@@ -90,9 +90,9 @@ export default function FilterButton({
         <View
           testID={`${testID}-count`}
           style={{
-            minWidth: 20,
-            height: 20,
-            paddingHorizontal: spacing.xs + 1,
+            minWidth: 18,
+            height: 18,
+            paddingHorizontal: spacing.xs,
             borderRadius: radius.pill,
             alignItems: "center",
             justifyContent: "center",

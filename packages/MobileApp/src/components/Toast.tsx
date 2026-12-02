@@ -222,11 +222,9 @@ function ToastViewport({
           paddingVertical: spacing.md,
           paddingLeft: spacing.md,
           paddingRight: spacing.sm,
-          borderRadius: radius.md,
+          borderRadius: radius.lg,
           borderWidth: 1,
-          borderColor: theme.colors.borderDefault,
-          borderLeftWidth: 4,
-          borderLeftColor: visuals.color,
+          borderColor: theme.colors.borderSubtle,
           backgroundColor: theme.colors.backgroundElevated,
           opacity: progress,
           transform: [{ translateY }],
@@ -236,7 +234,7 @@ function ToastViewport({
         <Ionicons name={visuals.icon} size={20} color={visuals.color} />
         <AppText
           variant="subhead"
-          weight="600"
+          weight="500"
           style={{ flex: 1, flexShrink: 1 }}
           numberOfLines={3}
         >
@@ -262,7 +260,7 @@ function ToastViewport({
               };
             }}
           >
-            <AppText variant="subhead" weight="700" tone="accent">
+            <AppText variant="subhead" weight="600" tone="accent">
               {toast.actionLabel}
             </AppText>
           </Pressable>

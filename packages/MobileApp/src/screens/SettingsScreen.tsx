@@ -6,11 +6,9 @@ import {
   Pressable,
   Alert,
   Platform,
-  StyleSheet,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import Constants from "expo-constants";
 import { useFocusEffect, useNavigation } from "@react-navigation/native";
@@ -24,7 +22,6 @@ import {
   type Theme,
 } from "../theme";
 import { radius, spacing, touchTarget } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
 import { useAuth } from "../hooks/useAuth";
 import { useBiometric } from "../hooks/useBiometric";
 import {
@@ -261,7 +258,7 @@ function AppearancePicker({
             <AppearanceSwatch preference={option.key} />
             <AppText
               variant="subhead"
-              weight={selected ? "700" : "500"}
+              weight={selected ? "600" : "500"}
               color={
                 selected ? theme.colors.actionPrimary : theme.colors.textPrimary
               }
@@ -564,17 +561,7 @@ export default function SettingsScreen(): React.JSX.Element {
     : undefined;
 
   const accountCard: React.JSX.Element = (
-    <Card testID="settings-account-identity" style={{ overflow: "hidden" }}>
-      <LinearGradient
-        pointerEvents="none"
-        colors={[
-          withAlpha(theme.colors.actionPrimary, theme.dark ? 0.14 : 0.06),
-          "transparent",
-        ]}
-        start={{ x: 0, y: 0.5 }}
-        end={{ x: 0.85, y: 0.5 }}
-        style={StyleSheet.absoluteFill}
-      />
+    <Card testID="settings-account-identity">
       <View
         style={{
           flexDirection: "row",
@@ -590,26 +577,13 @@ export default function SettingsScreen(): React.JSX.Element {
             width: 56,
             height: 56,
             borderRadius: 28,
-            overflow: "hidden",
             alignItems: "center",
             justifyContent: "center",
             backgroundColor: theme.colors.actionPrimary,
-            borderWidth: 2,
-            borderColor: withAlpha(
-              theme.colors.actionPrimary,
-              theme.dark ? 0.35 : 0.22,
-            ),
           }}
         >
-          <LinearGradient
-            pointerEvents="none"
-            colors={["rgba(255, 255, 255, 0.2)", "rgba(0, 0, 0, 0.1)"]}
-            start={{ x: 0, y: 0 }}
-            end={{ x: 1, y: 1 }}
-            style={StyleSheet.absoluteFill}
-          />
           {initials ? (
-            <AppText variant="title3" weight="700" tone="inverse">
+            <AppText variant="title3" weight="600" tone="inverse">
               {initials}
             </AppText>
           ) : (
@@ -639,8 +613,6 @@ export default function SettingsScreen(): React.JSX.Element {
                 paddingVertical: 2,
                 borderRadius: radius.pill,
                 backgroundColor: theme.colors.backgroundTertiary,
-                borderWidth: 1,
-                borderColor: theme.colors.borderSubtle,
               }}
             >
               <Ionicons
@@ -1013,19 +985,6 @@ export default function SettingsScreen(): React.JSX.Element {
           gap: spacing.xxl,
         }}
       >
-        <LinearGradient
-          pointerEvents="none"
-          colors={[theme.colors.headerGradient, "transparent"]}
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={{
-            position: "absolute",
-            top: 0,
-            left: 0,
-            right: 0,
-            height: 170,
-          }}
-        />
         <ScreenIntro
           title="Settings"
           description="Your account, workspace and preferences."

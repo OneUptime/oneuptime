@@ -96,28 +96,12 @@ export default function RosterScheduleCard({
       : "Take over";
 
   return (
-    <Card
-      testID={`roster-card-${schedule._id}`}
-      style={[
-        { overflow: "hidden" },
-        isCovered
-          ? null
-          : { borderColor: withAlpha(colors.statusWarning, 0.45) },
-      ]}
-    >
-      <View
-        pointerEvents="none"
-        style={{
-          position: "absolute",
-          left: 0,
-          top: 0,
-          bottom: 0,
-          width: 3.5,
-          backgroundColor: isCovered
-            ? colors.oncallActive
-            : colors.statusWarning,
-        }}
-      />
+    /*
+     * A gap is said once, in the coverage panel under the title: the card
+     * around it stays a plain card, so a roster with several gaps does not
+     * turn into a wall of orange.
+     */
+    <Card testID={`roster-card-${schedule._id}`}>
       <View
         style={{ flexDirection: "row", alignItems: "center", gap: spacing.md }}
       >
@@ -195,7 +179,7 @@ export default function RosterScheduleCard({
           {isCovered ? (
             <AppText
               variant="subhead"
-              weight="700"
+              weight="600"
               color={colors.oncallActive}
               accessible={false}
             >
@@ -241,7 +225,7 @@ export default function RosterScheduleCard({
             {isCovered ? currentName : "Nobody on call"}
           </AppText>
         </View>
-        {isMe ? <StatusPill label="YOU" tone="success" size="sm" /> : null}
+        {isMe ? <StatusPill label="You" tone="success" size="sm" /> : null}
       </View>
 
       {handoffLabel || schedule.nextUserOnRoster ? (
@@ -451,29 +435,22 @@ export default function RosterScheduleCard({
                 justifyContent: "center",
                 gap: spacing.xs + 2,
                 flexGrow: isCovered ? 0 : 1,
-                borderWidth: 1,
-                borderColor: isCovered
-                  ? colors.borderDefault
-                  : withAlpha(colors.statusWarning, 0.45),
-                backgroundColor: isCovered
-                  ? pressed
-                    ? colors.backgroundTertiary
-                    : colors.cardAccent
-                  : pressed
-                    ? withAlpha(colors.statusWarning, 0.24)
-                    : colors.statusWarningBg,
+                // The fix for a gap is an action like any other: accent, not alarm.
+                backgroundColor: pressed
+                  ? withAlpha(colors.actionPrimary, theme.dark ? 0.24 : 0.14)
+                  : colors.cardAccent,
               };
             }}
           >
             <Ionicons
               name={isCovered ? "swap-horizontal-outline" : "shield-outline"}
               size={16}
-              color={isCovered ? colors.actionPrimary : colors.statusWarning}
+              color={colors.actionPrimary}
             />
             <AppText
               variant="subhead"
               weight="600"
-              color={isCovered ? colors.actionPrimary : colors.statusWarning}
+              color={colors.actionPrimary}
             >
               {coverLabel}
             </AppText>

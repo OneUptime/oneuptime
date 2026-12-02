@@ -3,16 +3,13 @@ import {
   Text,
   ActivityIndicator,
   Pressable,
-  StyleSheet,
   View,
   type StyleProp,
   type ViewStyle,
 } from "react-native";
-import { LinearGradient } from "expo-linear-gradient";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
-import { elevation, radius, spacing, typography } from "../theme/tokens";
-import { withAlpha } from "../utils/color";
+import { radius, spacing, typography } from "../theme/tokens";
 
 export type ButtonVariant =
   | "primary"
@@ -31,6 +28,8 @@ interface GradientButtonProps {
   size?: "md" | "sm";
   style?: StyleProp<ViewStyle>;
   accessibilityLabel?: string;
+  /** What pressing it does, where the label alone does not say. */
+  accessibilityHint?: string;
 
   /*
    * Needed because the label is not always a stable handle. A button whose
@@ -43,11 +42,15 @@ interface GradientButtonProps {
 }
 
 /**
- * The app's button. The name is historical; it no longer draws a gradient.
+ * The app's button. The name is historical; it draws no gradient.
  *
  * primary: the one main action on a screen. secondary: an outlined
  * alternative. tonal: a softer accent action. destructive: irreversible or
  * risky actions. ghost: low-emphasis text actions.
+ *
+ * Every variant is a flat fill. A sheen, a glow or a coloured shadow made
+ * each button compete with the next one, and on a screen of response
+ * actions the one that mattered no longer stood out.
  */
 export default function GradientButton({
   label,
@@ -59,6 +62,7 @@ export default function GradientButton({
   size = "md",
   style,
   accessibilityLabel,
+  accessibilityHint,
   testID,
 }: GradientButtonProps): React.JSX.Element {
   const { theme } = useTheme();
@@ -114,33 +118,17 @@ export default function GradientButton({
        * moment they ask what it is doing.
        */
       accessibilityLabel={accessibilityLabel ?? label}
+      accessibilityHint={accessibilityHint}
       accessibilityState={{ disabled: isDisabled, busy: loading }}
       aria-disabled={isDisabled}
       aria-busy={loading}
       onPress={onPress}
       disabled={isDisabled}
       style={({ pressed }: { pressed: boolean }): StyleProp<ViewStyle> => {
-        const variantShadow: ViewStyle =
-          variant === "primary" && !isDisabled
-            ? {
-                boxShadow: theme.dark
-                  ? "0px 4px 14px rgba(142, 149, 251, 0.2)"
-                  : "0px 4px 14px rgba(79, 70, 229, 0.26), 0px 1px 2px rgba(79, 70, 229, 0.16)",
-              }
-            : variant === "tonal" && !isDisabled
-              ? {
-                  boxShadow: `0px 0px 0px 1px ${withAlpha(
-                    theme.colors.actionPrimary,
-                    theme.dark ? 0.28 : 0.16,
-                  )}`,
-                }
-              : variant === "secondary" && !isDisabled
-                ? elevation("card", theme.dark)
-                : {};
         return [
           {
             minHeight: size === "sm" ? 44 : 50,
-            paddingHorizontal: size === "sm" ? spacing.md : spacing.lg + 2,
+            paddingHorizontal: size === "sm" ? spacing.md + 2 : spacing.lg + 2,
             paddingVertical: size === "sm" ? spacing.sm : spacing.md,
             borderRadius: radius.md,
             overflow: "hidden",
@@ -151,26 +139,11 @@ export default function GradientButton({
             borderWidth: colors.border ? 1 : 0,
             borderColor: colors.border,
             opacity: isDisabled ? 0.55 : 1,
-            transform: pressed && !isDisabled ? [{ scale: 0.985 }] : undefined,
-            ...variantShadow,
           },
           style,
         ];
       }}
     >
-      {variant === "primary" && !isDisabled ? (
-        <LinearGradient
-          pointerEvents="none"
-          colors={
-            theme.dark
-              ? ["rgba(255, 255, 255, 0.16)", "rgba(0, 0, 0, 0.04)"]
-              : ["rgba(255, 255, 255, 0.16)", "rgba(0, 0, 0, 0.08)"]
-          }
-          start={{ x: 0.5, y: 0 }}
-          end={{ x: 0.5, y: 1 }}
-          style={StyleSheet.absoluteFill}
-        />
-      ) : null}
       <View
         style={{
           flexDirection: "row",

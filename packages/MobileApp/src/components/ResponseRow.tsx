@@ -3,7 +3,7 @@ import { Pressable, Text, View, type ViewStyle } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../theme";
 import { elevation, radius, spacing, typography } from "../theme/tokens";
-import { getReadableIndicatorColor, withAlpha } from "../utils/color";
+import { getReadableIndicatorColor } from "../utils/color";
 import StatusPill, { type StatusTone } from "./StatusPill";
 
 interface ResponseRowProps {
@@ -117,6 +117,11 @@ function getSeverityBadgePalette(
 /**
  * A scan-friendly response card: status first, then the problem, then where
  * it came from. State is always spelled out; the coloured dot only repeats it.
+ *
+ * The card is plain. Severity is said once, in its badge, rather than again
+ * in a coloured rail down the card's edge: a list of rails turned every
+ * screen into a bar chart of red and orange, and the eye stopped reading the
+ * titles.
  */
 export default function ResponseRow({
   title,
@@ -163,12 +168,6 @@ export default function ResponseRow({
         )
       : null;
 
-  const accentRailColor: string | null = muted
-    ? null
-    : severityPalette && severityPalette.text !== theme.colors.textSecondary
-      ? severityPalette.text
-      : readableStateColor;
-
   return (
     <Pressable
       onPress={onPress}
@@ -198,20 +197,6 @@ export default function ResponseRow({
         };
       }}
     >
-      {accentRailColor ? (
-        <View
-          testID="response-accent-rail"
-          pointerEvents="none"
-          style={{
-            position: "absolute",
-            left: 0,
-            top: 0,
-            bottom: 0,
-            width: 3.5,
-            backgroundColor: accentRailColor,
-          }}
-        />
-      ) : null}
       <View
         style={{
           flexDirection: "row",
@@ -230,31 +215,34 @@ export default function ResponseRow({
           }}
         >
           <View
-            testID="response-status-marker"
             style={{
-              width: 10,
-              height: 10,
-              borderRadius: 5,
-              backgroundColor: readableStateColor,
-              borderWidth: 1,
-              borderColor: withAlpha(
-                theme.colors.textPrimary,
-                theme.dark ? 0.16 : 0.1,
-              ),
-              opacity: muted ? 0.6 : 1,
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs + 2,
             }}
-          />
-          {state ? (
-            <Text
+          >
+            <View
+              testID="response-status-marker"
               style={{
-                ...typography.footnote,
-                fontWeight: "700",
-                color: theme.colors.textPrimary,
+                width: 8,
+                height: 8,
+                borderRadius: 4,
+                backgroundColor: readableStateColor,
+                opacity: muted ? 0.6 : 1,
               }}
-            >
-              {state}
-            </Text>
-          ) : null}
+            />
+            {state ? (
+              <Text
+                style={{
+                  ...typography.footnote,
+                  fontWeight: "600",
+                  color: theme.colors.textPrimary,
+                }}
+              >
+                {state}
+              </Text>
+            ) : null}
+          </View>
           {severity && severityPalette ? (
             <View
               testID="response-severity-badge"
@@ -263,14 +251,9 @@ export default function ResponseRow({
                 alignItems: "center",
                 gap: spacing.xs,
                 paddingHorizontal: spacing.sm,
-                paddingVertical: 2,
+                paddingVertical: 1,
                 borderRadius: radius.pill,
                 backgroundColor: severityPalette.background,
-                borderWidth: 1,
-                borderColor: withAlpha(
-                  severityPalette.text,
-                  theme.dark ? 0.28 : 0.18,
-                ),
               }}
             >
               {readableSeverityDot ? (
@@ -286,7 +269,7 @@ export default function ResponseRow({
               <Text
                 style={{
                   ...typography.caption,
-                  fontWeight: "700",
+                  fontWeight: "600",
                   color: severityPalette.text,
                 }}
               >
@@ -318,9 +301,6 @@ export default function ResponseRow({
           numberOfLines={3}
           style={{
             ...typography.headline,
-            fontSize: 16,
-            lineHeight: 22,
-            letterSpacing: -0.2,
             flex: 1,
             minWidth: 0,
             color: muted
@@ -334,9 +314,9 @@ export default function ResponseRow({
           <Ionicons
             testID="response-row-chevron"
             name="chevron-forward"
-            size={18}
+            size={16}
             color={theme.colors.textTertiary}
-            style={{ marginTop: 2 }}
+            style={{ marginTop: 3, marginRight: -spacing.xxs }}
           />
         ) : null}
       </View>
