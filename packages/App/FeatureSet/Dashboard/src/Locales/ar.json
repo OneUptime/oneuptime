@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} مراقب متأثر",
   "{{elapsed}} of {{planned}} elapsed": "مضى {{elapsed}} من أصل {{planned}}",
   "{{names}} +{{count}} more": "{{names}} +{{count}} أخرى",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · متبقٍ {{remaining}}"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · متبقٍ {{remaining}}",
+  "Copy as pinned output": "نسخ كمخرجات مثبّتة",
+  "Insert step": "إدراج خطوة",
+  "Run step": "تشغيل الخطوة",
+  "Step actions": "إجراءات الخطوة"
 }

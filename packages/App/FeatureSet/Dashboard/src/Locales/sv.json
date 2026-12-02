@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} övervakare påverkad",
   "{{elapsed}} of {{planned}} elapsed": "{{elapsed}} av {{planned}} har gått",
   "{{names}} +{{count}} more": "{{names}} +{{count}} till",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} återstår"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} återstår",
+  "Copy as pinned output": "Kopiera som fäst utdata",
+  "Insert step": "Infoga steg",
+  "Run step": "Kör steg",
+  "Step actions": "Stegåtgärder"
 }

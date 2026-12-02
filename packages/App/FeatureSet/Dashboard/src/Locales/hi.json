@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} मॉनिटर प्रभावित",
   "{{elapsed}} of {{planned}} elapsed": "{{planned}} में से {{elapsed}} बीत चुके हैं",
   "{{names}} +{{count}} more": "{{names}} +{{count}} और",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} शेष"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} शेष",
+  "Copy as pinned output": "पिन किए गए आउटपुट के रूप में कॉपी करें",
+  "Insert step": "चरण सम्मिलित करें",
+  "Run step": "चरण चलाएँ",
+  "Step actions": "चरण क्रियाएँ"
 }

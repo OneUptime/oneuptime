@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "Затронут {{count}} монитор",
   "{{elapsed}} of {{planned}} elapsed": "Прошло {{elapsed}} из {{planned}}",
   "{{names}} +{{count}} more": "{{names}} и ещё {{count}}",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · осталось {{remaining}}"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · осталось {{remaining}}",
+  "Copy as pinned output": "Скопировать как закреплённый вывод",
+  "Insert step": "Вставить шаг",
+  "Run step": "Запустить шаг",
+  "Step actions": "Действия шага"
 }

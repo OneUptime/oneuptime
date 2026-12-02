@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} monitor afectado",
   "{{elapsed}} of {{planned}} elapsed": "{{elapsed}} de {{planned}} transcurridos",
   "{{names}} +{{count}} more": "{{names}} +{{count}} más",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} restantes"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} restantes",
+  "Copy as pinned output": "Copiar como salida fijada",
+  "Insert step": "Insertar paso",
+  "Run step": "Ejecutar paso",
+  "Step actions": "Acciones del paso"
 }

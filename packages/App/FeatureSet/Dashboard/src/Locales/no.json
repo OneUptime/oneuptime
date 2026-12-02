@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} monitor påvirket",
   "{{elapsed}} of {{planned}} elapsed": "{{elapsed}} av {{planned}} gått",
   "{{names}} +{{count}} more": "{{names}} +{{count}} til",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} igjen"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} igjen",
+  "Copy as pinned output": "Kopier som festet utdata",
+  "Insert step": "Sett inn trinn",
+  "Run step": "Kjør trinn",
+  "Step actions": "Trinnhandlinger"
 }

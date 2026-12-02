@@ -70983,5 +70983,9 @@
   "{{count}} monitor affected": "{{count}} monitor getroffen",
   "{{elapsed}} of {{planned}} elapsed": "{{elapsed}} van {{planned}} verstreken",
   "{{names}} +{{count}} more": "{{names}} +{{count}} meer",
-  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} resterend"
+  "{{percent}}% · {{remaining}} remaining": "{{percent}}% · {{remaining}} resterend",
+  "Copy as pinned output": "Kopiëren als vastgezette uitvoer",
+  "Insert step": "Stap invoegen",
+  "Run step": "Stap uitvoeren",
+  "Step actions": "Stapacties"
 }
