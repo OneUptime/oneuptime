@@ -945,53 +945,58 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               className="h-9 w-1 flex-none rounded-full"
               style={getPillDotStyle(getPillColors(row.accentColor))}
             ></span>
-            <span className="min-w-0 flex-1">
-              {/*
-               * Cut short at its own end: an English title on an Arabic
-               * page loses its end, not its start (LineDirection).
-               */}
-              <span
-                className={`block truncate text-sm font-medium text-gray-900${
-                  titleDirection
-                    ? ` ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
-                    : ""
-                }`}
-                dir={titleDirection}
-              >
-                {row.title || translator.translateText("Untitled")}
+            <span className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
+              <span className="min-w-0 flex-1">
+                {/*
+                 * Cut short at its own end: an English title on an Arabic
+                 * page loses its end, not its start (LineDirection).
+                 */}
+                <span
+                  className={`block truncate text-sm font-medium text-gray-900${
+                    titleDirection
+                      ? ` ${LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME}`
+                      : ""
+                  }`}
+                  dir={titleDirection}
+                >
+                  {row.title || translator.translateText("Untitled")}
+                </span>
+                {row.subtitle || row.time ? (
+                  <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-gray-500">
+                    {row.subtitle ? (
+                      <span className="truncate">{row.subtitle}</span>
+                    ) : (
+                      <></>
+                    )}
+                    {row.subtitle && row.time ? (
+                      <span aria-hidden="true">
+                        <InlineSeparator markOnly />
+                      </span>
+                    ) : (
+                      <></>
+                    )}
+                    {row.time ? renderTime(row.time) : <></>}
+                  </span>
+                ) : (
+                  <></>
+                )}
               </span>
-              {row.subtitle || row.time ? (
-                <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-xs text-gray-500">
-                  {row.subtitle ? (
-                    <span className="truncate">{row.subtitle}</span>
-                  ) : (
-                    <></>
-                  )}
-                  {row.subtitle && row.time ? (
-                    <span aria-hidden="true">
-                      <InlineSeparator markOnly />
-                    </span>
-                  ) : (
-                    <></>
-                  )}
-                  {row.time ? renderTime(row.time) : <></>}
+              {row.pill ? (
+                <span
+                  data-testid="home-attention-row-pill"
+                  className="inline-flex flex-none self-start sm:self-center"
+                >
+                  <Pill
+                    text={row.pill.text}
+                    isUserContent={row.pill.isUserContent}
+                    color={row.pill.color}
+                    size={PillSize.Small}
+                  />
                 </span>
               ) : (
                 <></>
               )}
             </span>
-            {row.pill ? (
-              <span className="max-sm:hidden flex-none sm:inline-flex">
-                <Pill
-                  text={row.pill.text}
-                  isUserContent={row.pill.isUserContent}
-                  color={row.pill.color}
-                  size={PillSize.Small}
-                />
-              </span>
-            ) : (
-              <></>
-            )}
           </span>
           <Icon
             icon={IconProp.ChevronRight}
@@ -1088,8 +1093,8 @@ const NeedsAttention: FunctionComponent<ComponentProps> = (
               >
                 <span className="h-9 w-1 flex-none rounded-full bg-gray-200"></span>
                 <span className="flex-1 space-y-2">
-                  <span className="block h-4 w-2/3 animate-pulse rounded bg-gray-100"></span>
-                  <span className="block h-3 w-1/3 animate-pulse rounded bg-gray-100"></span>
+                  <span className="block h-4 w-2/3 motion-safe:animate-pulse rounded bg-gray-100"></span>
+                  <span className="block h-3 w-1/3 motion-safe:animate-pulse rounded bg-gray-100"></span>
                 </span>
               </div>
             );

@@ -40,6 +40,7 @@ import Route from "Common/Types/API/Route";
 import { MemberOnboardingAnswer } from "Common/Types/MemberOnboarding/MemberOnboarding";
 import ObjectID from "Common/Types/ObjectID";
 import PageSkeleton from "Common/UI/Components/Page/PageSkeleton";
+import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import UiAnalytics from "Common/UI/Utils/Analytics";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -369,8 +370,49 @@ const Home: FunctionComponent<ComponentProps> = (
         <div
           data-testid="home-deciding"
           aria-hidden="true"
-          className="h-64 animate-pulse rounded-2xl border border-gray-200 bg-white"
-        ></div>
+          className="space-y-5"
+        >
+          <div
+            data-testid="home-deciding-command-bar"
+            className="flex flex-col gap-3 md:flex-row md:items-center"
+          >
+            <div className="flex min-w-0 flex-1 items-center gap-3 rounded-xl border border-gray-200 bg-white px-4 py-2.5 shadow-sm">
+              <Skeleton className="h-5 w-5 flex-none rounded-md" />
+              <Skeleton className="h-4 w-64 max-w-full" />
+            </div>
+            <div className="flex flex-none flex-wrap items-center gap-2">
+              <Skeleton className="h-10 w-24 rounded-md" />
+              <Skeleton className="h-10 w-36 rounded-md" />
+              <Skeleton className="h-10 w-24 rounded-md" />
+            </div>
+          </div>
+          <div
+            data-testid="home-deciding-health-card"
+            className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm"
+          >
+            <div className="flex items-start gap-4 px-5 py-5 md:px-6">
+              <Skeleton className="h-11 w-11 flex-none rounded-full" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <Skeleton className="h-6 w-56 max-w-full" />
+                <Skeleton className="h-4 w-80 max-w-full" />
+              </div>
+            </div>
+            <div
+              data-testid="home-deciding-stats-strip"
+              className="grid grid-cols-2 gap-px border-t border-gray-100 bg-gray-100 xl:grid-cols-4"
+            >
+              {[0, 1, 2, 3].map((tileIndex: number): ReactElement => {
+                return (
+                  <div key={tileIndex} className="space-y-2 bg-white px-5 py-4">
+                    <Skeleton className="h-3 w-20" />
+                    <Skeleton className="h-7 w-12" />
+                    <Skeleton className="h-4 w-24" />
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       ) : (
         <></>
       )}
@@ -384,11 +426,16 @@ const Home: FunctionComponent<ComponentProps> = (
       ) : (
         /*
          * Drawn out of sight while Home decides, so its reads run beside
-         * the quickstart's instead of behind it.
+         * the quickstart's instead of behind it. Apply the fade-in reveal
+         * only once Overview becomes visible so the transition is seen.
          */
         <div
           hidden={mode === HomeMode.Deciding}
-          className="space-y-5 ou-animate-fade-in"
+          className={
+            mode === HomeMode.Overview
+              ? "space-y-5 ou-animate-fade-in"
+              : "space-y-5"
+          }
         >
           {commandBar}
           {healthCard}
@@ -424,7 +471,11 @@ const Home: FunctionComponent<ComponentProps> = (
       ) : (
         <div
           hidden={mode === HomeMode.Deciding}
-          className="space-y-5 ou-animate-fade-in"
+          className={
+            mode === HomeMode.Overview
+              ? "space-y-5 ou-animate-fade-in"
+              : "space-y-5"
+          }
         >
           {/*
            * Is OneUptime set up the way you wanted? Once, for the project's

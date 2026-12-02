@@ -218,7 +218,7 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
               />
             </span>
           ) : (
-            <span className="h-11 w-11 flex-none animate-pulse rounded-full bg-gray-200"></span>
+            <span className="h-11 w-11 flex-none motion-safe:animate-pulse rounded-full bg-gray-200"></span>
           )}
           <div className="min-w-0">
             {health ? (
@@ -257,8 +257,8 @@ const ProjectHealthCard: FunctionComponent<ComponentProps> = (
               </div>
             ) : (
               <div data-testid="home-health-loading" className="space-y-2">
-                <div className="h-6 w-56 animate-pulse rounded bg-gray-200"></div>
-                <div className="h-4 w-80 max-w-full animate-pulse rounded bg-gray-200"></div>
+                <div className="h-6 w-56 motion-safe:animate-pulse rounded bg-gray-200"></div>
+                <div className="h-4 w-80 max-w-full motion-safe:animate-pulse rounded bg-gray-200"></div>
               </div>
             )}
           </div>
