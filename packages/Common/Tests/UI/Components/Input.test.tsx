@@ -530,6 +530,21 @@ describe("Input", () => {
     expect(getByRole("textbox")).toHaveFocus();
   });
 
+  test("moves focus into the input when autoFocus is set even if a trigger button currently holds focus", () => {
+    const trigger: HTMLButtonElement = document.createElement("button");
+    trigger.textContent = "Open search";
+    document.body.appendChild(trigger);
+    trigger.focus();
+
+    try {
+      expect(trigger).toHaveFocus();
+      const { getByRole } = render(<Input autoFocus={true} />);
+      expect(getByRole("textbox")).toHaveFocus();
+    } finally {
+      trigger.remove();
+    }
+  });
+
   test("enables spellcheck by default", () => {
     const { getByRole } = render(<Input />);
     const input: HTMLElement = getByRole("textbox");

@@ -298,6 +298,11 @@ const ModelForm: <TBaseModel extends BaseModel>(
   const [itemToEdit, setItemToEdit] = useState<TBaseModel | null>(null);
   const model: TBaseModel = new props.modelType();
   const translator: Translator = useTranslator();
+  const formContainerRef: React.RefObject<HTMLDivElement> =
+    useRef<HTMLDivElement>(null);
+  const didSuppressAutofocusRef: MutableRefObject<boolean | null> = useRef<
+    boolean | null
+  >(null);
 
   /*
    * Almost every caller writes its `fields` as an inline array literal in JSX,
@@ -2081,13 +2086,41 @@ const ModelForm: <TBaseModel extends BaseModel>(
     }
   }
 
+  /*
+   * ModelForm populates its fields asynchronously (dropdown options, fetched
+   * record, effect-derived fields). If the user already focused another
+   * control outside this form before the fields finished mounting (e.g.
+   * "Sign in with a passkey" on the login page), do not yank focus away.
+   * Focus inside this form, on an enclosing dialog surface (Modal/SideOver),
+   * or unassigned on document.body still receives autofocus as usual.
+   */
+  if (fieldsToRender.length > 0 && didSuppressAutofocusRef.current === null) {
+    if (typeof document === "undefined") {
+      didSuppressAutofocusRef.current = false;
+    } else {
+      const activeElement: Element | null = document.activeElement;
+      const container: HTMLDivElement | null = formContainerRef.current;
+      const isUnassignedOrLocal: boolean =
+        !activeElement ||
+        activeElement === document.body ||
+        activeElement === document.documentElement ||
+        Boolean(container && container.contains(activeElement)) ||
+        Boolean(container && activeElement.contains(container)) ||
+        activeElement.getAttribute("role") === "dialog";
+      didSuppressAutofocusRef.current = !isUnassignedOrLocal;
+    }
+  }
+
   return (
-    <div>
+    <div ref={formContainerRef}>
       <BasicModelForm<TBaseModel>
         values={props.values}
         title={props.title}
         description={props.description}
-        disableAutofocus={props.disableAutofocus}
+        disableAutofocus={
+          Boolean(props.disableAutofocus) ||
+          Boolean(didSuppressAutofocusRef.current)
+        }
         model={model}
         id={props.id}
         name={FormAnalyticsName.resolve(
