@@ -34,6 +34,49 @@ export interface RecordUserOwnerRow {
   email?: string;
 }
 
+export interface RecordTeamOwnerRow {
+  ownerRowId: string;
+  teamId: string;
+  name: string;
+}
+
+export interface IncidentMemberItem {
+  _id: string;
+  userId: string;
+  userName: string;
+  userEmail?: string;
+  roleId?: string;
+  roleName: string;
+  roleColor?: ColorField | string | null;
+  isPrimaryRole?: boolean;
+}
+
+export interface IncidentVideoCallItem {
+  _id: string;
+  title?: string;
+  joinUrl: string;
+  provider?: string;
+  createdAt?: string;
+}
+
+export interface NoteTemplateItem {
+  _id: string;
+  templateName: string;
+  templateDescription?: string;
+  note: string;
+}
+
+export interface IncidentTemplateItem {
+  _id: string;
+  templateName: string;
+  templateDescription?: string;
+  title: string;
+  description: string;
+  incidentSeverityId?: string;
+  monitorIds: string[];
+  onCallDutyPolicyIds: string[];
+}
+
 export type PublicNoteReachReason =
   | "NoMonitors"
   | "HiddenFromStatusPages"
@@ -537,5 +580,419 @@ export async function fetchIncidentPublicNoteReach(
   } catch {
     // Older servers may not expose the reach preview endpoint.
     return null;
+  }
+}
+
+function isSoftPermissionOrNotFound(err: unknown): boolean {
+  if (!err || typeof err !== "object") {
+    return false;
+  }
+  const status: number | undefined = (err as AxiosError).response?.status;
+  return status === 403 || status === 404 || isRefusedSelect(err);
+}
+
+export async function fetchRecordTeamOwnerRows(
+  projectId: string,
+  kind: "incident" | "alert",
+  recordId: string,
+): Promise<RecordTeamOwnerRow[]> {
+  const path: string =
+    kind === "incident" ? "/api/incident-owner-team" : "/api/alert-owner-team";
+  const recordIdColumn: string = kind === "incident" ? "incidentId" : "alertId";
+
+  const response: AxiosResponse = await apiClient.post(
+    `${path}/get-list?skip=0&limit=100`,
+    {
+      query: { [recordIdColumn]: recordId },
+      select: {
+        _id: true,
+        teamId: true,
+        team: { _id: true, name: true },
+      },
+      sort: { createdAt: "ASC" },
+    },
+    { headers: { tenantid: projectId } },
+  );
+
+  const rawRows: unknown = response.data?.data;
+  if (!Array.isArray(rawRows)) {
+    return [];
+  }
+
+  const rows: RecordTeamOwnerRow[] = [];
+  for (const raw of rawRows) {
+    if (!raw || typeof raw !== "object") {
+      continue;
+    }
+    const row: Record<string, unknown> = raw as Record<string, unknown>;
+    const teamObj: Record<string, unknown> | null =
+      row["team"] && typeof row["team"] === "object"
+        ? (row["team"] as Record<string, unknown>)
+        : null;
+    const ownerRowId: string = toPlainText(row["_id"]);
+    const teamId: string =
+      toPlainText(teamObj?.["_id"]) || toPlainText(row["teamId"]);
+    const name: string = toPlainText(teamObj?.["name"]).trim();
+
+    if (!ownerRowId || !teamId) {
+      continue;
+    }
+    rows.push({
+      ownerRowId,
+      teamId,
+      name: name || teamId,
+    });
+  }
+
+  return rows;
+}
+
+export async function addRecordTeamOwner(
+  projectId: string,
+  kind: "incident" | "alert",
+  recordId: string,
+  teamId: string,
+): Promise<void> {
+  const path: string =
+    kind === "incident" ? "/api/incident-owner-team" : "/api/alert-owner-team";
+  const recordIdColumn: string = kind === "incident" ? "incidentId" : "alertId";
+
+  await apiClient.post(
+    path,
+    {
+      data: {
+        projectId,
+        [recordIdColumn]: recordId,
+        teamId,
+      },
+    },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function removeRecordTeamOwner(
+  projectId: string,
+  kind: "incident" | "alert",
+  ownerRowId: string,
+): Promise<void> {
+  const path: string =
+    kind === "incident" ? "/api/incident-owner-team" : "/api/alert-owner-team";
+
+  await apiClient.delete(`${path}/${encodeURIComponent(ownerRowId)}`, {
+    headers: { tenantid: projectId },
+  });
+}
+
+export async function updateRecordLabels(
+  projectId: string,
+  kind: "incident" | "alert",
+  recordId: string,
+  labelIds: string[],
+): Promise<void> {
+  const path: string = kind === "incident" ? "/api/incident" : "/api/alert";
+  await apiClient.put(
+    `${path}/${encodeURIComponent(recordId)}`,
+    {
+      data: {
+        labels: labelIds.map((id: string) => {
+          return { _id: id };
+        }),
+      },
+    },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+export async function fetchIncidentMembers(
+  projectId: string,
+  incidentId: string,
+): Promise<IncidentMemberItem[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      "/api/incident-member/get-list?skip=0&limit=50",
+      {
+        query: { incidentId },
+        select: {
+          _id: true,
+          userId: true,
+          user: { _id: true, name: true, email: true },
+          incidentRoleId: true,
+          incidentRole: {
+            _id: true,
+            name: true,
+            color: true,
+            isPrimaryRole: true,
+          },
+        },
+        sort: { createdAt: "ASC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rawRows: unknown = response.data?.data;
+    if (!Array.isArray(rawRows)) {
+      return [];
+    }
+
+    const items: IncidentMemberItem[] = [];
+    for (const raw of rawRows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const userObj: Record<string, unknown> | null =
+        row["user"] && typeof row["user"] === "object"
+          ? (row["user"] as Record<string, unknown>)
+          : null;
+      const roleObj: Record<string, unknown> | null =
+        row["incidentRole"] && typeof row["incidentRole"] === "object"
+          ? (row["incidentRole"] as Record<string, unknown>)
+          : null;
+
+      const id: string = toPlainText(row["_id"]);
+      const userId: string =
+        toPlainText(userObj?.["_id"]) || toPlainText(row["userId"]);
+      const userName: string =
+        toPlainText(userObj?.["name"]).trim() ||
+        toPlainText(userObj?.["email"]).trim();
+      const roleName: string = toPlainText(roleObj?.["name"]).trim();
+
+      if (!id || !userId || !userName || !roleName) {
+        continue;
+      }
+
+      items.push({
+        _id: id,
+        userId,
+        userName,
+        userEmail: toPlainText(userObj?.["email"]).trim() || undefined,
+        roleId: toPlainText(roleObj?.["_id"]) || undefined,
+        roleName,
+        roleColor: (roleObj?.["color"] as ColorField | string | null) ?? null,
+        isPrimaryRole: roleObj?.["isPrimaryRole"] === true,
+      });
+    }
+
+    return items;
+  } catch (err: unknown) {
+    if (isSoftPermissionOrNotFound(err)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchIncidentVideoCalls(
+  projectId: string,
+  incidentId: string,
+): Promise<IncidentVideoCallItem[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      "/api/incident-video-call/get-list?skip=0&limit=10",
+      {
+        query: { incidentId },
+        select: {
+          _id: true,
+          title: true,
+          joinUrl: true,
+          provider: true,
+          createdAt: true,
+        },
+        sort: { createdAt: "DESC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rawRows: unknown = response.data?.data;
+    if (!Array.isArray(rawRows)) {
+      return [];
+    }
+
+    const calls: IncidentVideoCallItem[] = [];
+    for (const raw of rawRows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const id: string = toPlainText(row["_id"]);
+      const joinUrl: string = toPlainText(row["joinUrl"]).trim();
+      if (!id || !joinUrl) {
+        continue;
+      }
+      calls.push({
+        _id: id,
+        title: toPlainText(row["title"]).trim() || undefined,
+        joinUrl,
+        provider: toPlainText(row["provider"]).trim() || undefined,
+        createdAt: toPlainText(row["createdAt"]).trim() || undefined,
+      });
+    }
+    return calls;
+  } catch (err: unknown) {
+    if (isSoftPermissionOrNotFound(err)) {
+      return [];
+    }
+    throw err;
+  }
+}
+
+export async function linkAlertToIncident(
+  projectId: string,
+  incidentId: string,
+  alertId: string,
+): Promise<void> {
+  await apiClient.post(
+    "/api/incident-alert",
+    {
+      data: {
+        projectId,
+        incidentId,
+        alertId,
+      },
+    },
+    { headers: { tenantid: projectId } },
+  );
+}
+
+async function fetchNoteTemplatesFromPath(
+  projectId: string,
+  path: string,
+): Promise<NoteTemplateItem[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      `${path}/get-list?skip=0&limit=50`,
+      {
+        query: {},
+        select: {
+          _id: true,
+          templateName: true,
+          templateDescription: true,
+          note: true,
+        },
+        sort: { templateName: "ASC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rawRows: unknown = response.data?.data;
+    if (!Array.isArray(rawRows)) {
+      return [];
+    }
+
+    const items: NoteTemplateItem[] = [];
+    for (const raw of rawRows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const id: string = toPlainText(row["_id"]);
+      const templateName: string = toPlainText(row["templateName"]).trim();
+      const note: string = toPlainText(row["note"]);
+      if (!id || !templateName || !note.trim()) {
+        continue;
+      }
+      items.push({
+        _id: id,
+        templateName,
+        templateDescription:
+          toPlainText(row["templateDescription"]).trim() || undefined,
+        note,
+      });
+    }
+    return items;
+  } catch {
+    // Missing permissions or older servers should silently omit templates.
+    return [];
+  }
+}
+
+export async function fetchIncidentNoteTemplates(
+  projectId: string,
+): Promise<NoteTemplateItem[]> {
+  return fetchNoteTemplatesFromPath(projectId, "/api/incident-note-template");
+}
+
+export async function fetchAlertNoteTemplates(
+  projectId: string,
+): Promise<NoteTemplateItem[]> {
+  return fetchNoteTemplatesFromPath(projectId, "/api/alert-note-template");
+}
+
+export async function fetchIncidentTemplates(
+  projectId: string,
+): Promise<IncidentTemplateItem[]> {
+  try {
+    const response: AxiosResponse = await apiClient.post(
+      "/api/incident-templates/get-list?skip=0&limit=50",
+      {
+        query: {},
+        select: {
+          _id: true,
+          templateName: true,
+          templateDescription: true,
+          title: true,
+          description: true,
+          incidentSeverityId: true,
+          monitors: { _id: true, name: true },
+          onCallDutyPolicies: { _id: true, name: true },
+        },
+        sort: { templateName: "ASC" },
+      },
+      { headers: { tenantid: projectId } },
+    );
+
+    const rawRows: unknown = response.data?.data;
+    if (!Array.isArray(rawRows)) {
+      return [];
+    }
+
+    const readRelationIds: (value: unknown) => string[] = (
+      value: unknown,
+    ): string[] => {
+      if (!Array.isArray(value)) {
+        return [];
+      }
+      const ids: string[] = [];
+      for (const item of value) {
+        if (item && typeof item === "object") {
+          const id: string = toPlainText(
+            (item as Record<string, unknown>)["_id"],
+          );
+          if (id) {
+            ids.push(id);
+          }
+        }
+      }
+      return ids;
+    };
+
+    const items: IncidentTemplateItem[] = [];
+    for (const raw of rawRows) {
+      if (!raw || typeof raw !== "object") {
+        continue;
+      }
+      const row: Record<string, unknown> = raw as Record<string, unknown>;
+      const id: string = toPlainText(row["_id"]);
+      const templateName: string = toPlainText(row["templateName"]).trim();
+      if (!id || !templateName) {
+        continue;
+      }
+      items.push({
+        _id: id,
+        templateName,
+        templateDescription:
+          toPlainText(row["templateDescription"]).trim() || undefined,
+        title: toPlainText(row["title"]),
+        description: toPlainText(row["description"]),
+        incidentSeverityId:
+          toPlainText(row["incidentSeverityId"]).trim() || undefined,
+        monitorIds: readRelationIds(row["monitors"]),
+        onCallDutyPolicyIds: readRelationIds(row["onCallDutyPolicies"]),
+      });
+    }
+    return items;
+  } catch {
+    // Missing permissions or older servers never block declaring an incident.
+    return [];
   }
 }

@@ -10,7 +10,6 @@ import {
   createQueryWrapper,
   createTestQueryClient,
   makeColor,
-  makeMonitor,
 } from "../__tests__/testSupport";
 import CreateIncidentScreen from "./CreateIncidentScreen";
 import type { QueryClient } from "@tanstack/react-query";
@@ -18,9 +17,11 @@ import type { ProjectItem } from "../api/types";
 
 const mockCreateIncident: jest.Mock = jest.fn();
 const mockFetchIncidentSeverities: jest.Mock = jest.fn();
+const mockFetchIncidentTemplates: jest.Mock = jest.fn();
 const mockFetchProjectDeclareIncidentSettings: jest.Mock = jest.fn();
 const mockFetchProjectOnCallPolicies: jest.Mock = jest.fn();
-const mockFetchMonitors: jest.Mock = jest.fn();
+const mockLinkAlertToIncident: jest.Mock = jest.fn();
+const mockFetchMonitorOptions: jest.Mock = jest.fn();
 
 let mockProjectList: ProjectItem[] = [
   { _id: "proj-1", name: "Checkout", slug: "checkout" },
@@ -51,19 +52,25 @@ jest.mock("../api/incidentCommander", () => {
     fetchIncidentSeverities: (...args: unknown[]) => {
       return mockFetchIncidentSeverities(...args);
     },
+    fetchIncidentTemplates: (...args: unknown[]) => {
+      return mockFetchIncidentTemplates(...args);
+    },
     fetchProjectDeclareIncidentSettings: (...args: unknown[]) => {
       return mockFetchProjectDeclareIncidentSettings(...args);
     },
     fetchProjectOnCallPolicies: (...args: unknown[]) => {
       return mockFetchProjectOnCallPolicies(...args);
     },
+    linkAlertToIncident: (...args: unknown[]) => {
+      return mockLinkAlertToIncident(...args);
+    },
   };
 });
 
-jest.mock("../api/monitors", () => {
+jest.mock("../api/recordFilters", () => {
   return {
-    fetchMonitors: (...args: unknown[]) => {
-      return mockFetchMonitors(...args);
+    fetchMonitorOptions: (...args: unknown[]) => {
+      return mockFetchMonitorOptions(...args);
     },
   };
 });
@@ -98,7 +105,11 @@ describe("CreateIncidentScreen", () => {
   const mockReplace: jest.Mock = jest.fn();
   const mockGoBack: jest.Mock = jest.fn();
 
-  function renderScreen(): ReturnType<typeof render> {
+  function renderScreen(
+    params?: React.ComponentProps<
+      typeof CreateIncidentScreen
+    >["route"]["params"],
+  ): ReturnType<typeof render> {
     const client: QueryClient = createTestQueryClient();
     const Wrapper: React.ComponentType<{ children: React.ReactNode }> =
       createQueryWrapper(client);
@@ -106,7 +117,7 @@ describe("CreateIncidentScreen", () => {
       route: {
         key: "CreateIncident",
         name: "CreateIncident",
-        params: undefined,
+        params,
       },
       navigation: {
         replace: mockReplace,
@@ -146,10 +157,11 @@ describe("CreateIncidentScreen", () => {
     mockFetchProjectOnCallPolicies.mockResolvedValue([
       { _id: "pol-1", name: "Payments Primary" },
     ]);
-    mockFetchMonitors.mockResolvedValue({
-      data: [makeMonitor({ _id: "mon-1", name: "Checkout API" })],
-      count: 1,
-    });
+    mockFetchIncidentTemplates.mockResolvedValue([]);
+    mockLinkAlertToIncident.mockResolvedValue(undefined);
+    mockFetchMonitorOptions.mockResolvedValue([
+      { _id: "mon-1", name: "Checkout API" },
+    ]);
     mockCreateIncident.mockResolvedValue({
       _id: "inc-new-1",
       title: "Checkout 503 outage",
@@ -446,5 +458,83 @@ describe("CreateIncidentScreen", () => {
       await screen.findByTestId("create-incident-starts-acknowledged-banner"),
     ).toBeTruthy();
     expect(screen.getByTestId("create-incident-submit")).not.toBeDisabled();
+  });
+
+  test("applies an incident template to prefill title, description, severity, and links", async () => {
+    mockFetchIncidentTemplates.mockResolvedValue([
+      {
+        _id: "tpl-1",
+        templateName: "Database Outage",
+        title: "Primary DB unreachable",
+        description: "Connections timing out across eu-west-1.",
+        incidentSeverityId: "sev-2",
+        monitorIds: ["mon-1"],
+        onCallDutyPolicyIds: ["pol-1"],
+      },
+    ]);
+
+    await renderScreen();
+
+    const tplChip: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("create-incident-template-tpl-1");
+    await fireEvent.press(tplChip);
+
+    expect(screen.getByTestId("create-incident-title").props.value).toBe(
+      "Primary DB unreachable",
+    );
+    expect(screen.getByTestId("create-incident-description").props.value).toBe(
+      "Connections timing out across eu-west-1.",
+    );
+    expect(screen.getByTestId("create-incident-submit")).not.toBeDisabled();
+  });
+
+  test("pre-fills from an alert and links the alert after declaring", async () => {
+    await renderScreen({
+      projectId: "proj-1",
+      prefillTitle: "Disk almost full",
+      prefillDescription: "Primary volume at 95%",
+      prefillMonitorIds: ["mon-1"],
+      sourceAlertId: "alert-99",
+    });
+
+    await screen.findByTestId("create-incident-severity-sev-1");
+    expect(
+      screen.getByTestId("create-incident-source-alert-banner"),
+    ).toBeTruthy();
+    expect(screen.getByTestId("create-incident-title").props.value).toBe(
+      "Disk almost full",
+    );
+
+    await fireEvent.press(screen.getByTestId("create-incident-submit"));
+
+    await waitFor(() => {
+      expect(mockLinkAlertToIncident).toHaveBeenCalledWith(
+        "proj-1",
+        "inc-new-1",
+        "alert-99",
+      );
+    });
+  });
+
+  test("searches monitors when more than 6 exist and offers Retry on monitor load error", async () => {
+    mockFetchMonitorOptions.mockRejectedValueOnce(new Error("Network timeout"));
+    await renderScreen();
+    await screen.findByTestId("create-incident-severity-sev-1");
+    await fireEvent.press(screen.getByTestId("create-incident-more-options"));
+
+    const retryBtn: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("create-incident-monitors-retry");
+    mockFetchMonitorOptions.mockResolvedValueOnce(
+      Array.from({ length: 8 }, (_: unknown, i: number) => {
+        return { _id: `m-${i}`, name: `Service ${i}` };
+      }),
+    );
+    await fireEvent.press(retryBtn);
+
+    const searchInput: ReturnType<typeof screen.getByTestId> =
+      await screen.findByTestId("create-incident-monitor-search");
+    await fireEvent.changeText(searchInput, "Service 7");
+    expect(screen.getByTestId("create-incident-monitor-m-7")).toBeTruthy();
+    expect(screen.queryByTestId("create-incident-monitor-m-0")).toBeNull();
   });
 });

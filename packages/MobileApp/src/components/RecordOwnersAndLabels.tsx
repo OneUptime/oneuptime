@@ -7,9 +7,9 @@ import {
   useRecordOwnersAndLabels,
   type RecordOwnersAndLabels as OwnersAndLabelsResult,
 } from "../hooks/useRecordOwnersAndLabels";
+import { useOptionalCurrentUserId } from "../hooks/useIncidentCommanderExtras";
 import type { RecordLabel, RecordOwner } from "../api/recordPeople";
 import type { FilterableList } from "../filters/recordFilters";
-import { getCurrentUserIdSync } from "../auth/currentUser";
 import { rgbToHex } from "../utils/color";
 
 interface RecordOwnersAndLabelsProps {
@@ -142,9 +142,10 @@ export default function RecordOwnersAndLabels({
     projectId,
     recordId,
   );
+  const currentUserId: string | null = useOptionalCurrentUserId();
   const owners: Array<RecordOwner & { isYou: boolean }> = orderOwners(
     result.owners,
-    getCurrentUserIdSync(),
+    currentUserId,
   );
 
   return (
@@ -262,6 +263,8 @@ export default function RecordOwnersAndLabels({
             gap: spacing.lg,
             minHeight: 44,
             paddingVertical: spacing.md,
+            borderTopWidth: 1,
+            borderTopColor: theme.colors.borderSubtle,
           }}
         >
           <RowLabel>Labels</RowLabel>

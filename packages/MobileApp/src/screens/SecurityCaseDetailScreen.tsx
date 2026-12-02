@@ -1,4 +1,10 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   Alert,
   RefreshControl,
@@ -13,6 +19,7 @@ import { useScreenPadding } from "../hooks/useScreenPadding";
 import { useContentGutters } from "../layout/WindowLayoutProvider";
 import type { ContentGutters } from "../layout/windowLayout";
 import { useRefresh } from "../hooks/useRefresh";
+import { scheduleModalSwap } from "../utils/modalSwap";
 import { useHaptics } from "../hooks/useHaptics";
 import { useCurrentUserId } from "../hooks/useCurrentUserId";
 import { useProjectUsers } from "../hooks/useProjectUsers";
@@ -229,6 +236,16 @@ export default function SecurityCaseDetailScreen({
 
   const [busy, setBusy] = useState<boolean>(false);
   const [sheet, setSheet] = useState<OpenSheet | null>(null);
+  const sheetSwapTimerRef: React.MutableRefObject<ReturnType<
+    typeof setTimeout
+  > | null> = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect((): (() => void) => {
+    return (): void => {
+      if (sheetSwapTimerRef.current) {
+        clearTimeout(sheetSwapTimerRef.current);
+      }
+    };
+  }, []);
   const [decision, setDecision] = useState<{
     step: WaitingPlaybookStep;
     decision: PlaybookDecision;
@@ -704,7 +721,17 @@ export default function SecurityCaseDetailScreen({
         toStatusId: target._id,
       })
     ) {
-      openClose(target);
+      /*
+       * Dismiss the status sheet before presenting CloseCaseSheet so iOS UIKit
+       * does not drop the incoming modal while the previous dismiss is in flight.
+       */
+      if (sheetSwapTimerRef.current) {
+        clearTimeout(sheetSwapTimerRef.current);
+      }
+      setSheet(null);
+      sheetSwapTimerRef.current = scheduleModalSwap((): void => {
+        openClose(target);
+      });
       return;
     }
     setSheet(null);
@@ -982,7 +1009,7 @@ export default function SecurityCaseDetailScreen({
             iconName="pulse-outline"
             testID="case-timeline"
           >
-            <FeedTimeline feed={timeline} />
+            <FeedTimeline feed={timeline} maxInitialItems={5} />
           </ResponseSection>
         ) : null}
 

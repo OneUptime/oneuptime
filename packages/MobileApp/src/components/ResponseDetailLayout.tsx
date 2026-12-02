@@ -178,6 +178,51 @@ export const responseActionIcons: Readonly<{
   resolve: "checkmark-circle-outline",
 };
 
+interface DetailHeaderIconButtonProps {
+  icon: IconName;
+  accessibilityLabel: string;
+  onPress: () => void;
+  testID?: string;
+}
+
+/**
+ * Compact 44pt utility icon button placed in the top-right corner of a detail
+ * screen header (e.g. Open in Web, Share) so utility links never crowd
+ * commander action rows or squeeze the navigation bar's project switcher.
+ */
+export function DetailHeaderIconButton({
+  icon,
+  accessibilityLabel,
+  onPress,
+  testID,
+}: DetailHeaderIconButtonProps): React.JSX.Element {
+  const { theme } = useTheme();
+  return (
+    <Pressable
+      testID={testID}
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      onPress={onPress}
+      style={({ pressed }: { pressed: boolean }): ViewStyle => {
+        return {
+          width: 44,
+          height: 44,
+          borderRadius: radius.md,
+          alignItems: "center",
+          justifyContent: "center",
+          borderWidth: 1,
+          borderColor: theme.colors.borderSubtle,
+          backgroundColor: pressed
+            ? theme.colors.backgroundTertiary
+            : theme.colors.backgroundElevated,
+        };
+      }}
+    >
+      <Ionicons name={icon} size={19} color={theme.colors.textSecondary} />
+    </Pressable>
+  );
+}
+
 interface ResponseDetailHeaderProps {
   title: string;
   kind: string;
@@ -189,6 +234,8 @@ interface ResponseDetailHeaderProps {
   severityColor?: string;
   /** One short line under the pills, e.g. "Declared 2h ago". */
   meta?: string;
+  /** Utility icon actions aligned to the top-right of the header. */
+  headerActions?: React.ReactNode;
 }
 
 /** The resource at the top of a detail page: what it is, and where it stands. */
@@ -201,6 +248,7 @@ export function ResponseDetailHeader({
   severity,
   severityColor,
   meta,
+  headerActions,
 }: ResponseDetailHeaderProps): React.JSX.Element {
   const { theme } = useTheme();
   return (
@@ -215,40 +263,63 @@ export function ResponseDetailHeader({
       <View
         style={{
           flexDirection: "row",
-          flexWrap: "wrap",
           alignItems: "center",
+          justifyContent: "space-between",
           gap: spacing.sm,
         }}
       >
-        <Text
+        <View
           style={{
-            ...typography.overline,
-            color: theme.colors.actionPrimary,
+            flex: 1,
+            flexDirection: "row",
+            flexWrap: "wrap",
+            alignItems: "center",
+            gap: spacing.sm,
           }}
         >
-          {kind}
-        </Text>
-        {number ? (
-          <>
-            <View
-              style={{
-                width: 3,
-                height: 3,
-                borderRadius: 2,
-                backgroundColor: theme.colors.textTertiary,
-              }}
-            />
-            <Text
-              style={{
-                ...typography.footnote,
-                fontWeight: "600",
-                color: theme.colors.textSecondary,
-                fontVariant: ["tabular-nums"],
-              }}
-            >
-              {number}
-            </Text>
-          </>
+          <Text
+            style={{
+              ...typography.overline,
+              color: theme.colors.actionPrimary,
+            }}
+          >
+            {kind}
+          </Text>
+          {number ? (
+            <>
+              <View
+                style={{
+                  width: 3,
+                  height: 3,
+                  borderRadius: 2,
+                  backgroundColor: theme.colors.textTertiary,
+                }}
+              />
+              <Text
+                style={{
+                  ...typography.footnote,
+                  fontWeight: "600",
+                  color: theme.colors.textSecondary,
+                  fontVariant: ["tabular-nums"],
+                }}
+              >
+                {number}
+              </Text>
+            </>
+          ) : null}
+        </View>
+        {headerActions ? (
+          <View
+            testID="detail-header-actions"
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: spacing.xs + 2,
+              flexShrink: 0,
+            }}
+          >
+            {headerActions}
+          </View>
         ) : null}
       </View>
       <Text
@@ -461,6 +532,7 @@ export function ResponseGuidance({
 }
 
 export interface ResponseAction {
+  key?: string;
   label: string;
   accessibilityLabel: string;
   busyAccessibilityLabel?: string;
@@ -478,11 +550,14 @@ export interface ResponseAction {
 export function ResponseActions({
   actions,
   busy,
+  busyActionKey,
   style,
   minWidth = RESPONSE_ACTION_MIN_WIDTH,
 }: {
   actions: ResponseAction[];
   busy: boolean;
+  /** When set alongside `busy`, only the matching button renders a spinner. */
+  busyActionKey?: string | null;
   style?: StyleProp<ViewStyle>;
   /*
    * The narrowest each action may be before they stack: a screen whose labels
@@ -506,6 +581,9 @@ export function ResponseActions({
       ]}
     >
       {actions.map((action: ResponseAction) => {
+        const actionKey: string = action.key ?? action.accessibilityLabel;
+        const isActionSpinning: boolean =
+          busy && (!busyActionKey || busyActionKey === actionKey);
         const contentColor: string = action.primary
           ? theme.colors.textInverse
           : theme.colors.textPrimary;
@@ -516,13 +594,13 @@ export function ResponseActions({
             disabled={busy}
             accessibilityRole="button"
             accessibilityLabel={
-              busy
+              isActionSpinning
                 ? action.busyAccessibilityLabel ?? action.accessibilityLabel
                 : action.accessibilityLabel
             }
-            accessibilityState={{ disabled: busy, busy }}
+            accessibilityState={{ disabled: busy, busy: isActionSpinning }}
             aria-disabled={busy}
-            aria-busy={busy}
+            aria-busy={isActionSpinning}
             style={({ pressed }: { pressed: boolean }): ViewStyle => {
               return {
                 flex: 1,
@@ -549,7 +627,7 @@ export function ResponseActions({
               };
             }}
           >
-            {busy ? (
+            {isActionSpinning ? (
               <ActivityIndicator size="small" color={contentColor} />
             ) : (
               <>

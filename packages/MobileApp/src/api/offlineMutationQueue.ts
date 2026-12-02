@@ -646,6 +646,57 @@ export type OfflineQueueRecordKind =
   | "incident-episode"
   | "alert-episode";
 
+export interface PendingOfflineNote {
+  id: string;
+  note: string;
+  createdAt: string;
+}
+
+export function getPendingNotesForRecord(
+  items: QueuedOfflineMutation[],
+  kind: OfflineQueueRecordKind,
+  recordId: string,
+  options?: { isPublic?: boolean },
+): PendingOfflineNote[] {
+  const wantPublic: boolean = options?.isPublic ?? false;
+  const result: PendingOfflineNote[] = [];
+
+  for (const entry of items) {
+    const p: OfflineMutationPayload = entry.payload;
+    if (
+      kind === "incident" &&
+      p.type === "incident-note" &&
+      p.incidentId === recordId &&
+      Boolean(p.isPublic) === wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    } else if (
+      kind === "alert" &&
+      p.type === "alert-note" &&
+      p.alertId === recordId &&
+      !wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    } else if (
+      kind === "incident-episode" &&
+      p.type === "incident-episode-note" &&
+      p.episodeId === recordId &&
+      !wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    } else if (
+      kind === "alert-episode" &&
+      p.type === "alert-episode-note" &&
+      p.episodeId === recordId &&
+      !wantPublic
+    ) {
+      result.push({ id: entry.id, note: p.note, createdAt: entry.createdAt });
+    }
+  }
+
+  return result.reverse();
+}
+
 export function hasPendingMutationForRecord(
   items: QueuedOfflineMutation[],
   kind: OfflineQueueRecordKind,

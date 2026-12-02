@@ -17,6 +17,8 @@ import type { InboxStackParamList } from "./types";
  * tablet or phone on its side) the inbox list sits on the left and the
  * incident, alert or security case opened from it on the right.
  */
+const OVERLAY_ROUTES: ReadonlyArray<string> = ["CreateIncident"];
+
 const Stack: ReturnType<
   typeof createAdaptiveStackNavigator<InboxStackParamList>
 > = createAdaptiveStackNavigator<InboxStackParamList>();
@@ -55,6 +57,7 @@ export default function InboxStackNavigator(): React.JSX.Element {
       initialRouteName="InboxList"
       screenOptions={screenOptions}
       emptyDetail={InboxEmptyDetail}
+      overlayRouteNames={OVERLAY_ROUTES}
     >
       <Stack.Screen
         name="InboxList"

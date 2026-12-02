@@ -179,7 +179,15 @@ export type IncidentsStackParamList = {
     episodeId: string;
     projectId: string;
   } & PushPageActionParams;
-  CreateIncident: { projectId?: string } | undefined;
+  CreateIncident:
+    | {
+        projectId?: string;
+        prefillTitle?: string;
+        prefillDescription?: string;
+        prefillMonitorIds?: string[];
+        sourceAlertId?: string;
+      }
+    | undefined;
 };
 
 export type AlertsStackParamList = {

@@ -4,6 +4,7 @@ import {
   Modal,
   Pressable,
   ScrollView,
+  StyleSheet,
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
@@ -15,6 +16,7 @@ import { elevation, radius, spacing, touchTarget } from "../theme/tokens";
 import type { ProjectUserItem } from "../api/types";
 import SearchField from "./SearchField";
 import AppText from "./AppText";
+import GradientButton from "./GradientButton";
 import IconBadge from "./IconBadge";
 import { getInitials } from "./RosterScheduleCard";
 import { SHEET_MAX_WIDTH } from "../layout/windowLayout";
@@ -49,6 +51,10 @@ interface UserPickerModalProps {
 
   // What the list says when nobody can be picked; the project's words otherwise.
   emptyText?: string | null;
+
+  /** Shown with a Retry button when the project's members failed to load. */
+  error?: string | null;
+  onRetry?: () => void;
 
   onSelect: (user: ProjectUserItem) => void;
   onClose: () => void;
@@ -93,6 +99,8 @@ export default function UserPickerModal({
   excludeUserId,
   hint,
   emptyText,
+  error,
+  onRetry,
   onSelect,
   onClose,
 }: UserPickerModalProps): React.JSX.Element {
@@ -138,8 +146,16 @@ export default function UserPickerModal({
           backgroundColor: colors.overlay,
         }}
       >
+        <Pressable
+          testID="user-picker-dismiss-area"
+          accessible={false}
+          importantForAccessibility="no"
+          onPress={onClose}
+          style={StyleSheet.absoluteFill}
+        />
         <View
           testID="user-picker-sheet"
+          accessibilityViewIsModal
           style={{
             // Centred and no wider than a sheet should be on a wide window.
             width: "100%",
@@ -259,6 +275,35 @@ export default function UserPickerModal({
               <AppText variant="subhead" tone="secondary">
                 Loading teammates…
               </AppText>
+            </View>
+          ) : error ? (
+            <View
+              testID="user-picker-error"
+              style={{
+                paddingVertical: spacing.xxl,
+                paddingHorizontal: spacing.xl,
+                alignItems: "center",
+                gap: spacing.md,
+              }}
+            >
+              <IconBadge
+                name="alert-circle-outline"
+                color={colors.statusError}
+                size="lg"
+                shape="circle"
+              />
+              <AppText variant="subhead" tone="secondary" align="center">
+                {error}
+              </AppText>
+              {onRetry ? (
+                <GradientButton
+                  testID="user-picker-retry"
+                  label="Retry"
+                  variant="secondary"
+                  size="sm"
+                  onPress={onRetry}
+                />
+              ) : null}
             </View>
           ) : visibleUsers.length === 0 ? (
             <View
