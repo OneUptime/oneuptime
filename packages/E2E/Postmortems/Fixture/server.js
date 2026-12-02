@@ -25,6 +25,13 @@ const config = createConfig({
       repository,
       "packages/Common/node_modules/react-dom",
     ),
+    // One copy of the shared-document packages, as Common's editor uses them.
+    yjs: path.join(repository, "packages/Common/node_modules/yjs"),
+    "y-protocols": path.join(
+      repository,
+      "packages/Common/node_modules/y-protocols",
+    ),
+    lib0: path.join(repository, "packages/Common/node_modules/lib0"),
   },
   // The locales as the Dashboard's own build ships them (#8366).
   additionalPlugins: [dashboardLocalesPlugin()],
