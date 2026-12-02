@@ -3,11 +3,11 @@ import PageSEOConfig, {
   PageSEOData,
   getPageSEO,
 } from "../Utils/PageSEO";
-import { getCompareMark } from "../Utils/CompareMark";
 import ProductCompare, {
   Product,
   getProductCompareSlugs,
 } from "../Utils/ProductCompare";
+import { getProductComparePageLocals } from "../Utils/ProductComparePage";
 import Pricing, {
   getWatchedTablePricingContent,
   PricingPlan,
@@ -781,8 +781,7 @@ describe("the comparison pages", () => {
         cta: true,
         blackLogo: false,
         requestDemoCta: false,
-        productConfig: ProductCompare(slug),
-        productMark: getCompareMark(ProductCompare(slug)),
+        ...getProductComparePageLocals(slug)!,
         onlyShowCompareTable: false,
         seo,
         homeUrl: HOME_URL,

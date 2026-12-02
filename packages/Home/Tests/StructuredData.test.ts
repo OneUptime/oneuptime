@@ -10,12 +10,12 @@ import {
   AirGappedTopicPage,
   AirGappedTopicPages,
 } from "../Utils/AirGappedPages";
-import { getCompareMark } from "../Utils/CompareMark";
 import ProductCompare, {
   FAQ,
   Product,
   getProductCompareSlugs,
 } from "../Utils/ProductCompare";
+import { getProductComparePageLocals } from "../Utils/ProductComparePage";
 
 /*
  * THE SITE'S STRUCTURED DATA (JSON-LD), WRITTEN FROM OBJECTS.
@@ -132,6 +132,7 @@ function seoFor(pagePath: string): PageSEOData & { fullCanonicalUrl: string } {
   return { ...seo, fullCanonicalUrl: `${HOME_URL}${seo.canonicalPath}` };
 }
 
+// The page as Routes.ts renders it, with the profile given in its place.
 async function renderCompare(slug: string, product: Product): Promise<string> {
   return render("product-compare.ejs", {
     support: false,
@@ -140,8 +141,8 @@ async function renderCompare(slug: string, product: Product): Promise<string> {
     cta: true,
     blackLogo: false,
     requestDemoCta: false,
+    ...getProductComparePageLocals(slug)!,
     productConfig: product,
-    productMark: getCompareMark(product),
     onlyShowCompareTable: false,
     seo: seoFor(`/compare/${slug}`),
     homeUrl: HOME_URL,

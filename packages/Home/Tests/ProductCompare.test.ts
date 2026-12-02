@@ -1,5 +1,4 @@
 import { RetiredClaim, RetiredEditionClaims } from "../Utils/Claims";
-import { getCompareMark } from "../Utils/CompareMark";
 import { getPageSEO } from "../Utils/PageSEO";
 import ProductCompare, {
   CapabilityScorecardItem,
@@ -17,7 +16,7 @@ import ProductCompare, {
   getProductCompareSlugs,
   getRelatedComparisons,
 } from "../Utils/ProductCompare";
-import Reviews from "../Utils/Reviews";
+import { getProductComparePageLocals } from "../Utils/ProductComparePage";
 import ejs from "ejs";
 import path from "path";
 
@@ -735,8 +734,7 @@ describe("Rendered comparison templates", () => {
     }
   });
 
-  test("product-compare.ejs renders hero stage, sticky switcher, 5-stage live tour, AI workbench, scenario theatre, matrix search, platform explorer, and zero pricing grids", async () => {
-    const productConfig: Product = ProductCompare("pagerduty");
+  test("product-compare.ejs renders hero stage, sticky switcher, stack consolidation, 5-stage live tour, AI workbench, scenario theatre, matrix summary and search, the import, platform explorer, and zero pricing grids", async () => {
     const html: string = await ejs.renderFile(
       path.join(viewsRoot, "product-compare.ejs"),
       {
@@ -746,16 +744,7 @@ describe("Rendered comparison templates", () => {
         cta: true,
         blackLogo: false,
         requestDemoCta: false,
-        productConfig,
-        productSlug: "pagerduty",
-        productMark: getCompareMark(productConfig),
-        allComparisonGroups: getCompareIndexGroups(slugs),
-        relatedComparisons: getRelatedComparisons("pagerduty", 4),
-        featuredReviews: [
-          Reviews.reviewsList1[0],
-          Reviews.reviewsList2[0],
-          Reviews.reviewsList3[0],
-        ].filter(Boolean),
+        ...getProductComparePageLocals("pagerduty")!,
         onlyShowCompareTable: false,
         seo: {
           ...getPageSEO("/compare/pagerduty"),
@@ -766,28 +755,35 @@ describe("Rendered comparison templates", () => {
 
     expect(html).toContain("Capability Scorecard");
     expect(html).toContain('id="hero-stage-tabs"');
+    expect(html).toContain('id="compare-switch-chip"');
     expect(html).toContain('id="compare-sticky-bar"');
     expect(html).toContain('id="competitor-switcher-menu"');
     expect(html).toContain('id="architecture-gap-title"');
+    expect(html).toContain('id="consolidation-title"');
     expect(html).toContain('id="live-tour-title"');
     expect(html).toContain("data-tour-tab");
     expect(html).toContain('id="compare-ai-title"');
     expect(html).toContain('id="compare-ai-tabs"');
     expect(html).toContain('id="compare-platform-title"');
     expect(html).toContain('id="platform-pillar-tabs"');
+    expect(html).toContain('id="monitor-catalog-title"');
     expect(html).toContain('id="workflow-scenarios-title"');
     expect(html).toContain('id="scenario-tabs"');
+    expect(html).toContain('id="matrix-summary"');
     expect(html).toContain("data-matrix-cat");
     expect(html).toContain('id="matrix-search"');
     expect(html).toContain('id="matrix-diff-toggle"');
     expect(html).toContain('id="sovereignty-title"');
     expect(html).toContain('id="deploy-cmd-tabs"');
     expect(html).toContain('id="migration-title"');
-    expect(html).toContain('id="compare-reviews-title"');
+    expect(html).toContain('id="compare-import-mock"');
+    expect(html).toContain('id="compare-import-mapping"');
     expect(html).toContain('id="compare-faq-title"');
     expect(html).toContain('id="related-compare-title"');
     expect(html).toContain("Sign up free — no credit card");
     expect(html).not.toContain("Hidden Costs");
     expect(html).not.toContain("Pricing Tiers");
+    // The testimonial strip is gone: its quotes rendered empty.
+    expect(html).not.toContain("compare-reviews-title");
   });
 });

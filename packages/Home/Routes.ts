@@ -8,14 +8,16 @@ import {
   ViewsPath,
 } from "./Utils/Config";
 import NotFoundUtil from "./Utils/NotFound";
-import { getCompareMark } from "./Utils/CompareMark";
 import ProductCompare, {
   CompareIndexGroup,
   Product,
   getCompareIndexGroups,
   getProductCompareSlugs,
-  getRelatedComparisons,
 } from "./Utils/ProductCompare";
+import {
+  getProductComparePageLocals,
+  ProductComparePageLocals,
+} from "./Utils/ProductComparePage";
 import {
   generateSitemapIndexXml,
   generatePagesSitemapXml,
@@ -2419,9 +2421,10 @@ const HomeFeatureSet: FeatureSet = {
       "/compare/:product",
       (req: ExpressRequest, res: ExpressResponse) => {
         const slug: string = req.params["product"] as string;
-        const productConfig: Product = ProductCompare(slug);
+        const pageLocals: ProductComparePageLocals | null =
+          getProductComparePageLocals(slug);
 
-        if (!productConfig) {
+        if (!pageLocals) {
           return NotFoundUtil.renderNotFound(res);
         }
         const seo: PageSEOData & { fullCanonicalUrl: string } = getSEOForPath(
@@ -2435,16 +2438,7 @@ const HomeFeatureSet: FeatureSet = {
           cta: true,
           blackLogo: false,
           requestDemoCta: false,
-          productConfig,
-          productSlug: slug,
-          productMark: getCompareMark(productConfig),
-          allComparisonGroups: getCompareIndexGroups(getProductCompareSlugs()),
-          relatedComparisons: getRelatedComparisons(slug),
-          featuredReviews: [
-            Reviews.reviewsList1[0],
-            Reviews.reviewsList2[0],
-            Reviews.reviewsList3[0],
-          ].filter(Boolean),
+          ...pageLocals,
           onlyShowCompareTable: false,
           seo,
         });
