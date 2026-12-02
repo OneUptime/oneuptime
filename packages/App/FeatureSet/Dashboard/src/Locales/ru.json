@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "В ChatGPT откройте {{chatgptAppsMenu}}, выберите {{createApp}} и настройте URL сервера и заголовок ниже:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "В ChatGPT откройте {{chatgptAppsMenu}}, выберите {{createApp}} и введите URL сервера, указанный выше. ChatGPT попросит вас войти в OneUptime, когда ему впервые понадобятся ваши данные.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Добавьте сервер, затем выполните {{codexLogin}}, чтобы войти через OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Добавьте это в {{file}}. Windsurf откроет OneUptime, чтобы вы вошли:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Добавьте это в {{file}}. Windsurf откроет OneUptime, чтобы вы вошли:",
+  "Checked and reporting operational.": "Проверено, сообщает о нормальной работе.",
+  "Could not resume monitoring": "Не удалось возобновить мониторинг",
+  "Currently reporting offline.": "Сейчас сообщает, что не в сети.",
+  "Evaluating criteria": "Оценка критериев",
+  "Monitor status summary": "Сводка статусов мониторов",
+  "Monitoring is turned off.": "Мониторинг отключён.",
+  "Monitoring paused.": "Мониторинг приостановлен.",
+  "Monitoring resumed.": "Мониторинг возобновлён.",
+  "Not operational and not offline.": "Не работает нормально и не отключён.",
+  "Resume Monitoring": "Возобновить мониторинг",
+  "Running check": "Выполнение проверки",
+  "Running check from {{probe}}": "Выполнение проверки с зонда {{probe}}",
+  "Test Another Probe": "Протестировать другой зонд",
+  "Test progress": "Ход тестирования",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Ожидание, пока зонд выполнит проверку и вернёт результат. Результаты появятся здесь автоматически.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Активируйте, чтобы отфильтровать список мониторов ниже по этим мониторам.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Список мониторов ниже отфильтрован — активируйте, чтобы снять этот фильтр."
 }

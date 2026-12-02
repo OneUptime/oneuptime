@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "Öffnen Sie in ChatGPT {{chatgptAppsMenu}}, wählen Sie {{createApp}} und konfigurieren Sie die Server-URL und den Header unten:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "Öffnen Sie in ChatGPT {{chatgptAppsMenu}}, wählen Sie {{createApp}} und geben Sie die Server-URL von oben ein. ChatGPT bittet Sie, sich bei OneUptime anzumelden, sobald es Ihre Daten zum ersten Mal braucht.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Fügen Sie den Server hinzu und führen Sie dann {{codexLogin}} aus, um sich bei OneUptime anzumelden:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Fügen Sie dies zu {{file}} hinzu. Windsurf öffnet OneUptime, damit Sie sich anmelden:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Fügen Sie dies zu {{file}} hinzu. Windsurf öffnet OneUptime, damit Sie sich anmelden:",
+  "Checked and reporting operational.": "Geprüft und als betriebsbereit gemeldet.",
+  "Could not resume monitoring": "Überwachung konnte nicht fortgesetzt werden",
+  "Currently reporting offline.": "Derzeit als offline gemeldet.",
+  "Evaluating criteria": "Kriterien werden ausgewertet",
+  "Monitor status summary": "Übersicht des Monitorstatus",
+  "Monitoring is turned off.": "Überwachung ist ausgeschaltet.",
+  "Monitoring paused.": "Überwachung pausiert.",
+  "Monitoring resumed.": "Überwachung fortgesetzt.",
+  "Not operational and not offline.": "Nicht betriebsbereit und nicht offline.",
+  "Resume Monitoring": "Überwachung fortsetzen",
+  "Running check": "Prüfung wird ausgeführt",
+  "Running check from {{probe}}": "Prüfung wird von {{probe}} ausgeführt",
+  "Test Another Probe": "Andere Sonde testen",
+  "Test progress": "Testfortschritt",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Warten darauf, dass die Sonde die Prüfung ausführt und das Ergebnis meldet. Die Ergebnisse erscheinen hier automatisch.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktivieren, um die Monitorliste unten auf diese Monitore zu filtern.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Die Monitorliste unten wird gefiltert – aktivieren, um diesen Filter zu entfernen."
 }

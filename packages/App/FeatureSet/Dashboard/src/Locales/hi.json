@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "ChatGPT में {{chatgptAppsMenu}} खोलें, {{createApp}} चुनें और नीचे दिया सर्वर URL और हेडर कॉन्फ़िगर करें:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "ChatGPT में {{chatgptAppsMenu}} खोलें, {{createApp}} चुनें और ऊपर दिया सर्वर URL डालें। जब ChatGPT को पहली बार आपके डेटा की ज़रूरत होगी, वह आपसे OneUptime में साइन इन करने को कहेगा।",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "सर्वर जोड़ें, फिर OneUptime के साथ साइन इन करने के लिए {{codexLogin}} चलाएँ:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "इसे {{file}} में जोड़ें। Windsurf साइन इन के लिए OneUptime खोलता है:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "इसे {{file}} में जोड़ें। Windsurf साइन इन के लिए OneUptime खोलता है:",
+  "Checked and reporting operational.": "जाँच हो गई और कार्यरत स्थिति रिपोर्ट हो रही है।",
+  "Could not resume monitoring": "निगरानी फिर से शुरू नहीं हो सकी",
+  "Currently reporting offline.": "वर्तमान में ऑफ़लाइन रिपोर्ट कर रहा है।",
+  "Evaluating criteria": "मानदंड का मूल्यांकन हो रहा है",
+  "Monitor status summary": "मॉनिटर स्थिति सारांश",
+  "Monitoring is turned off.": "निगरानी बंद है।",
+  "Monitoring paused.": "निगरानी रोकी गई।",
+  "Monitoring resumed.": "निगरानी फिर से शुरू हुई।",
+  "Not operational and not offline.": "न कार्यरत और न ऑफ़लाइन।",
+  "Resume Monitoring": "निगरानी फिर से शुरू करें",
+  "Running check": "जाँच चल रही है",
+  "Running check from {{probe}}": "{{probe}} से जाँच चल रही है",
+  "Test Another Probe": "अन्य प्रोब का परीक्षण करें",
+  "Test progress": "परीक्षण प्रगति",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "प्रोब द्वारा जाँच चलाने और परिणाम भेजने की प्रतीक्षा है। परिणाम यहाँ अपने आप दिखाई देंगे।",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. नीचे दी गई मॉनिटर सूची को इन मॉनिटर तक फ़िल्टर करने के लिए सक्रिय करें।",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. नीचे दी गई मॉनिटर सूची फ़िल्टर हो रही है — यह फ़िल्टर हटाने के लिए सक्रिय करें।"
 }

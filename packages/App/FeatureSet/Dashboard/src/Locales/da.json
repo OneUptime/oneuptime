@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "Åbn {{chatgptAppsMenu}} i ChatGPT, vælg {{createApp}}, og konfigurér server-URL'en og headeren nedenfor:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "Åbn {{chatgptAppsMenu}} i ChatGPT, vælg {{createApp}}, og indtast server-URL'en ovenfor. ChatGPT beder dig logge ind i OneUptime, første gang den har brug for dine data.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Tilføj serveren, og kør derefter {{codexLogin}} for at logge ind med OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Føj dette til {{file}}. Windsurf åbner OneUptime, så du kan logge ind:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Føj dette til {{file}}. Windsurf åbner OneUptime, så du kan logge ind:",
+  "Checked and reporting operational.": "Kontrolleret og rapporterer i drift.",
+  "Could not resume monitoring": "Kunne ikke genoptage overvågning",
+  "Currently reporting offline.": "Rapporterer i øjeblikket offline.",
+  "Evaluating criteria": "Evaluerer kriterier",
+  "Monitor status summary": "Oversigt over monitorstatus",
+  "Monitoring is turned off.": "Overvågning er slået fra.",
+  "Monitoring paused.": "Overvågning sat på pause.",
+  "Monitoring resumed.": "Overvågning genoptaget.",
+  "Not operational and not offline.": "Ikke i drift og ikke offline.",
+  "Resume Monitoring": "Genoptag overvågning",
+  "Running check": "Kører kontrol",
+  "Running check from {{probe}}": "Kører kontrol fra {{probe}}",
+  "Test Another Probe": "Test en anden sonde",
+  "Test progress": "Testforløb",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Venter på, at sonden kører kontrollen og rapporterer tilbage. Resultaterne vises her automatisk.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Aktivér for at filtrere monitorlisten nedenfor til disse monitorer.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Monitorlisten nedenfor filtreres — aktivér for at fjerne dette filter."
 }

@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "در ChatGPT، {{chatgptAppsMenu}} را باز کنید، {{createApp}} را انتخاب کنید و URL سرور و هدر زیر را پیکربندی کنید:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "در ChatGPT، {{chatgptAppsMenu}} را باز کنید، {{createApp}} را انتخاب کنید و URL سرور بالا را وارد کنید. ChatGPT نخستین باری که به داده‌های شما نیاز داشته باشد، از شما می‌خواهد وارد OneUptime شوید.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "سرور را اضافه کنید، سپس {{codexLogin}} را اجرا کنید تا با OneUptime وارد شوید:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "این را به {{file}} اضافه کنید. Windsurf برای ورود شما OneUptime را باز می‌کند:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "این را به {{file}} اضافه کنید. Windsurf برای ورود شما OneUptime را باز می‌کند:",
+  "Checked and reporting operational.": "بررسی شده و وضعیت عملیاتی گزارش می‌دهد.",
+  "Could not resume monitoring": "ادامه پایش انجام نشد",
+  "Currently reporting offline.": "اکنون وضعیت آفلاین گزارش می‌دهد.",
+  "Evaluating criteria": "ارزیابی معیارها",
+  "Monitor status summary": "خلاصه وضعیت مانیتورها",
+  "Monitoring is turned off.": "پایش خاموش است.",
+  "Monitoring paused.": "پایش متوقف شد.",
+  "Monitoring resumed.": "پایش ادامه یافت.",
+  "Not operational and not offline.": "نه عملیاتی است و نه آفلاین.",
+  "Resume Monitoring": "ادامه پایش",
+  "Running check": "در حال اجرای بررسی",
+  "Running check from {{probe}}": "در حال اجرای بررسی از {{probe}}",
+  "Test Another Probe": "آزمایش پراب دیگر",
+  "Test progress": "پیشرفت آزمایش",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "در انتظار اجرای بررسی توسط پراب و ارسال نتیجه. نتایج به‌صورت خودکار اینجا نمایش داده می‌شوند.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. برای فیلتر کردن فهرست مانیتورهای زیر به این مانیتورها فعال کنید.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. فهرست مانیتورهای زیر فیلتر شده است — برای حذف این فیلتر فعال کنید."
 }

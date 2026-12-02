@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "No ChatGPT, abra {{chatgptAppsMenu}}, escolha {{createApp}} e configure a URL do servidor e o cabeçalho abaixo:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "No ChatGPT, abra {{chatgptAppsMenu}}, escolha {{createApp}} e informe a URL do servidor acima. O ChatGPT pede que você entre no OneUptime na primeira vez que precisar dos seus dados.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Adicione o servidor e depois execute {{codexLogin}} para entrar com o OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Adicione isto a {{file}}. O Windsurf abre o OneUptime para você entrar:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Adicione isto a {{file}}. O Windsurf abre o OneUptime para você entrar:",
+  "Checked and reporting operational.": "Verificado e reportando operacional.",
+  "Could not resume monitoring": "Não foi possível retomar o monitoramento",
+  "Currently reporting offline.": "Reportando atualmente offline.",
+  "Evaluating criteria": "Avaliando critérios",
+  "Monitor status summary": "Resumo do status dos monitores",
+  "Monitoring is turned off.": "O monitoramento está desativado.",
+  "Monitoring paused.": "Monitoramento pausado.",
+  "Monitoring resumed.": "Monitoramento retomado.",
+  "Not operational and not offline.": "Não operacional e não offline.",
+  "Resume Monitoring": "Retomar o monitoramento",
+  "Running check": "Executando verificação",
+  "Running check from {{probe}}": "Executando verificação a partir de {{probe}}",
+  "Test Another Probe": "Testar outra sonda",
+  "Test progress": "Progresso do teste",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Aguardando a sonda executar a verificação e enviar o resultado. Os resultados aparecem aqui automaticamente.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Ative para filtrar a lista de monitores abaixo para estes monitores.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtrando a lista de monitores abaixo — ative para remover este filtro."
 }

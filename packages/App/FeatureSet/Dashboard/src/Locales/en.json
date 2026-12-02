@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Add the server, then run {{codexLogin}} to sign in with OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:",
+  "Checked and reporting operational.": "Checked and reporting operational.",
+  "Could not resume monitoring": "Could not resume monitoring",
+  "Currently reporting offline.": "Currently reporting offline.",
+  "Evaluating criteria": "Evaluating criteria",
+  "Monitor status summary": "Monitor status summary",
+  "Monitoring is turned off.": "Monitoring is turned off.",
+  "Monitoring paused.": "Monitoring paused.",
+  "Monitoring resumed.": "Monitoring resumed.",
+  "Not operational and not offline.": "Not operational and not offline.",
+  "Resume Monitoring": "Resume Monitoring",
+  "Running check": "Running check",
+  "Running check from {{probe}}": "Running check from {{probe}}",
+  "Test Another Probe": "Test Another Probe",
+  "Test progress": "Test progress",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Waiting for the probe to run the check and report back. Results appear here automatically.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter."
 }

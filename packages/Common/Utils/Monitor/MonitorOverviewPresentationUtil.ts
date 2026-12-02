@@ -139,11 +139,16 @@ export type MonitorOverviewCallToAction =
 
 /*
  * What the hero's More actions (⋯) menu, beside Refresh, offers: things done
- * now and then, kept out of the way of the one call to action. Changing the
- * status is offered where a person sets it - a manual monitor; a monitor that
- * checks itself would set its status again on its next check.
+ * now and then, kept out of the way of the one call to action. A manual
+ * monitor offers changing its status; an automated monitor offers pausing or
+ * resuming monitoring, declaring an incident on it, and editing its criteria.
  */
-export type MonitorOverviewMoreActionKey = "changeStatus";
+export type MonitorOverviewMoreActionKey =
+  | "changeStatus"
+  | "pauseMonitoring"
+  | "resumeMonitoring"
+  | "declareIncident"
+  | "editCriteria";
 
 // Whether the hero's call to action is done in place (a button).
 export const isMonitorOverviewActionCallToAction: (
@@ -647,7 +652,11 @@ export default class MonitorOverviewPresentationUtil {
       family: context.family,
       runState: context.runState,
       ...hero,
-      moreActions: MonitorOverviewPresentationUtil.getMoreActions(context),
+      moreActions: MonitorOverviewPresentationUtil.getMoreActions({
+        runState: context.runState,
+        isMonitoringOff: input.pause.isDisabled === true,
+        isArchived: input.pause.isArchived === true,
+      }),
       pulse: MonitorOverviewPresentationUtil.getPulse(input, context),
       freshness: context.freshness.freshness,
       isNeverReported: MonitorOverviewPresentationUtil.isNeverReported(context),
@@ -670,17 +679,28 @@ export default class MonitorOverviewPresentationUtil {
   /*
    * What the hero's More actions (⋯) menu offers. A manual monitor's status
    * is whatever a person sets, so changing it is there - kept behind the
-   * menu rather than drawn as the hero's call to action. Every other monitor
-   * sets its own status from its checks, and its next check would undo a
-   * change made by hand, so it gets no menu (its history is still edited on
-   * the Status Timeline page).
+   * menu rather than drawn as the hero's call to action. Automated monitors
+   * that are not archived offer quick operational actions: pause or resume
+   * monitoring, declare an incident on this monitor, and edit criteria.
    */
   public static getMoreActions(data: {
     runState: MonitorOverviewRunState;
+    isMonitoringOff?: boolean | undefined;
+    isArchived?: boolean | undefined;
   }): Array<MonitorOverviewMoreActionKey> {
-    return data.runState === MonitorOverviewRunState.Manual
-      ? ["changeStatus"]
-      : [];
+    if (data.runState === MonitorOverviewRunState.Manual) {
+      return ["changeStatus"];
+    }
+
+    if (data.isArchived) {
+      return [];
+    }
+
+    return [
+      data.isMonitoringOff ? "resumeMonitoring" : "pauseMonitoring",
+      "declareIncident",
+      "editCriteria",
+    ];
   }
 
   /*

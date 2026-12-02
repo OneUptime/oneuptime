@@ -70865,5 +70865,22 @@
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and configure the server URL and header below:": "Open in ChatGPT {{chatgptAppsMenu}}, kies {{createApp}} en configureer de server-URL en header hieronder:",
   "In ChatGPT, open {{chatgptAppsMenu}}, choose {{createApp}} and enter the server URL above. ChatGPT asks you to sign in to OneUptime the first time it needs your data.": "Open in ChatGPT {{chatgptAppsMenu}}, kies {{createApp}} en voer de server-URL hierboven in. ChatGPT vraagt u zich bij OneUptime aan te melden zodra het uw gegevens voor het eerst nodig heeft.",
   "Add the server, then run {{codexLogin}} to sign in with OneUptime:": "Voeg de server toe en voer daarna {{codexLogin}} uit om u aan te melden bij OneUptime:",
-  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Voeg dit toe aan {{file}}. Windsurf opent OneUptime zodat u zich aanmeldt:"
+  "Add this to {{file}}. Windsurf opens OneUptime for you to sign in:": "Voeg dit toe aan {{file}}. Windsurf opent OneUptime zodat u zich aanmeldt:",
+  "Checked and reporting operational.": "Gecontroleerd en meldt operationeel.",
+  "Could not resume monitoring": "Kan bewaking niet hervatten",
+  "Currently reporting offline.": "Meldt momenteel offline.",
+  "Evaluating criteria": "Criteria evalueren",
+  "Monitor status summary": "Overzicht van monitorstatus",
+  "Monitoring is turned off.": "Bewaking is uitgeschakeld.",
+  "Monitoring paused.": "Bewaking gepauzeerd.",
+  "Monitoring resumed.": "Bewaking hervat.",
+  "Not operational and not offline.": "Niet operationeel en niet offline.",
+  "Resume Monitoring": "Bewaking hervatten",
+  "Running check": "Controle uitvoeren",
+  "Running check from {{probe}}": "Controle uitvoeren vanaf {{probe}}",
+  "Test Another Probe": "Andere sonde testen",
+  "Test progress": "Testvoortgang",
+  "Waiting for the probe to run the check and report back. Results appear here automatically.": "Wachten tot de sonde de controle uitvoert en terugmeldt. De resultaten verschijnen hier automatisch.",
+  "{{status}}: {{count}}. Activate to filter the monitor list below to these monitors.": "{{status}}: {{count}}. Activeer om de monitorlijst hieronder op deze monitoren te filteren.",
+  "{{status}}: {{count}}. Filtering the monitor list below - activate to remove this filter.": "{{status}}: {{count}}. De monitorlijst hieronder wordt gefilterd — activeer om dit filter te verwijderen."
 }
