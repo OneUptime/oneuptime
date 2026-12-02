@@ -72,7 +72,11 @@ import TelemetryFanInWriter, {
   pushObservedAck,
 } from "Common/Server/Utils/Telemetry/TelemetryFanInWriter";
 import TelemetryIngestAttribution from "Common/Server/Utils/Telemetry/TelemetryIngestAttribution";
-import { measureTelemetryIngestRequest } from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
+import {
+  measureTelemetryIngestRequest,
+  sendTelemetryIngestionBudgetRefusal,
+} from "Common/Server/Utils/Telemetry/TelemetryIngestionBudgetHttp";
+import { TelemetryIngestShedError } from "Common/Server/Utils/Telemetry/TelemetryIngestShedding";
 import TelemetryIngestSurface from "Common/Types/Telemetry/TelemetryIngestSurface";
 
 class SyslogStorageFlushError extends Error {
@@ -159,7 +163,20 @@ export default class SyslogIngestService extends OtelIngestBaseService {
        */
       try {
         await SyslogQueueService.addSyslogIngestJob(req as TelemetryRequest);
-      } catch {
+      } catch (enqueueError) {
+        /*
+         * Preserve 429 + Retry-After when TelemetryIngestShedding rejects at
+         * enqueue time instead of downgrading it to a bare 503 (#12030).
+         */
+        if (enqueueError instanceof TelemetryIngestShedError) {
+          return sendTelemetryIngestionBudgetRefusal({
+            req: req,
+            res: res,
+            refusal: enqueueError.refusal,
+            surface: TelemetryIngestSurface.Syslog,
+          });
+        }
+
         return Response.sendCustomResponse(
           req,
           res,

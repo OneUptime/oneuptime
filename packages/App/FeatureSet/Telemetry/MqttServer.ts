@@ -59,8 +59,12 @@ import {
 import {
   MQTT_INGEST_ENABLED,
   MQTT_INGEST_PORT,
+  MQTT_MAX_CONNECTIONS,
   MQTT_WEBSOCKET_PATH,
 } from "./Config";
+import GracefulShutdown, {
+  ShutdownPriority,
+} from "Common/Server/Utils/GracefulShutdown";
 import MqttPacketSizeGuard from "./Utils/MqttPacketSizeGuard";
 import {
   buildOtlpMetricsBody,
@@ -1059,8 +1063,36 @@ function createGuardedBridge(transport: BridgeTransport): Bridge {
   };
 }
 
-function startTcpListener(broker: Aedes): void {
+export interface MqttTcpListenerHandle {
+  server: net.Server;
+  activeSockets: Set<net.Socket>;
+}
+
+export interface MqttWebSocketListenerHandle {
+  wss: WebSocketServer;
+  httpServer: http.Server;
+  onUpgrade: (req: http.IncomingMessage, socket: Duplex, head: Buffer) => void;
+}
+
+export interface MqttServerResources {
+  broker: Aedes;
+  tcpListener?: MqttTcpListenerHandle | null | undefined;
+  wsListener?: MqttWebSocketListenerHandle | null | undefined;
+}
+
+// Exported for tests.
+export function startTcpListener(
+  broker: Aedes,
+  maxConnections: number = MQTT_MAX_CONNECTIONS,
+): MqttTcpListenerHandle {
+  const activeSockets: Set<net.Socket> = new Set();
+
   const server: net.Server = net.createServer((socket: net.Socket): void => {
+    activeSockets.add(socket);
+    socket.once("close", (): void => {
+      activeSockets.delete(socket);
+    });
+
     const bridge: Bridge = createGuardedBridge({
       send: (chunk: Buffer, callback: (error?: Error | null) => void): void => {
         // Node reports success by passing null, not undefined.
@@ -1095,6 +1127,9 @@ function startTcpListener(broker: Aedes): void {
     broker.handle(bridge.stream);
   });
 
+  // Cap concurrent raw TCP connections so a storm cannot exhaust FDs or RAM.
+  server.maxConnections = maxConnections;
+
   server.on("error", (err: Error): void => {
     logger.error(
       `MQTT: failed to listen on TCP port ${MQTT_INGEST_PORT}: ${err?.message}`,
@@ -1103,13 +1138,22 @@ function startTcpListener(broker: Aedes): void {
   });
 
   server.listen(MQTT_INGEST_PORT, () => {
-    logger.info(`MQTT ingest server started on TCP port: ${MQTT_INGEST_PORT}`, {
-      service: "telemetry",
-    });
+    logger.info(
+      `MQTT ingest server started on TCP port: ${MQTT_INGEST_PORT} (maxConnections=${maxConnections})`,
+      {
+        service: "telemetry",
+      },
+    );
   });
+
+  return { server, activeSockets };
 }
 
-function startWebSocketListener(broker: Aedes): void {
+// Exported for tests.
+export function startWebSocketListener(
+  broker: Aedes,
+  maxConnections: number = MQTT_MAX_CONNECTIONS,
+): MqttWebSocketListenerHandle | null {
   const httpServer: http.Server = Express.getHttpServer();
 
   if (!httpServer) {
@@ -1117,7 +1161,7 @@ function startWebSocketListener(broker: Aedes): void {
       "MQTT: HTTP server is not initialized; MQTT-over-WebSocket listener not started.",
       { service: "telemetry" },
     );
-    return;
+    return null;
   }
 
   /*
@@ -1145,26 +1189,53 @@ function startWebSocketListener(broker: Aedes): void {
     },
   });
 
-  httpServer.on(
-    "upgrade",
-    (req: http.IncomingMessage, socket: Duplex, head: Buffer): void => {
-      const url: string = req.url || "";
-      const queryIndex: number = url.indexOf("?");
-      const pathname: string =
-        queryIndex === -1 ? url : url.slice(0, queryIndex);
+  const onUpgrade: (
+    req: http.IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ) => void = (
+    req: http.IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): void => {
+    const url: string = req.url || "";
+    const queryIndex: number = url.indexOf("?");
+    const pathname: string = queryIndex === -1 ? url : url.slice(0, queryIndex);
 
-      if (pathname !== MQTT_WEBSOCKET_PATH) {
-        // Not ours — another listener (e.g. socket.io) handles it.
-        return;
-      }
+    if (pathname !== MQTT_WEBSOCKET_PATH) {
+      // Not ours — another listener (e.g. socket.io) handles it.
+      return;
+    }
 
-      wss.handleUpgrade(req, socket, head, (ws: WebSocket): void => {
-        wss.emit("connection", ws, req);
-      });
-    },
-  );
+    if (wss.clients.size >= maxConnections) {
+      logger.warn(
+        `MQTT: rejected WebSocket upgrade — active connection limit (${maxConnections}) reached.`,
+        { service: "telemetry" },
+      );
+      socket.write(
+        "HTTP/1.1 503 Service Unavailable\r\nRetry-After: 5\r\nConnection: close\r\n\r\n",
+      );
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws: WebSocket): void => {
+      wss.emit("connection", ws, req);
+    });
+  };
+
+  httpServer.on("upgrade", onUpgrade);
 
   wss.on("connection", (socket: WebSocket): void => {
+    if (wss.clients.size > maxConnections) {
+      logger.warn(
+        `MQTT: closed WebSocket connection — active connection limit (${maxConnections}) exceeded.`,
+        { service: "telemetry" },
+      );
+      socket.close(1013, "Try Again Later");
+      return;
+    }
+
     const bridge: Bridge = createGuardedBridge({
       send: (chunk: Buffer, callback: (error?: Error | null) => void): void => {
         socket.send(chunk, { binary: true }, (err?: Error): void => {
@@ -1216,9 +1287,129 @@ function startWebSocketListener(broker: Aedes): void {
   });
 
   logger.info(
-    `MQTT-over-WebSocket ingest listener attached at path: ${MQTT_WEBSOCKET_PATH}`,
+    `MQTT-over-WebSocket ingest listener attached at path: ${MQTT_WEBSOCKET_PATH} (maxConnections=${maxConnections})`,
     { service: "telemetry" },
   );
+
+  return { wss, httpServer, onUpgrade };
+}
+
+/*
+ * Close the MQTT TCP listener, WebSocket listener, and Aedes broker during
+ * graceful shutdown so connections drain cleanly and timers/sockets never
+ * leak (#12030).
+ */
+export async function shutdownMqttServer(
+  resources: MqttServerResources,
+): Promise<void> {
+  const { broker, tcpListener, wsListener } = resources;
+
+  // Stop accepting new WebSocket upgrades on the shared HTTP server first.
+  if (
+    wsListener?.httpServer &&
+    typeof wsListener.httpServer.removeListener === "function"
+  ) {
+    wsListener.httpServer.removeListener("upgrade", wsListener.onUpgrade);
+  }
+
+  // Stop accepting new TCP connections.
+  const closeTcp: Promise<void> =
+    tcpListener?.server && typeof tcpListener.server.close === "function"
+      ? new Promise<void>((resolve: () => void): void => {
+          try {
+            tcpListener.server.close((err?: Error): void => {
+              if (
+                err &&
+                (err as NodeJS.ErrnoException).code !== "ERR_SERVER_NOT_RUNNING"
+              ) {
+                logger.warn(`MQTT: error closing TCP server: ${err.message}`, {
+                  service: "telemetry",
+                });
+              }
+              resolve();
+            });
+          } catch (err) {
+            logger.warn(
+              `MQTT: TCP server close threw: ${err instanceof Error ? err.message : String(err)}`,
+              { service: "telemetry" },
+            );
+            resolve();
+          }
+        })
+      : Promise.resolve();
+
+  // Stop accepting new WebSocket connections.
+  const closeWs: Promise<void> =
+    wsListener?.wss && typeof wsListener.wss.close === "function"
+      ? new Promise<void>((resolve: () => void): void => {
+          try {
+            wsListener.wss.close((err?: Error): void => {
+              if (err) {
+                logger.warn(
+                  `MQTT: error closing WebSocket server: ${err.message}`,
+                  { service: "telemetry" },
+                );
+              }
+              resolve();
+            });
+          } catch (err) {
+            logger.warn(
+              `MQTT: WebSocket server close threw: ${err instanceof Error ? err.message : String(err)}`,
+              { service: "telemetry" },
+            );
+            resolve();
+          }
+        })
+      : Promise.resolve();
+
+  // Close the Aedes broker (disconnects all registered MQTT sessions).
+  const closeBroker: Promise<void> =
+    broker && typeof broker.close === "function"
+      ? new Promise<void>((resolve: () => void): void => {
+          try {
+            broker.close((): void => {
+              resolve();
+            });
+          } catch (err) {
+            logger.warn(
+              `MQTT: broker close threw: ${err instanceof Error ? err.message : String(err)}`,
+              { service: "telemetry" },
+            );
+            resolve();
+          }
+        })
+      : Promise.resolve();
+
+  await closeBroker;
+
+  /*
+   * Tear down any remaining TCP sockets (e.g. idle/unauthenticated connections
+   * Aedes never registered) and remaining WebSocket clients so server.close
+   * callbacks resolve promptly.
+   */
+  if (tcpListener?.activeSockets) {
+    for (const socket of tcpListener.activeSockets) {
+      if (!socket.destroyed) {
+        socket.destroy();
+      }
+    }
+  }
+
+  if (wsListener?.wss?.clients) {
+    for (const client of wsListener.wss.clients) {
+      try {
+        client.terminate();
+      } catch {
+        // Ignore already-closed client sockets.
+      }
+    }
+  }
+
+  await Promise.all([closeTcp, closeWs]);
+
+  logger.info("MQTT ingest server shut down cleanly.", {
+    service: "telemetry",
+  });
 }
 
 export async function startMqttServer(): Promise<void> {
@@ -1232,6 +1423,24 @@ export async function startMqttServer(): Promise<void> {
 
   const broker: Aedes = await createMqttBroker();
 
-  startTcpListener(broker);
-  startWebSocketListener(broker);
+  const tcpListener: MqttTcpListenerHandle = startTcpListener(
+    broker,
+    MQTT_MAX_CONNECTIONS,
+  );
+  const wsListener: MqttWebSocketListenerHandle | null = startWebSocketListener(
+    broker,
+    MQTT_MAX_CONNECTIONS,
+  );
+
+  GracefulShutdown.registerHandler(
+    "MqttServer",
+    ShutdownPriority.HttpServer,
+    async (): Promise<void> => {
+      await shutdownMqttServer({
+        broker,
+        tcpListener,
+        wsListener,
+      });
+    },
+  );
 }

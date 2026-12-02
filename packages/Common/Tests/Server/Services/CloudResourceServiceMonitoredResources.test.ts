@@ -657,19 +657,19 @@ describe("the sweeps", () => {
   });
 
   test("an environment still reads disconnected after 15 minutes - and only environments do", async () => {
-    const findBy: jest.SpyInstance = getJestSpyOn(
-      service,
-      "findBy",
-    ).mockResolvedValue([]);
+    const query: jest.Mock = mockRawQueries();
 
     await service.markDisconnectedResources();
 
-    const args: any = findBy.mock.calls[0]![0];
-    expect(args.query.cloudResourceKind).toBe(CloudResourceKind.Environment);
-    expect(args.query.otelCollectorStatus).toBe("connected");
-    expect(
-      Object.values(args.query.lastSeenAt.objectLiteralParameters),
-    ).toEqual([
+    expect(query).toHaveBeenCalledTimes(1);
+    const sql: string = query.mock.calls[0]![0];
+    expect(sql).toContain(`UPDATE "CloudResource"`);
+    expect(sql).toContain(`SET "otelCollectorStatus" = 'disconnected'`);
+    expect(sql).toContain(`"cloudResourceKind" = $1`);
+    expect(sql).toContain(`"otelCollectorStatus" = 'connected'`);
+    expect(sql).toContain(`"lastSeenAt" < $2`);
+    expect(query.mock.calls[0]![1]).toEqual([
+      CloudResourceKind.Environment,
       new Date(
         NOW.getTime() - CLOUD_ENVIRONMENT_DISCONNECTED_MINUTES * 60 * 1000,
       ),

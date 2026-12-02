@@ -14,6 +14,10 @@ import (
 	"github.com/kardianos/service"
 )
 
+// version is stamped at release build time via GoReleaser ldflags
+// (-X main.version={{ .Version }}). Unversioned local/test builds default to "dev".
+var version = "dev"
+
 type agentService struct {
 	config *ConfigFile
 

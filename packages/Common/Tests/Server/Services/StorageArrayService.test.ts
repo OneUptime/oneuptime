@@ -729,36 +729,42 @@ describe("StorageArrayService.attachLabels", () => {
 });
 
 describe("StorageArrayService.markDisconnectedArrays", () => {
-  test("flips connected arrays unseen for 15 minutes to disconnected", async () => {
-    const staleA: ObjectID = ObjectID.generate();
-    const staleB: ObjectID = ObjectID.generate();
-    const findBy: jest.SpyInstance = jest
-      .spyOn(StorageArrayService, "findBy")
-      .mockResolvedValue([
-        storageArray({ _id: staleA.toString() }),
-        storageArray({ _id: staleB.toString() }),
-      ]);
-    const updateOneById: jest.SpyInstance = jest
-      .spyOn(StorageArrayService, "updateOneById")
-      .mockResolvedValue(undefined as never);
-    const lessThan: jest.SpyInstance = jest.spyOn(QueryHelper, "lessThan");
+  test("flips connected arrays unseen for 15 minutes to disconnected in a single bulk UPDATE", async () => {
+    const query: jest.Mock = jest.fn().mockResolvedValue([]);
+    jest.spyOn(StorageArrayService, "getRepository").mockReturnValue({
+      manager: { query },
+    } as unknown as ReturnType<typeof StorageArrayService.getRepository>);
+    const findBy: jest.SpyInstance = jest.spyOn(StorageArrayService, "findBy");
+    const updateOneById: jest.SpyInstance = jest.spyOn(
+      StorageArrayService,
+      "updateOneById",
+    );
 
     const before: number = Date.now();
     await StorageArrayService.markDisconnectedArrays();
     const after: number = Date.now();
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const query: any = findBy.mock.calls[0]![0].query;
-    expect(query.otelCollectorStatus).toBe("connected");
-    expect(findBy.mock.calls[0]![0].props.isRoot).toBe(true);
+    expect(findBy).not.toHaveBeenCalled();
+    expect(updateOneById).not.toHaveBeenCalled();
+    expect(query).toHaveBeenCalledTimes(1);
+
+    const sql: string = query.mock.calls[0]![0] as string;
+    const params: Array<unknown> = query.mock.calls[0]![1] as Array<unknown>;
+
+    expect(sql).toContain(`UPDATE "StorageArray"`);
+    expect(sql).toContain(`SET "otelCollectorStatus" = 'disconnected'`);
+    expect(sql).toContain(`"otelCollectorStatus" = 'connected'`);
+    expect(sql).toContain(`"lastSeenAt" < $1`);
+    expect(sql).toContain(`"deletedAt" IS NULL`);
+    expect(sql).not.toMatch(/\bLIMIT\b/i);
 
     /*
      * The threshold must stay well above the 5-minute ingest maintenance
      * fence and the agent's slowest regular scrape (2 minutes) — a
      * threshold equal to the fence flaps healthy arrays.
      */
-    expect(lessThan).toHaveBeenCalledTimes(1);
-    const threshold: Date = lessThan.mock.calls[0]![0] as Date;
+    expect(params).toHaveLength(1);
+    const threshold: Date = params[0] as Date;
     const fifteenMinutes: number = 15 * 60 * 1000;
     expect(before - threshold.getTime()).toBeGreaterThanOrEqual(
       fifteenMinutes - 1000,
@@ -766,41 +772,6 @@ describe("StorageArrayService.markDisconnectedArrays", () => {
     expect(after - threshold.getTime()).toBeLessThanOrEqual(
       fifteenMinutes + 1000,
     );
-
-    expect(updateOneById).toHaveBeenCalledTimes(2);
-    expect(
-      updateOneById.mock.calls.map((call: Array<unknown>) => {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        return (call[0] as any).id.toString();
-      }),
-    ).toEqual([staleA.toString(), staleB.toString()]);
-    for (const call of updateOneById.mock.calls) {
-      expect(call[0].data).toEqual({ otelCollectorStatus: "disconnected" });
-      expect(call[0].props.isRoot).toBe(true);
-    }
-  });
-
-  test("does nothing when every connected array has been seen recently", async () => {
-    jest.spyOn(StorageArrayService, "findBy").mockResolvedValue([]);
-    const updateOneById: jest.SpyInstance = jest
-      .spyOn(StorageArrayService, "updateOneById")
-      .mockResolvedValue(undefined as never);
-
-    await StorageArrayService.markDisconnectedArrays();
-
-    expect(updateOneById).not.toHaveBeenCalled();
-  });
-
-  test("skips a row the query returned without an id", async () => {
-    const orphan: StorageArray = new StorageArray();
-    jest.spyOn(StorageArrayService, "findBy").mockResolvedValue([orphan]);
-    const updateOneById: jest.SpyInstance = jest
-      .spyOn(StorageArrayService, "updateOneById")
-      .mockResolvedValue(undefined as never);
-
-    await StorageArrayService.markDisconnectedArrays();
-
-    expect(updateOneById).not.toHaveBeenCalled();
   });
 });
 

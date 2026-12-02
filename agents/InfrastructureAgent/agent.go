@@ -27,11 +27,20 @@ import (
 const maxLoggedResponseBody = 4 << 10
 
 const (
-	maxIngestBackoff     = 5 * time.Minute
-	baseIngestBackoff    = 30 * time.Second
-	minRetryAfterBackoff = time.Second
-	maxRetryAfterJitter  = 15 * time.Second
+	maxIngestBackoff       = 5 * time.Minute
+	baseIngestBackoff      = 30 * time.Second
+	baseClientErrorBackoff = 1 * time.Minute
+	maxClientErrorBackoff  = 30 * time.Minute
+	minRetryAfterBackoff   = time.Second
+	maxRetryAfterJitter    = 15 * time.Second
+	agentVersionHeader     = "X-OneUptime-Agent-Version"
 )
+
+// currentAgentVersion returns the trimmed build version stamped via ldflags
+// (or "dev" in unversioned builds). Empty string omits version metadata.
+func currentAgentVersion() string {
+	return strings.TrimSpace(version)
+}
 
 // startupJitterMax spreads simultaneous fleet starts across a random delay in
 // [0, startupJitterMax) before the first 30s tick. Variable so tests can
@@ -126,9 +135,47 @@ func isTransientIngestStatus(statusCode int) bool {
 		statusCode >= http.StatusInternalServerError
 }
 
-// ingestBackoff tracks consecutive transient ingest failures (429/5xx/network)
-// so a fleet backs off with jitter instead of hammering an overloaded server
-// every 30s in lockstep.
+// isClientErrorIngestStatus matches non-transient 4xx responses (e.g. 400/401/
+// 403/404 from a revoked or deleted secret key) so a misconfigured agent backs
+// off exponentially instead of hammering OneUptime every 30s forever.
+func isClientErrorIngestStatus(statusCode int) bool {
+	return statusCode >= http.StatusBadRequest &&
+		statusCode < http.StatusInternalServerError &&
+		!isTransientIngestStatus(statusCode)
+}
+
+// computeClientErrorBackoff returns a jittered exponential backoff delay
+// starting at 1m and capped at 30m for persistent 4xx ingest refusals.
+func computeClientErrorBackoff(failures int) time.Duration {
+	shift := failures - 1
+	if shift < 0 {
+		shift = 0
+	}
+	if shift > 5 {
+		shift = 5
+	}
+	base := baseClientErrorBackoff << shift
+	if base > maxClientErrorBackoff {
+		base = maxClientErrorBackoff
+	}
+	spread := base / 5
+	if spread <= 0 {
+		return base
+	}
+	offset := time.Duration(rand.Int63n(int64(spread*2))) - spread
+	delay := base + offset
+	if delay < baseClientErrorBackoff/2 {
+		return baseClientErrorBackoff / 2
+	}
+	if delay > maxClientErrorBackoff {
+		return maxClientErrorBackoff
+	}
+	return delay
+}
+
+// ingestBackoff tracks consecutive ingest failures (429/5xx/network and
+// non-transient 4xx) so a fleet backs off with jitter instead of hammering
+// OneUptime every 30s in lockstep.
 type ingestBackoff struct {
 	mu                  sync.Mutex
 	consecutiveFailures int
@@ -152,8 +199,13 @@ func (b *ingestBackoff) recordFailure(statusCode int, retryAfterHeader string, n
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.consecutiveFailures++
-	retryAfter := parseRetryAfter(retryAfterHeader, now)
-	delay := computeIngestBackoff(b.consecutiveFailures, retryAfter)
+	var delay time.Duration
+	if isClientErrorIngestStatus(statusCode) {
+		delay = computeClientErrorBackoff(b.consecutiveFailures)
+	} else {
+		retryAfter := parseRetryAfter(retryAfterHeader, now)
+		delay = computeIngestBackoff(b.consecutiveFailures, retryAfter)
+	}
 	b.nextAllowed = now.Add(delay)
 	return delay
 }
@@ -358,6 +410,8 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 		slog.Warn("Failed to get server processes; the report has no process list")
 	}
 
+	agentVer := currentAgentVersion()
+
 	metricsReport := &model.ServerMonitorReport{
 		SecretKey: secretKey,
 		BasicInfrastructureMetrics: &model.BasicInfrastructureMetrics{
@@ -372,6 +426,7 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 		OnlyCheckRequestReceivedAt: false,
 		Processes:                  servProcesses,
 		Hostname:                   utils.GetHostname(),
+		AgentVersion:               agentVer,
 	}
 
 	reqData := struct {
@@ -402,6 +457,9 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 	}
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Content-Encoding", "gzip")
+	if agentVer != "" {
+		request.Header.Set(agentVersionHeader, agentVer)
+	}
 
 	resp, err := newHTTPClient(proxyUrl).Do(request)
 	if err != nil {
@@ -438,9 +496,14 @@ func collectMetricsJobWithBackoff(ctx context.Context, secretKey string, oneupti
 		} else {
 			slog.Error("Server response", "body", string(respBody))
 		}
-		if backoff != nil && isTransientIngestStatus(resp.StatusCode) {
-			delay := backoff.recordFailure(resp.StatusCode, resp.Header.Get("Retry-After"), time.Now())
-			slog.Warn("Backing off metrics ingestion after transient server response", "status_code", resp.StatusCode, "backoff", delay.String())
+		if backoff != nil {
+			if isTransientIngestStatus(resp.StatusCode) {
+				delay := backoff.recordFailure(resp.StatusCode, resp.Header.Get("Retry-After"), time.Now())
+				slog.Warn("Backing off metrics ingestion after transient server response", "status_code", resp.StatusCode, "backoff", delay.String())
+			} else if isClientErrorIngestStatus(resp.StatusCode) {
+				delay := backoff.recordFailure(resp.StatusCode, resp.Header.Get("Retry-After"), time.Now())
+				slog.Warn("Backing off metrics ingestion after client error response", "status_code", resp.StatusCode, "backoff", delay.String())
+			}
 		}
 	}
 }
@@ -527,6 +590,10 @@ func verifySecretKeyWithRetryAfter(ctx context.Context, secretKey string, oneupt
 		// key at its end.
 		slog.Error(utils.RedactSecret(err.Error(), secretKey))
 		return keyRefused, 0
+	}
+
+	if agentVer := currentAgentVersion(); agentVer != "" {
+		request.Header.Set(agentVersionHeader, agentVer)
 	}
 
 	resp, err := newHTTPClient(proxyUrl).Do(request)
