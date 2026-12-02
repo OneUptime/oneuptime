@@ -13,8 +13,11 @@ import {
   VoidFunction,
 } from "../../../Types/FunctionTypes";
 import API from "../../Utils/API/API";
+import { hasOpenModalDialog } from "../../Utils/GlobalKeyboardShortcut";
 import { FeedItemProps } from "./FeedItem";
 import { FEED_PAGE_SIZE } from "./FeedOptions";
+
+export const DEFAULT_FEED_LIVE_POLL_INTERVAL_IN_MS: number = 20000;
 
 export interface FeedPage<TFeedModel> {
   data: Array<TFeedModel>;
@@ -39,6 +42,13 @@ export interface UseFeedItemsProps<TFeedModel> {
    * FEED_PAGE_SIZE unless a test needs another.
    */
   pageSize?: number | undefined;
+  /*
+   * Visibility-aware live war-room polling: while true and the tab is visible,
+   * refreshes quietly in the background without flashing loading states or
+   * disturbing open modals.
+   */
+  isLive?: boolean | undefined;
+  pollIntervalInMs?: number | undefined;
 }
 
 export interface UseFeedItemsResult {
@@ -57,6 +67,7 @@ export interface UseFeedItemsResult {
 interface FetchOptions {
   limit: number;
   isLoadingMore: boolean;
+  isBackground?: boolean | undefined;
 }
 
 /*
@@ -105,6 +116,7 @@ const useFeedItems: <TFeedModel>(
   pageSizeRef.current = pageSize;
   const currentLimitRef: MutableRefObject<number> = useRef<number>(pageSize);
   const fetchGenerationRef: MutableRefObject<number> = useRef<number>(0);
+  const isFetchingRef: MutableRefObject<boolean> = useRef<boolean>(false);
   const isLoadingMoreRef: MutableRefObject<boolean> = useRef<boolean>(false);
   const getItemsRef: MutableRefObject<
     UseFeedItemsProps<TFeedModel>["getItems"]
@@ -131,15 +143,19 @@ const useFeedItems: <TFeedModel>(
         );
       };
 
-      setLoadMoreError(undefined);
-      if (options.isLoadingMore) {
-        isLoadingMoreRef.current = true;
-        setIsLoadingMore(true);
-      } else {
-        isLoadingMoreRef.current = false;
-        setIsLoadingMore(false);
-        setError(undefined);
-        setIsLoading(true);
+      isFetchingRef.current = true;
+
+      if (!options.isBackground) {
+        setLoadMoreError(undefined);
+        if (options.isLoadingMore) {
+          isLoadingMoreRef.current = true;
+          setIsLoadingMore(true);
+        } else {
+          isLoadingMoreRef.current = false;
+          setIsLoadingMore(false);
+          setError(undefined);
+          setIsLoading(true);
+        }
       }
 
       try {
@@ -160,6 +176,11 @@ const useFeedItems: <TFeedModel>(
           return;
         }
 
+        if (options.isBackground) {
+          // Keep currently visible timeline items intact on transient background poll errors.
+          return;
+        }
+
         if (options.isLoadingMore) {
           setLoadMoreError(API.getFriendlyMessage(err));
         } else {
@@ -168,11 +189,15 @@ const useFeedItems: <TFeedModel>(
         }
       } finally {
         if (isLatestRequest()) {
-          if (options.isLoadingMore) {
-            isLoadingMoreRef.current = false;
-            setIsLoadingMore(false);
-          } else {
-            setIsLoading(false);
+          isFetchingRef.current = false;
+
+          if (!options.isBackground) {
+            if (options.isLoadingMore) {
+              isLoadingMoreRef.current = false;
+              setIsLoadingMore(false);
+            } else {
+              setIsLoading(false);
+            }
           }
         }
       }
@@ -225,6 +250,77 @@ const useFeedItems: <TFeedModel>(
       // fetchItems converts request failures into the appropriate UI state.
     });
   }, [fetchItems, feedKey, props.refreshToken]);
+
+  const isLive: boolean = Boolean(props.isLive);
+  const pollIntervalInMs: number =
+    props.pollIntervalInMs ?? DEFAULT_FEED_LIVE_POLL_INTERVAL_IN_MS;
+
+  useEffect(() => {
+    if (!isLive || pollIntervalInMs <= 0) {
+      return undefined;
+    }
+
+    let wasHiddenWhileLive: boolean =
+      typeof document !== "undefined" && document.visibilityState !== "visible";
+
+    const pollIfVisible: () => void = (): void => {
+      if (typeof document !== "undefined") {
+        if (document.visibilityState !== "visible") {
+          wasHiddenWhileLive = true;
+          return;
+        }
+
+        if (hasOpenModalDialog(document)) {
+          return;
+        }
+      }
+
+      if (isFetchingRef.current || isLoadingMoreRef.current) {
+        return;
+      }
+
+      fetchItems({
+        limit: currentLimitRef.current,
+        isLoadingMore: false,
+        isBackground: true,
+      }).catch(() => {
+        // Background errors are swallowed in fetchItems.
+      });
+    };
+
+    const intervalId: ReturnType<typeof setInterval> = setInterval(
+      pollIfVisible,
+      pollIntervalInMs,
+    );
+
+    const onVisibilityChange: () => void = (): void => {
+      if (typeof document === "undefined") {
+        return;
+      }
+
+      if (document.visibilityState !== "visible") {
+        wasHiddenWhileLive = true;
+        return;
+      }
+
+      if (wasHiddenWhileLive) {
+        wasHiddenWhileLive = false;
+        pollIfVisible();
+      }
+    };
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", onVisibilityChange);
+    }
+
+    return () => {
+      clearInterval(intervalId);
+
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", onVisibilityChange);
+      }
+    };
+  }, [fetchItems, isLive, pollIntervalInMs, feedKey]);
 
   useEffect(() => {
     return () => {

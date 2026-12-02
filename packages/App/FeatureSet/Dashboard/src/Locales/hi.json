@@ -64010,12 +64010,16 @@
     "dismiss": "कोई डायलॉग या पैनल बंद करें",
     "groups": {
       "general": "सामान्य",
-      "goTo": "यहाँ जाएँ"
+      "goTo": "यहाँ जाएँ",
+      "triage": "घटना और अलर्ट ट्राइएज"
     },
     "searchList": "इस पेज की सूची में खोजें",
     "showShortcuts": "कीबोर्ड शॉर्टकट दिखाएँ",
     "then": "फिर",
-    "title": "कीबोर्ड शॉर्टकट"
+    "title": "कीबोर्ड शॉर्टकट",
+    "triageAcknowledge": "घटना या अलर्ट स्वीकार करें",
+    "triageResolve": "घटना या अलर्ट हल करें",
+    "triagePostUpdate": "अपडेट पोस्ट करें या नोट जोड़ें"
   },
   "keys": "कुंजियाँ",
   "kube-bench could not finish here: {{output}}": "kube-bench यहाँ पूरा नहीं हो सका: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "प्रोजेक्ट खोजें…",
   "You're all caught up": "आप पूरी तरह अप-टू-डेट हैं",
   "No active incidents, alerts, or pending items.": "कोई सक्रिय घटनाएं, अलर्ट या लंबित आइटम नहीं हैं।",
-  "Notification settings": "सूचना सेटिंग्स"
+  "Notification settings": "सूचना सेटिंग्स",
+  "Draft restored": "ड्राफ़्ट पुनर्स्थापित किया गया",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "ग्राहक-उन्मुख अपडेट — जब तक नीचे अनचेक न किया जाए, स्टेटस पेज पर प्रकाशित होता है और सब्सक्राइबर को सूचित करता है।",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "ग्राहक-उन्मुख अपडेट — सब्सक्राइबर को सूचित किए बिना आपके स्टेटस पेज पर प्रकाशित होता है।",
+  "Public update — no status page shows this record yet.": "सार्वजनिक अपडेट — अभी कोई भी स्टेटस पेज इस रिकॉर्ड को नहीं दिखा रहा है।",
+  "Public update — review status page notifications below before posting.": "सार्वजनिक अपडेट — पोस्ट करने से पहले नीचे स्टेटस पेज सूचनाओं की समीक्षा करें।",
+  "Internal note — visible only to your team, never on status pages.": "आंतरिक नोट — केवल आपकी टीम को दिखाई देगा, स्टेटस पेज पर कभी नहीं।",
+  "Switch to Private Note": "निजी नोट पर स्विच करें",
+  "Quick triage bar": "त्वरित ट्राइएज बार",
+  "Change severity": "गंभीरता बदलें",
+  "Loading severities...": "गंभीरता स्तर लोड हो रहे हैं...",
+  "No severities available.": "कोई गंभीरता स्तर उपलब्ध नहीं है।",
+  "Severity updated": "गंभीरता अपडेट की गई",
+  "Episode acknowledged": "एपिसोड स्वीकार किया गया",
+  "Could not acknowledge episode": "एपिसोड स्वीकार नहीं किया जा सका",
+  "Automatically refreshes while this tab is active.": "यह टैब सक्रिय रहने पर अपने-आप रीफ़्रेश होता है।"
 }

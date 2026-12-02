@@ -112,6 +112,13 @@ import useRecordChannelLinks, {
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
+import useHeroPostUpdate, {
+  HeroPostUpdateControls,
+} from "../../../Components/EventNotes/useHeroPostUpdate";
+import {
+  getIncidentEpisodePrivateNoteKind,
+  getIncidentEpisodePublicNoteKind,
+} from "../../../Components/EventNotes/NoteKinds/IncidentEpisodeNoteKinds";
 import { OnCallPageRecordType } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
 import RecordChannelMembersCard from "../../../Components/Workspace/RecordChannelMembersCard";
 import {
@@ -418,6 +425,39 @@ const IncidentEpisodeView: FunctionComponent<
     },
   });
 
+  const currentLoadedEpisode: IncidentEpisode | null =
+    loadedModelId === modelIdString ? episode : null;
+
+  /*
+   * Off when the episode was created without notifying status page
+   * subscribers; the feed's and hero's public note form then starts with
+   * "Notify Status Page Subscribers" unticked.
+   */
+  const notifyStatusPageSubscribersByDefault: boolean =
+    PublicNoteSubscriberNotificationDefault.shouldNotifyForIncidentEpisode(
+      currentLoadedEpisode,
+    );
+
+  // Hero "Post Update" action: parity with single Incident overview header.
+  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+    actionId: "episode-post-update-btn",
+    actionLabel: "Post Update",
+    dialogTitle: "Post Update",
+    publicNoteKind: getIncidentEpisodePublicNoteKind({
+      incidentEpisodeId: modelId,
+      isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
+      isPrivate: currentLoadedEpisode?.isPrivate === true,
+    }),
+    privateNoteKind: getIncidentEpisodePrivateNoteKind({
+      incidentEpisodeId: modelId,
+    }),
+    onPosted: () => {
+      setContentRefreshToken((token: number): number => {
+        return token + 1;
+      });
+    },
+  });
+
   if (loadedModelId !== modelIdString) {
     return (
       <EventOverviewSkeleton statCount={4} loadingText="Loading episode" />
@@ -472,18 +512,6 @@ const IncidentEpisodeView: FunctionComponent<
     typeof episode?.incidentCount === "number"
       ? episode.incidentCount
       : undefined;
-
-  /*
-   * Off when the episode was created without notifying status page
-   * subscribers; the feed's public note form then starts with "Notify Status
-   * Page Subscribers" unticked. Read from the loaded episode, so it always
-   * belongs to the episode on screen: the skeleton above covers the page
-   * until another episode has loaded.
-   */
-  const notifyStatusPageSubscribersByDefault: boolean =
-    PublicNoteSubscriberNotificationDefault.shouldNotifyForIncidentEpisode(
-      episode,
-    );
 
   /*
    * Who runs the episode, first in its header: the commander (the
@@ -637,9 +665,13 @@ const IncidentEpisodeView: FunctionComponent<
         peopleFacts={peopleFacts}
         secondaryActions={[
           ...passOn.actions,
+          ...heroPostUpdate.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
+        onPostUpdate={
+          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+        }
         onActionComplete={async () => {
           // The change also moved the member incidents; reload what shows them.
           setContentRefreshToken((token: number): number => {
@@ -654,6 +686,7 @@ const IncidentEpisodeView: FunctionComponent<
         }}
       />
       {passOn.dialog}
+      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div

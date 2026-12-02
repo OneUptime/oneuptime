@@ -329,6 +329,36 @@ const DashboardKeyboardShortcuts: FunctionComponent = (): ReactElement => {
       title: t("keyboardShortcuts.groups.goTo", "Go to"),
       shortcuts: goToShortcuts,
     },
+    {
+      id: "triage",
+      title: t("keyboardShortcuts.groups.triage", "Incident & alert triage"),
+      shortcuts: [
+        {
+          id: "triage-acknowledge",
+          keySequence: [["A"]],
+          description: t(
+            "keyboardShortcuts.triageAcknowledge",
+            "Acknowledge incident or alert",
+          ),
+        },
+        {
+          id: "triage-resolve",
+          keySequence: [["R"]],
+          description: t(
+            "keyboardShortcuts.triageResolve",
+            "Resolve incident or alert",
+          ),
+        },
+        {
+          id: "triage-post-update",
+          keySequence: [["U"]],
+          description: t(
+            "keyboardShortcuts.triagePostUpdate",
+            "Post update or add note",
+          ),
+        },
+      ],
+    },
   ];
 
   return (

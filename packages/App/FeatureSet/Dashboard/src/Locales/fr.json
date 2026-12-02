@@ -64010,12 +64010,16 @@
     "dismiss": "Fermer une boîte de dialogue ou un panneau",
     "groups": {
       "general": "Général",
-      "goTo": "Aller à"
+      "goTo": "Aller à",
+      "triage": "Triage des incidents et alertes"
     },
     "searchList": "Rechercher dans la liste de cette page",
     "showShortcuts": "Afficher les raccourcis clavier",
     "then": "puis",
-    "title": "Raccourcis clavier"
+    "title": "Raccourcis clavier",
+    "triageAcknowledge": "Acquitter l'incident ou l'alerte",
+    "triageResolve": "Résoudre l'incident ou l'alerte",
+    "triagePostUpdate": "Publier une mise à jour ou ajouter une note"
   },
   "keys": "clés",
   "kube-bench could not finish here: {{output}}": "kube-bench n'a pas pu terminer ici : {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Rechercher des projets…",
   "You're all caught up": "Vous êtes à jour",
   "No active incidents, alerts, or pending items.": "Aucun incident actif, aucune alerte ni aucun élément en attente.",
-  "Notification settings": "Paramètres de notification"
+  "Notification settings": "Paramètres de notification",
+  "Draft restored": "Brouillon restauré",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Mise à jour destinée aux clients — publiée sur les pages d'état avec notification des abonnés, sauf si décochée ci-dessous.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Mise à jour destinée aux clients — publiée sur votre page d'état sans notifier les abonnés.",
+  "Public update — no status page shows this record yet.": "Mise à jour publique — aucune page d'état n'affiche encore cet élément.",
+  "Public update — review status page notifications below before posting.": "Mise à jour publique — vérifiez les notifications de la page d'état ci-dessous avant de publier.",
+  "Internal note — visible only to your team, never on status pages.": "Note interne — visible uniquement par votre équipe, jamais sur les pages d'état.",
+  "Switch to Private Note": "Passer en note privée",
+  "Quick triage bar": "Barre de triage rapide",
+  "Change severity": "Modifier la gravité",
+  "Loading severities...": "Chargement des gravités...",
+  "No severities available.": "Aucune gravité disponible.",
+  "Severity updated": "Gravité mise à jour",
+  "Episode acknowledged": "Épisode acquitté",
+  "Could not acknowledge episode": "Impossible d'acquitter l'épisode",
+  "Automatically refreshes while this tab is active.": "S'actualise automatiquement tant que cet onglet est actif."
 }

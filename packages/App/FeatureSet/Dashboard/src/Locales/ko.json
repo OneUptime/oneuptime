@@ -64010,12 +64010,16 @@
     "dismiss": "대화 상자나 패널 닫기",
     "groups": {
       "general": "일반",
-      "goTo": "이동"
+      "goTo": "이동",
+      "triage": "인시던트 및 알림 분류"
     },
     "searchList": "이 페이지의 목록 검색",
     "showShortcuts": "키보드 단축키 보기",
     "then": "다음",
-    "title": "키보드 단축키"
+    "title": "키보드 단축키",
+    "triageAcknowledge": "인시던트 또는 알림 확인",
+    "triageResolve": "인시던트 또는 알림 해결",
+    "triagePostUpdate": "업데이트 게시 또는 메모 추가"
   },
   "keys": "키",
   "kube-bench could not finish here: {{output}}": "kube-bench가 여기서 완료하지 못했습니다: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "프로젝트 검색…",
   "You're all caught up": "모두 확인했습니다",
   "No active incidents, alerts, or pending items.": "활성 인시던트, 경고 또는 대기 중인 항목이 없습니다.",
-  "Notification settings": "알림 설정"
+  "Notification settings": "알림 설정",
+  "Draft restored": "초안이 복원됨",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "고객 대상 업데이트 — 아래에서 선택 해제하지 않으면 상태 페이지에 게시되고 구독자에게 알림이 전송됩니다.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "고객 대상 업데이트 — 구독자에게 알리지 않고 상태 페이지에 게시됩니다.",
+  "Public update — no status page shows this record yet.": "공개 업데이트 — 아직 이 레코드를 표시하는 상태 페이지가 없습니다.",
+  "Public update — review status page notifications below before posting.": "공개 업데이트 — 게시하기 전에 아래에서 상태 페이지 알림 설정을 확인하세요.",
+  "Internal note — visible only to your team, never on status pages.": "내부 메모 — 팀원에게만 표시되며 상태 페이지에는 표시되지 않습니다.",
+  "Switch to Private Note": "비공개 메모로 전환",
+  "Quick triage bar": "빠른 분류 표시줄",
+  "Change severity": "심각도 변경",
+  "Loading severities...": "심각도 불러오는 중...",
+  "No severities available.": "사용 가능한 심각도가 없습니다.",
+  "Severity updated": "심각도가 업데이트됨",
+  "Episode acknowledged": "에피소드가 확인됨",
+  "Could not acknowledge episode": "에피소드를 확인할 수 없습니다",
+  "Automatically refreshes while this tab is active.": "이 탭이 활성 상태인 동안 자동으로 새로 고쳐집니다."
 }

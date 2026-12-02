@@ -64010,12 +64010,16 @@
     "dismiss": "Luk en dialog eller et panel",
     "groups": {
       "general": "Generelt",
-      "goTo": "Gå til"
+      "goTo": "Gå til",
+      "triage": "Triage af hændelser og advarsler"
     },
     "searchList": "Søg i listen på denne side",
     "showShortcuts": "Vis tastaturgenveje",
     "then": "derefter",
-    "title": "Tastaturgenveje"
+    "title": "Tastaturgenveje",
+    "triageAcknowledge": "Bekræft hændelse eller advarsel",
+    "triageResolve": "Løs hændelse eller advarsel",
+    "triagePostUpdate": "Opslå opdatering eller tilføj note"
   },
   "keys": "nøgler",
   "kube-bench could not finish here: {{output}}": "kube-bench kunne ikke fuldføres her: {{output}}",
@@ -70893,5 +70897,20 @@
   "Search projects…": "Søg i projekter…",
   "You're all caught up": "Du er helt opdateret",
   "No active incidents, alerts, or pending items.": "Ingen aktive hændelser, advarsler eller ventende elementer.",
-  "Notification settings": "Notifikationsindstillinger"
+  "Notification settings": "Notifikationsindstillinger",
+  "Draft restored": "Kladde gendannet",
+  "Customer-facing update — publishes to status pages and notifies subscribers unless unchecked below.": "Kundevendt opdatering — offentliggøres på statussider og giver abonnenter besked, medmindre det fravælges nedenfor.",
+  "Customer-facing update — publishes to your status page without notifying subscribers.": "Kundevendt opdatering — offentliggøres på din statusside uden at give abonnenter besked.",
+  "Public update — no status page shows this record yet.": "Offentlig opdatering — ingen statusside viser denne post endnu.",
+  "Public update — review status page notifications below before posting.": "Offentlig opdatering — gennemgå notifikationer for statussiden nedenfor før offentliggørelse.",
+  "Internal note — visible only to your team, never on status pages.": "Intern note — kun synlig for dit team, aldrig på statussider.",
+  "Switch to Private Note": "Skift til privat note",
+  "Quick triage bar": "Hurtig triage-linje",
+  "Change severity": "Skift alvorlighedsgrad",
+  "Loading severities...": "Indlæser alvorlighedsgrader...",
+  "No severities available.": "Ingen alvorlighedsgrader tilgængelige.",
+  "Severity updated": "Alvorlighedsgrad opdateret",
+  "Episode acknowledged": "Episode bekræftet",
+  "Could not acknowledge episode": "Kunne ikke bekræfte episode",
+  "Automatically refreshes while this tab is active.": "Opdateres automatisk, mens denne fane er aktiv."
 }
