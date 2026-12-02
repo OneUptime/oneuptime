@@ -833,6 +833,13 @@ describe("every /ai-chat/* route requires membership of the project it was given
       },
     },
     {
+      uri: "/ai-chat/rename-conversation",
+      body: {
+        conversationId: CONVERSATION_ID.toString(),
+        title: "Checkout latency triage",
+      },
+    },
+    {
       uri: PROVIDERS_ROUTE,
       body: {},
     },
@@ -1693,4 +1700,74 @@ describe("Ask AI turns carry the asker's time zone (#7922)", () => {
       expect(turnTimezone("resumeTurn")).toBeUndefined();
     },
   );
+});
+
+describe("POST /ai-chat/rename-conversation", () => {
+  test("updates only title on the caller's own conversation and normalizes whitespace", async () => {
+    const props: DatabaseCommonInteractionProps = memberOfVictimProject();
+    withProps(props);
+
+    const existing: AIConversation = new AIConversation(CONVERSATION_ID);
+    const findSpy: jest.SpyInstance = jest
+      .spyOn(AIConversationService, "findOneById")
+      .mockResolvedValue(existing);
+    const updateSpy: jest.SpyInstance = jest
+      .spyOn(AIConversationService, "updateOneById")
+      .mockResolvedValue(undefined);
+
+    const call: RouteCall = await callRoute({
+      uri: "/ai-chat/rename-conversation",
+      body: {
+        conversationId: CONVERSATION_ID.toString(),
+        title: "  Payments   DB   outage  ",
+      },
+    });
+
+    expect(call.thrown).toBeUndefined();
+    expect(findSpy).toHaveBeenCalledWith({
+      id: CONVERSATION_ID,
+      select: { _id: true },
+      props: props,
+    });
+    expect(updateSpy).toHaveBeenCalledWith({
+      id: CONVERSATION_ID,
+      data: { title: "Payments DB outage" },
+      props: { isRoot: true },
+    });
+    expect(sentPayload()).toEqual({
+      conversationId: CONVERSATION_ID.toString(),
+      title: "Payments DB outage",
+    });
+  });
+
+  test("rejects missing/invalid id, blank title, oversized title, or inaccessible conversation without updating", async () => {
+    withProps(memberOfVictimProject());
+    jest.spyOn(AIConversationService, "findOneById").mockResolvedValue(null);
+    const updateSpy: jest.SpyInstance = jest
+      .spyOn(AIConversationService, "updateOneById")
+      .mockResolvedValue(undefined);
+
+    const invalidCases: Array<JSONObject> = [
+      { conversationId: "not-a-uuid", title: "Valid title" },
+      { conversationId: CONVERSATION_ID.toString(), title: "   " },
+      {
+        conversationId: CONVERSATION_ID.toString(),
+        title: "x".repeat(101),
+      },
+      {
+        conversationId: CONVERSATION_ID.toString(),
+        title: "Someone else's conversation",
+      },
+    ];
+
+    for (const body of invalidCases) {
+      const call: RouteCall = await callRoute({
+        uri: "/ai-chat/rename-conversation",
+        body,
+      });
+      expect(call.thrown).toBeInstanceOf(BadDataException);
+    }
+
+    expect(updateSpy).not.toHaveBeenCalled();
+  });
 });

@@ -739,6 +739,21 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
                   chat.openConversation(conversationId);
                 }}
                 onDeleteConversation={chat.deleteConversation}
+                onRenameConversation={(
+                  conversationId: string,
+                  title: string,
+                ) => {
+                  chat.renameConversation(conversationId, title).catch(() => {
+                    // handled in the hook
+                  });
+                }}
+                hasMore={chat.hasMoreConversations}
+                isLoadingMore={chat.isLoadingMoreConversations}
+                onLoadMore={() => {
+                  chat.loadMoreConversations().catch(() => {
+                    // handled in the hook
+                  });
+                }}
               />
             </div>
           ) : (
@@ -769,7 +784,25 @@ const AskAiPanelSurface: FunctionComponent<PanelProps> = (
                     />
                   </div>
                 ) : (
-                  <AskAiConversation chat={chat} />
+                  <AskAiConversation
+                    chat={chat}
+                    onFocusComposer={() => {
+                      const textarea: HTMLTextAreaElement | null =
+                        panelRef.current?.querySelector<HTMLTextAreaElement>(
+                          COMPOSER_TEXT_BOX_SELECTOR,
+                        ) || null;
+                      if (!textarea) {
+                        return;
+                      }
+                      textarea.focus({ preventScroll: true });
+                      if (typeof requestAnimationFrame === "function") {
+                        requestAnimationFrame(() => {
+                          const end: number = textarea.value.length;
+                          textarea.setSelectionRange(end, end);
+                        });
+                      }
+                    }}
+                  />
                 )}
                 <div
                   aria-hidden="true"

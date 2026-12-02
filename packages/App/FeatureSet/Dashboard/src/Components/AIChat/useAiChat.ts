@@ -55,6 +55,7 @@ import PageContextUtil, {
 export type ChatMessageFeedback = AIConversationMessageFeedback;
 
 const POLL_INTERVAL_MS: number = 1200;
+const CONVERSATIONS_PAGE_SIZE: number = 25;
 
 /*
  * A provider the user can pick in the chat provider switcher. Mirrors the
@@ -141,14 +142,18 @@ export interface UseAiChat {
   openConversation: (conversationId: string) => void;
   newConversation: () => void;
   deleteConversation: (conversationId: string) => void;
+  renameConversation: (conversationId: string, title: string) => Promise<void>;
+  hasMoreConversations: boolean;
+  isLoadingMoreConversations: boolean;
+  loadMoreConversations: () => Promise<void>;
   /*
    * True from opening a conversation until its messages arrive, so a
    * surface can say it is loading rather than show an empty thread.
    */
   isLoadingConversation: boolean;
   /*
-   * Asks again the question an answer that failed was for, as a new turn
-   * of the same conversation.
+   * Asks again the question an answer was for (whether failed or completed),
+   * as a new turn of the same conversation.
    */
   retryAnswer: (assistantMessageId: string) => void;
 }
@@ -180,6 +185,10 @@ export function useAiChat(options: {
   const locationPathname: string = useLocation().pathname;
 
   const [conversations, setConversations] = useState<Array<AIConversation>>([]);
+  const [conversationsTotalCount, setConversationsTotalCount] =
+    useState<number>(0);
+  const [isLoadingMoreConversations, setIsLoadingMoreConversations] =
+    useState<boolean>(false);
   const [activeConversationId, setActiveConversationId] = useState<
     string | undefined
   >(undefined);
@@ -224,6 +233,13 @@ export function useAiChat(options: {
     useState<boolean>(false);
   const [isLoadingConversation, setIsLoadingConversation] =
     useState<boolean>(false);
+
+  const conversationsRef: React.MutableRefObject<Array<AIConversation>> =
+    useRef<Array<AIConversation>>(conversations);
+  conversationsRef.current = conversations;
+
+  const isLoadingMoreConversationsRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(false);
 
   const activeConversationIdRef: React.MutableRefObject<string | undefined> =
     useRef<string | undefined>(undefined);
@@ -403,12 +419,79 @@ export function useAiChat(options: {
             sort: {
               lastMessageAt: SortOrder.Descending,
             },
-            limit: 25,
+            limit: CONVERSATIONS_PAGE_SIZE,
             skip: 0,
           });
         setConversations(result.data);
+        setConversationsTotalCount(
+          typeof result.count === "number" ? result.count : result.data.length,
+        );
       } catch (err) {
         setError(API.getFriendlyMessage(err));
+      }
+    }, []);
+
+  const loadMoreConversations: () => Promise<void> =
+    useCallback(async (): Promise<void> => {
+      if (isLoadingMoreConversationsRef.current) {
+        return;
+      }
+
+      isLoadingMoreConversationsRef.current = true;
+      setIsLoadingMoreConversations(true);
+
+      try {
+        const skip: number = conversationsRef.current.length;
+        const result: ListResult<AIConversation> =
+          await ModelAPI.getList<AIConversation>({
+            modelType: AIConversation,
+            query: {},
+            select: {
+              _id: true,
+              title: true,
+              lastMessageAt: true,
+              llmProviderId: true,
+              permissionMode: true,
+            },
+            sort: {
+              lastMessageAt: SortOrder.Descending,
+            },
+            limit: CONVERSATIONS_PAGE_SIZE,
+            skip: skip,
+          });
+
+        let mergedLength: number = skip;
+        setConversations((current: Array<AIConversation>) => {
+          const seenIds: Set<string> = new Set(
+            current
+              .map((item: AIConversation): string => {
+                return item.id?.toString() || "";
+              })
+              .filter(Boolean),
+          );
+          const appended: Array<AIConversation> = result.data.filter(
+            (item: AIConversation): boolean => {
+              const id: string = item.id?.toString() || "";
+              if (!id || seenIds.has(id)) {
+                return false;
+              }
+              seenIds.add(id);
+              return true;
+            },
+          );
+          const merged: Array<AIConversation> = [...current, ...appended];
+          mergedLength = merged.length;
+          return merged;
+        });
+
+        setConversationsTotalCount(
+          typeof result.count === "number" ? result.count : mergedLength,
+        );
+      } catch (err) {
+        setError(API.getFriendlyMessage(err));
+      } finally {
+        isLoadingMoreConversationsRef.current = false;
+        setIsLoadingMoreConversations(false);
       }
     }, []);
 
@@ -616,6 +699,9 @@ export function useAiChat(options: {
     lastProjectIdRef.current = projectIdString;
     isPageContextExplicitlyDetachedRef.current = false;
     setConversations([]);
+    setConversationsTotalCount(0);
+    isLoadingMoreConversationsRef.current = false;
+    setIsLoadingMoreConversations(false);
     setActiveConversationId(undefined);
     activeConversationIdRef.current = undefined;
     setProviders([]);
@@ -878,6 +964,9 @@ export function useAiChat(options: {
           return conversation.id?.toString() !== conversationId;
         });
       });
+      setConversationsTotalCount((current: number): number => {
+        return Math.max(0, current - 1);
+      });
 
       if (activeConversationIdRef.current === conversationId) {
         newConversation();
@@ -898,6 +987,66 @@ export function useAiChat(options: {
         });
     },
     [fetchConversations, newConversation],
+  );
+
+  const renameConversation: (
+    conversationId: string,
+    title: string,
+  ) => Promise<void> = useCallback(
+    async (conversationId: string, title: string): Promise<void> => {
+      const normalizedTitle: string = title.replace(/\s+/g, " ").trim();
+      if (!normalizedTitle) {
+        return;
+      }
+
+      const existing: AIConversation | undefined =
+        conversationsRef.current.find((item: AIConversation): boolean => {
+          return item.id?.toString() === conversationId;
+        });
+      const previousTitle: string | undefined = existing?.title;
+
+      if (previousTitle === normalizedTitle) {
+        return;
+      }
+
+      setConversations((current: Array<AIConversation>) => {
+        return current.map((item: AIConversation) => {
+          if (item.id?.toString() === conversationId) {
+            item.title = normalizedTitle;
+          }
+          return item;
+        });
+      });
+
+      try {
+        const response: HTTPResponse<JSONObject> | HTTPErrorResponse =
+          await API.post<JSONObject>({
+            url: URL.fromString(
+              APP_API_URL.toString() + "/ai-chat/rename-conversation",
+            ),
+            data: {
+              conversationId: conversationId,
+              title: normalizedTitle,
+            },
+            headers: ModelAPI.getCommonHeaders(),
+          });
+
+        if (response instanceof HTTPErrorResponse) {
+          throw response;
+        }
+      } catch (err) {
+        setConversations((current: Array<AIConversation>) => {
+          return current.map((item: AIConversation) => {
+            if (item.id?.toString() === conversationId) {
+              item.title = previousTitle;
+            }
+            return item;
+          });
+        });
+        setError(API.getFriendlyMessage(err));
+      }
+    },
+    [],
   );
 
   const sendMessage: (contentOverride?: string) => Promise<void> = useCallback(
@@ -1260,6 +1409,9 @@ export function useAiChat(options: {
     [messages, sendMessage],
   );
 
+  const hasMoreConversations: boolean =
+    conversations.length < conversationsTotalCount;
+
   return {
     conversations,
     activeConversationId,
@@ -1296,6 +1448,10 @@ export function useAiChat(options: {
     openConversation,
     newConversation,
     deleteConversation,
+    renameConversation,
+    hasMoreConversations,
+    isLoadingMoreConversations,
+    loadMoreConversations,
     isLoadingConversation,
     retryAnswer,
   };

@@ -49,6 +49,10 @@ export interface ComponentProps {
     | undefined;
   // Asks again the question a failed answer was for.
   onRetry?: ((assistantMessageId: string) => void) | undefined;
+  // Regenerates the latest completed assistant answer by re-asking its prompt.
+  onRegenerate?: ((assistantMessageId: string) => void) | undefined;
+  // Populates and focuses the composer with an earlier user message.
+  onEditAndReask?: ((prompt: string) => void) | undefined;
   /*
    * While an answer is being written: its run's events, drawn as one quiet
    * line at the end of the last turn that opens into its steps.
@@ -435,6 +439,24 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
                 : "sm:opacity-0 sm:group-hover/answer:opacity-100 sm:group-focus-within/answer:opacity-100"
             }`}
           >
+            {isLatest && props.onRegenerate ? (
+              <button
+                type="button"
+                title={translator.translateText("Regenerate") as string}
+                aria-label={translator.translateText("Regenerate") as string}
+                disabled={Boolean(props.isWorking)}
+                onClick={() => {
+                  props.onRegenerate?.(messageId);
+                }}
+                data-testid="ai-chat-regenerate"
+                className={`${QUIET_BUTTON_CLASS_NAME} disabled:opacity-40`}
+              >
+                <Icon icon={IconProp.ArrowPath} className="h-3.5 w-3.5" />
+                <span>{translator.translateText("Regenerate")}</span>
+              </button>
+            ) : (
+              <></>
+            )}
             <button
               type="button"
               title={translator.translateText("Copy answer")}
@@ -627,11 +649,16 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
       : "";
 
     if (message.role === AIChatMessageRole.User) {
+      const userCopyKey: string = `user:${messageId}`;
+      const userCopyStatus: ClipboardCopyStatus =
+        clipboard.statusOf(userCopyKey);
+      const hasQuestionText: boolean = Boolean(message.contentInMarkdown);
+
       return (
         <div
           key="question"
           data-testid="ai-chat-question"
-          className="flex justify-end"
+          className="group/question flex flex-col items-end gap-1"
         >
           {/*
            * The question reads its own way: one asked in English on a
@@ -648,6 +675,56 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
           >
             {message.contentInMarkdown}
           </div>
+          {hasQuestionText ? (
+            <div
+              data-testid="ai-chat-question-actions"
+              className={`flex items-center gap-0.5 text-xs transition-opacity duration-150 motion-reduce:transition-none ${
+                userCopyStatus !== ClipboardCopyStatus.Idle
+                  ? "opacity-100"
+                  : "sm:opacity-0 sm:group-hover/question:opacity-100 sm:group-focus-within/question:opacity-100"
+              }`}
+            >
+              <button
+                type="button"
+                title={translator.translateText("Copy message") as string}
+                aria-label={translator.translateText("Copy message") as string}
+                onClick={() => {
+                  if (!message.contentInMarkdown) {
+                    return;
+                  }
+                  void clipboard.copy(message.contentInMarkdown, userCopyKey);
+                }}
+                data-testid="ai-chat-copy-question"
+                data-copy-state={userCopyStatus}
+                className={QUIET_BUTTON_CLASS_NAME}
+              >
+                {renderCopyButtonContent(userCopyKey)}
+              </button>
+              {props.onEditAndReask ? (
+                <button
+                  type="button"
+                  title={translator.translateText("Edit & re-ask") as string}
+                  aria-label={
+                    translator.translateText("Edit & re-ask") as string
+                  }
+                  onClick={() => {
+                    if (message.contentInMarkdown) {
+                      props.onEditAndReask?.(message.contentInMarkdown);
+                    }
+                  }}
+                  data-testid="ai-chat-edit-question"
+                  className={QUIET_BUTTON_CLASS_NAME}
+                >
+                  <Icon icon={IconProp.Pencil} className="h-3.5 w-3.5" />
+                  <span>{translator.translateText("Edit & re-ask")}</span>
+                </button>
+              ) : (
+                <></>
+              )}
+            </div>
+          ) : (
+            <></>
+          )}
         </div>
       );
     }
