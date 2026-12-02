@@ -807,7 +807,7 @@ const DashboardToolbar: FunctionComponent<ComponentProps> = (
                         props.onStartAndEndDateChange(startAndEndDate);
                       }}
                       dataTestIdPrefix="dashboard-time-range"
-                      dropdownWidthInPx={288}
+                      dropdownWidthInPx={320}
                       defaultRange={props.defaultTimeRange}
                       isOnDefaultRange={props.isOnDefaultTimeRange}
                       onDefaultRangeSelect={props.onDefaultTimeRangeSelect}
