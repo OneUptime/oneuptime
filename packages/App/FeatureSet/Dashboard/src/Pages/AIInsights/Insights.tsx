@@ -27,6 +27,7 @@ import Button, {
   ButtonSize,
   ButtonStyleType,
 } from "Common/UI/Components/Button/Button";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import EmptyState, {
   EmptyStateSize,
 } from "Common/UI/Components/EmptyState/EmptyState";
@@ -1138,7 +1139,13 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                     // handled inside handleBulkAction
                   });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className={`inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+                  {
+                    isBusy: isBulkWorking,
+                    isLocked: dismissibleSelected.length === 0,
+                    hoverClassName: "hover:bg-rose-50",
+                  },
+                )}`}
               >
                 <Icon icon={IconProp.Close} className="h-3.5 w-3.5" />
                 <span>
@@ -1156,7 +1163,13 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                     // handled inside handleBulkAction
                   });
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50 hover:text-gray-900 disabled:cursor-not-allowed disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className={`inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+                  {
+                    isBusy: isBulkWorking,
+                    isLocked: resolvableSelected.length === 0,
+                    hoverClassName: "hover:bg-gray-50 hover:text-gray-900",
+                  },
+                )}`}
               >
                 <Icon icon={IconProp.CheckCircle} className="h-3.5 w-3.5" />
                 <span>
@@ -1172,7 +1185,12 @@ const AIInsightsPage: FunctionComponent<AIInsightsPageProps> = (
                 onClick={() => {
                   setSelectedIds(new Set());
                 }}
-                className="rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:bg-white hover:text-gray-900 disabled:opacity-40 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                className={`rounded-lg px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${getHandDrawnButtonStateClassName(
+                  {
+                    isBusy: isBulkWorking,
+                    hoverClassName: "hover:bg-white hover:text-gray-900",
+                  },
+                )}`}
               >
                 {translator.translateText("Clear selection")}
               </button>

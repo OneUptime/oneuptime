@@ -12,6 +12,7 @@ import {
 } from "Common/Types/AI/AIChatTypes";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
+import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Icon from "Common/UI/Components/Icon/Icon";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useClipboardCopy, {
@@ -449,7 +450,11 @@ const ChatMessageList: FunctionComponent<ComponentProps> = (
                   props.onRegenerate?.(messageId);
                 }}
                 data-testid="ai-chat-regenerate"
-                className={`${QUIET_BUTTON_CLASS_NAME} disabled:opacity-40`}
+                className={`${QUIET_BUTTON_CLASS_NAME} ${getHandDrawnButtonStateClassName(
+                  {
+                    isBusy: Boolean(props.isWorking),
+                  },
+                )}`}
               >
                 <Icon icon={IconProp.ArrowPath} className="h-3.5 w-3.5" />
                 <span>{translator.translateText("Regenerate")}</span>

@@ -235,8 +235,7 @@ const OtpCodeInput: FunctionComponent<ComponentProps> = (
               "flex h-12 items-center justify-center rounded-lg border font-mono text-lg font-semibold tabular-nums transition-all select-none ";
 
             if (props.disabled) {
-              slotClassName +=
-                "border-gray-200 bg-gray-100 text-gray-500 cursor-not-allowed";
+              slotClassName += "border-gray-200 bg-gray-100 text-gray-500";
             } else if (hasError) {
               slotClassName += isActiveSlot
                 ? "border-red-500 bg-white text-red-900 ring-2 ring-red-500"
