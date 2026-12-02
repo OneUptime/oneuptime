@@ -18,6 +18,10 @@ import {
   workspaceSection,
 } from "./DocsDashboardMenus";
 import { escapeRegExp } from "./DocsTranslationChecks";
+import {
+  getWordOfMeaningKey,
+  withMeaningKeyAsItsWord,
+} from "Common/Types/MeaningKeys";
 import CriteriaNameUtil from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaName";
 import CriteriaFilterUiUtil from "../../../FeatureSet/Dashboard/src/Utils/Form/Monitor/CriteriaFilter";
 import { MonitorMoreFieldsTitles } from "../../../FeatureSet/Dashboard/src/Components/Form/Monitor/MonitorMoreFields";
@@ -45,6 +49,8 @@ import {
 } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemCommentThreads";
 import {
   POSTMORTEM_TEMPLATE_SECTIONS,
+  PostmortemKeyFacts,
+  getPostmortemKeyFacts,
   getTimelineTable,
 } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemDocumentContent";
 import { getPostmortemSlashCommands } from "../../../FeatureSet/Dashboard/src/Components/Postmortem/Document/PostmortemSlashCommands";
@@ -728,8 +734,9 @@ const POSTMORTEM_HISTORY_MODAL: string = readDashboardSource(
 const COLLABORATIVE_EDITOR: string = readCommonSource(
   "UI/Components/CollaborativeEditor/CollaborativeEditor.tsx",
 );
-const EDITOR_TOOLBAR: string = readCommonSource(
-  "UI/Components/CollaborativeEditor/EditorToolbar.tsx",
+// No toolbar: the menu over the words selected (#12072).
+const SELECTION_MENU: string = readCommonSource(
+  "UI/Components/CollaborativeEditor/SelectionMenu.tsx",
 );
 const DOCUMENT_PRESENCE: string = readCommonSource(
   "UI/Components/CollaborativeEditor/DocumentPresence.tsx",
@@ -3741,7 +3748,9 @@ describe("where a postmortem is written", () => {
     expectLabelDeclared(POSTMORTEM_WORKSPACE, "POSTMORTEM_TITLE", "Postmortem");
     expect(POSTMORTEM_WORKSPACE).toContain("title={POSTMORTEM_TITLE}");
     expect(POSTMORTEM_WORKSPACE).toContain("<PostmortemCommentsPanel");
-    expect(POSTMORTEM_WORKSPACE).toContain("title: VERSION_HISTORY,");
+    // Its earlier versions, from the card's ⋯.
+    expect(POSTMORTEM_MORE_MENU).toContain("text={VERSION_HISTORY}");
+    expect(POSTMORTEM_WORKSPACE).toContain("onOpenHistory={");
     expectLabelDeclared(POSTMORTEM_PAGE, "PUBLISHING_TITLE", "Publishing");
     expect(POSTMORTEM_PAGE).toContain("title: PUBLISHING_TITLE,");
     // The postmortem first, then its publishing.
@@ -3778,7 +3787,27 @@ describe("where a postmortem is written", () => {
     );
   });
 
-  it("opens on its status and owners, then the facts it is written from, read off the incident", () => {
+  it("opens on its status and owners, then the facts it is written from, read off the incident, how long it lasted only where that is not its time to resolve", () => {
+    // The facts of an incident through these states, each so many minutes after 10:00.
+    const factsThrough: (
+      states: Array<[string, number]>,
+    ) => PostmortemKeyFacts = (
+      states: Array<[string, number]>,
+    ): PostmortemKeyFacts => {
+      return getPostmortemKeyFacts({
+        declaredAt: new Date(Date.UTC(2026, 10, 2, 10, 0)),
+        timelines: states.map(
+          (state: [string, number]): { stateId: string; startsAt: Date } => {
+            return {
+              stateId: state[0],
+              startsAt: new Date(Date.UTC(2026, 10, 2, 10, state[1])),
+            };
+          },
+        ),
+        acknowledgedStateIds: ["acknowledged"],
+        resolvedStateIds: ["resolved"],
+      });
+    };
     const card: string = between(
       POSTMORTEM_WORKSPACE,
       'data-testid="postmortem-workspace"',
@@ -3814,12 +3843,62 @@ describe("where a postmortem is written", () => {
       '"Time to resolve"',
       "LASTED",
     ]);
+    expect(compact(POSTMORTEM_KEY_FACTS)).toContain(
+      compact('id: "duration",\n      label: LASTED,'),
+    );
+
+    const open: PostmortemKeyFacts = factsThrough([
+      ["created", 0],
+      ["acknowledged", 5],
+    ]);
+    const resolvedOnce: PostmortemKeyFacts = factsThrough([
+      ["created", 0],
+      ["acknowledged", 5],
+      ["resolved", 30],
+    ]);
+    const resolvedAgain: PostmortemKeyFacts = factsThrough([
+      ["created", 0],
+      ["acknowledged", 5],
+      ["resolved", 30],
+      ["created", 60],
+      ["resolved", 120],
+    ]);
+
+    // Still open: how long it has lasted so far, which nothing else says.
+    expect(open.isResolved).toBe(false);
+    expect(open.durationEndsAt).toBeUndefined();
+    expectLabelDeclared(POSTMORTEM_KEY_FACTS, "ONGOING", "{{duration}} so far");
+    expect(compact(POSTMORTEM_KEY_FACTS)).toContain(
+      compact("translator.translateTemplate(ONGOING, {"),
+    );
+    // Resolved once: it lasted its time to resolve.
+    expect(resolvedOnce.isResolved).toBe(true);
+    expect(resolvedOnce.durationEndsAt?.getTime()).toBe(
+      resolvedOnce.resolvedAt?.getTime(),
+    );
+    // Reopened and resolved again: it lasted longer than its time to resolve.
+    expect(resolvedAgain.resolvedAt?.toISOString()).toBe(
+      "2026-11-02T10:30:00.000Z",
+    );
+    expect(resolvedAgain.durationEndsAt?.toISOString()).toBe(
+      "2026-11-02T12:00:00.000Z",
+    );
+    // So the strip shows Lasted only where its end is not the first resolution.
+    expect(compact(POSTMORTEM_KEY_FACTS)).toContain(
+      compact(
+        "const isLastedItsOwn: boolean = Boolean(\n    !keyFacts.isResolved ||\n      !keyFacts.resolvedAt ||\n      !keyFacts.durationEndsAt ||\n      keyFacts.durationEndsAt.getTime() !== keyFacts.resolvedAt.getTime(),\n  );",
+      ),
+    );
+    expect(compact(POSTMORTEM_KEY_FACTS)).toContain(
+      compact('return fact.id !== "duration" || isLastedItsOwn;'),
+    );
+    expect(POSTMORTEM_KEY_FACTS).toContain("{shown.map(");
     expect(writing).toContain(
-      "The **Postmortem** card shows the postmortem's **Status** and **Owners**, then the facts it is written from, read off the incident: its **Severity**, when it **Started**, its **Time to acknowledge** and **Time to resolve**, and how long it **Lasted**.",
+      "The **Postmortem** card shows the postmortem's **Status** and **Owners**, then, under them, the facts it is written from, read off the incident: its **Severity**, when it **Started**, and its **Time to acknowledge** and **Time to resolve**. While the incident is still open, they also show how long it has **Lasted** so far. Once it is resolved, they show **Lasted** only if it was reopened and resolved again, because otherwise it equals the time to resolve.",
     );
   });
 
-  it("formats with its toolbar, and adds the incident's timeline, oldest first, or the sections to fill in with /", () => {
+  it("formats the words selected from the menu over them, and adds blocks with /: the incident's timeline, oldest first, or the sections to fill in", () => {
     const blocks: ReturnType<typeof getPostmortemSlashCommands> =
       getPostmortemSlashCommands({
         insertTimeline: (): void => {},
@@ -3869,23 +3948,59 @@ describe("where a postmortem is written", () => {
       expect(templateSection.prompt.trim()).not.toBe("");
     }
 
-    // The toolbar's words.
-    for (const label of [
-      "Heading 1",
-      "Bold",
-      "Italic",
-      "Bullet List",
-      "Task List",
-      "Code",
-      "Table",
-      "Quote",
-    ]) {
-      expect(EDITOR_TOOLBAR).toContain(`label: "${label}",`);
-    }
-
-    expect(EDITOR_TOOLBAR).toContain('label="Link"');
+    // No toolbar: the editor draws a menu over the words selected.
+    expect(COLLABORATIVE_EDITOR).toContain("<SelectionMenu");
+    expect(COLLABORATIVE_EDITOR).not.toContain("EditorToolbar");
+    // Shown while words are selected: over them, under them on a touch screen.
+    expect(compact(SELECTION_MENU)).toContain(
+      compact("((props.isLinkOpen && canFormat) || isSelectingWords(editor));"),
+    );
+    expect(SELECTION_MENU).toContain(
+      'side={isTouchScreen() ? "bottom" : "top"}',
+    );
+    /*
+     * Its marks, in order, then a link, for someone who may write it - each
+     * as English draws it: Bold is bold text's own key, worded apart from
+     * the status page's Bold theme (MeaningKeys).
+     */
+    expect(
+      Array.from(
+        between(
+          SELECTION_MENU,
+          "export const getSelectionActions",
+          "// Keeps the editor's focus",
+        ).matchAll(/\n\s+label: "([^"]+)",/g),
+      ).map((match: RegExpMatchArray): string => {
+        return withMeaningKeyAsItsWord(match[1] as string);
+      }),
+    ).toEqual(["Bold", "Italic", "Strikethrough", "Code"]);
+    expect(SELECTION_MENU).toContain('label: "Bold (text formatting)",');
+    expect(getWordOfMeaningKey("Bold (text formatting)")).toBe("Bold");
+    expect(SELECTION_MENU).toContain('label="Link"');
+    expect(compact(SELECTION_MENU)).toContain(
+      compact("const canFormat: boolean = props.isEditable;"),
+    );
+    expect(compact(SELECTION_MENU)).toContain(
+      compact(
+        "{canFormat ? (\n              <>\n                {getSelectionActions().map(",
+      ),
+    );
+    // Headings, lists, task lists, tables and quotes are blocks of the / menu.
+    expect(
+      blocks.map((block: { title: string }): string => {
+        return block.title;
+      }),
+    ).toEqual(
+      expect.arrayContaining([
+        "Heading 1",
+        "Bullet List",
+        "Task List",
+        "Table",
+        "Quote",
+      ]),
+    );
     expect(writing).toContain(
-      "The toolbar above it formats your words: headings, bold and italic, lists and task lists, links, code, tables and quotes.",
+      "Select words to format them: a menu over them, or under them on a touch screen, offers **Bold**, **Italic**, **Strikethrough**, **Code** and **Link**. Headings, lists, task lists, tables and quotes are blocks.",
     );
     expect(writing).toContain(
       "Type `/` to add a block: **Incident Timeline** puts in the incident's state changes and notes as a table, oldest first, and **Postmortem Sections** the sections a postmortem answers, from the summary to the lessons learned, each with a line that says what goes there.",
@@ -3938,19 +4053,17 @@ describe("where a postmortem is written", () => {
       "export const DocumentSaveStatus",
     );
 
-    expectLabelDeclared(
-      POSTMORTEM_WORKSPACE,
-      "POSTMORTEM_DESCRIPTION",
-      "Write it together: everyone sees each edit as it is typed. Select words to comment on them, type @ to mention someone and / to add a block.",
+    const header: string = compact(
+      between(POSTMORTEM_WORKSPACE, "rightElement={", "buttons={["),
     );
+
     // Each writer's cursor, by their name.
     expect(POSTMORTEM_WORKSPACE).toContain(
       "user: { name: person.name, color: person.color },",
     );
-    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
-      compact("<DocumentPeople people={people} />"),
-    );
-    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+    // Who else has it open, and whether the edits are kept, in the card's header.
+    expect(header).toContain(compact("<DocumentPeople people={people} />"));
+    expect(header).toContain(
       compact("<DocumentSaveStatus state={syncState} />"),
     );
     expect(compact(statusLook)).toContain(
@@ -4222,7 +4335,15 @@ describe("commenting on a postmortem and mentioning people", () => {
     });
   }
 
-  it("is the Comments panel, beside the postmortem on a wide screen and under it otherwise", () => {
+  it("is the Comments panel, beside the postmortem on a wide screen and under it otherwise, shown while threads are open and by the button in the card's header", () => {
+    const toggle: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        'key="postmortem-comments-toggle"',
+        "<PostmortemMoreMenu",
+      ),
+    );
+
     expectLabelDeclared(
       POSTMORTEM_COMMENTS_PANEL,
       "COMMENTS_TITLE",
@@ -4235,8 +4356,44 @@ describe("commenting on a postmortem and mentioning people", () => {
         "</Card>",
       ),
     ).toContain("<PostmortemCommentsPanel");
+    // Shown while threads are open, until the reader shows or hides it.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "const openThreadCount: number = comments.comments.filter(\n    (comment: IncidentPostmortemComment): boolean => {\n      return !comment.threadId && !comment.isResolved;\n    },\n  ).length;",
+      ),
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "const isCommentsOpen: boolean =\n    Boolean(pendingComment) ||\n    (commentsChoice === null ? openThreadCount > 0 : commentsChoice);",
+      ),
+    );
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        '{isCommentsOpen ? (\n              <div\n                id="postmortem-comments"',
+      ),
+    );
+    // The button in the card's header: the open threads counted, Show comments or Hide comments.
+    expectLabelDeclared(
+      POSTMORTEM_COMMENTS_PANEL,
+      "SHOW_COMMENTS",
+      "Show comments",
+    );
+    expectLabelDeclared(
+      POSTMORTEM_COMMENTS_PANEL,
+      "HIDE_COMMENTS",
+      "Hide comments",
+    );
+    expect(toggle).toContain(
+      compact(
+        "title={\n              openThreadCount > 0\n                ? translator.formatNumber(openThreadCount)\n                : undefined\n            }",
+      ),
+    );
+    expect(toggle).toContain(
+      compact("tooltip={isCommentsOpen ? HIDE_COMMENTS : SHOW_COMMENTS}"),
+    );
+    expect(toggle).toContain(compact("setCommentsChoice(!isCommentsOpen);"));
     expect(commenting).toContain(
-      "**Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem.",
+      "**Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem. It is shown while threads are open, and the button in the card's header that counts them, **Show comments** or **Hide comments**, shows and hides it.",
     );
   });
 
@@ -4273,9 +4430,23 @@ describe("commenting on a postmortem and mentioning people", () => {
     );
   });
 
-  it("comments on selected words from the toolbar, their words highlighted while the thread is open", () => {
-    expectLabelDeclared(EDITOR_TOOLBAR, "COMMENT_ON_SELECTION", "Comment");
-    expect(EDITOR_TOOLBAR).toContain("disabled={!hasSelection}");
+  it("comments on selected words from the menu over them, their words highlighted while the thread is open", () => {
+    expectLabelDeclared(SELECTION_MENU, "COMMENT_ON_SELECTION", "Comment");
+    // In the menu while words are selected, for whoever may comment.
+    expect(compact(SELECTION_MENU)).toContain(
+      compact(
+        "const isShown: boolean =\n    (canFormat || canComment) &&\n    ((props.isLinkOpen && canFormat) || isSelectingWords(editor));",
+      ),
+    );
+    expect(compact(SELECTION_MENU)).toContain(
+      compact("const canComment: boolean = Boolean(props.onComment);"),
+    );
+    expect(compact(COLLABORATIVE_EDITOR)).toContain(
+      compact("onComment={props.onComment ? requestComment : undefined}"),
+    );
+    expect(POSTMORTEM_WORKSPACE).toContain(
+      "onComment: canComment ? onComment : undefined,",
+    );
     // Only the open threads' words are highlighted, and pressing them opens the thread.
     expect(compact(POSTMORTEM_WORKSPACE)).toContain(
       compact("return !comment.threadId && !comment.isResolved;"),
@@ -4283,6 +4454,12 @@ describe("commenting on a postmortem and mentioning people", () => {
     expect(POSTMORTEM_WORKSPACE).toContain("openThreadIds: openThreadIds,");
     expect(COLLABORATIVE_EDITOR).toContain(
       "if (threadId && propsRef.current.openThreadIds.includes(threadId)) {",
+    );
+    // ...with Comments shown, though it was hidden.
+    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
+      compact(
+        "onThreadClicked: (threadId: string): void => {\n            setActiveThreadId(threadId);\n            setCommentsChoice(true);",
+      ),
     );
     // The thread quotes them, and its quote finds them.
     expect(POSTMORTEM_COMMENTS_PANEL).toContain(
@@ -4294,28 +4471,95 @@ describe("commenting on a postmortem and mentioning people", () => {
       ),
     );
     expect(commenting).toContain(
-      "- To comment on some words, select them and click **Comment** in the toolbar. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.",
+      "- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.",
     );
   });
 
-  it("comments on the whole postmortem with Comment on the Postmortem", () => {
+  it("comments on the whole postmortem with Comment on the Postmortem, the + at the top of Comments, which opens on the box for one before anyone has commented", () => {
+    const panelHeader: string = compact(
+      between(
+        POSTMORTEM_COMMENTS_PANEL,
+        'data-testid="postmortem-comments"',
+        "{props.comments.error ? (",
+      ),
+    );
+    const nothingOpen: string = compact(
+      between(
+        POSTMORTEM_COMMENTS_PANEL,
+        'data-testid="postmortem-comments-empty"',
+        "{openCount > 0 ? (",
+      ),
+    );
+
     expectLabelDeclared(
       POSTMORTEM_COMMENTS_PANEL,
       "COMMENT_ON_POSTMORTEM",
       "Comment on the Postmortem",
     );
-    expect(POSTMORTEM_COMMENTS_PANEL).toContain(
-      "title={COMMENT_ON_POSTMORTEM}",
+    // A + at the top of Comments, named Comment on the Postmortem, once there is a thread.
+    expect(panelHeader).toContain(
+      compact(
+        "{props.canComment && !isWritingPageComment && hasThreads ? (\n            <Button\n              icon={IconProp.Add}\n              buttonStyle={ButtonStyleType.ICON}\n              ariaLabel={COMMENT_ON_POSTMORTEM}\n              tooltip={COMMENT_ON_POSTMORTEM}",
+      ),
+    );
+    expect(compact(POSTMORTEM_COMMENTS_PANEL)).toContain(
+      compact(
+        "const hasThreads: boolean = openCount + threads.resolved.length > 0;",
+      ),
+    );
+    // Before any thread, the box for the first comment: one on the whole postmortem.
+    expect(nothingOpen).toContain(
+      compact(
+        "{props.canComment && !hasThreads ? (\n            <PostmortemCommentComposer",
+      ),
+    );
+    expect(nothingOpen).toContain(
+      compact("await createComment({ draft: draft });"),
     );
     expect(commenting).toContain(
-      "- To comment on the whole postmortem, click **Comment on the Postmortem**.",
+      "- To comment on the whole postmortem, click **Comment on the Postmortem**, the + at the top of **Comments**. On a postmortem nobody has commented on yet, **Show comments** opens **Comments** with the box for the first comment.",
     );
   });
 
-  it("replies to, resolves and reopens a thread, the resolved ones apart with who resolved them", () => {
-    expect(POSTMORTEM_COMMENTS_PANEL).toContain('title="Reply"');
-    expect(POSTMORTEM_COMMENTS_PANEL).toContain(
-      'title={thread.isResolved ? "Reopen" : "Resolve"}',
+  it("replies to a thread under it, resolves and reopens it from a check on its first comment, the resolved ones apart with who resolved them", () => {
+    const commentSource: string = between(
+      POSTMORTEM_COMMENTS_PANEL,
+      "const renderComment:",
+      "const renderThread:",
+    );
+    const thread: string = between(
+      POSTMORTEM_COMMENTS_PANEL,
+      "const renderThread:",
+      "const openCount: number",
+    );
+    const resolve: string = compact(
+      between(
+        commentSource,
+        "{isRoot && props.canResolve ? (",
+        "{isOwn || props.isModerator ? (",
+      ),
+    );
+
+    // Reply, under the thread's comments.
+    expect(thread).toContain("{renderComment(thread.root, thread, true)}");
+    expect(thread).toContain('title="Reply"');
+    expect(thread.indexOf('title="Reply"')).toBeGreaterThan(
+      thread.indexOf("{renderComment(thread.root, thread, true)}"),
+    );
+    // Resolve, a check on the first comment's line, over its words; Reopen in its place.
+    expect(resolve).toContain(
+      compact("icon={thread.isResolved ? IconProp.Refresh : IconProp.Check}"),
+    );
+    expect(resolve).toContain(
+      compact('ariaLabel={thread.isResolved ? "Reopen" : "Resolve"}'),
+    );
+    expect(resolve).toContain(
+      compact('tooltip={thread.isResolved ? "Reopen" : "Resolve"}'),
+    );
+    expect(
+      commentSource.indexOf("{isRoot && props.canResolve ? ("),
+    ).toBeLessThan(
+      commentSource.indexOf("<LazyMarkdownViewer text={comment.note"),
     );
     expectLabelDeclared(
       POSTMORTEM_COMMENTS_PANEL,
@@ -4332,7 +4576,7 @@ describe("commenting on a postmortem and mentioning people", () => {
       'data["resolvedByUserId"] = isResolved',
     );
     expect(commenting).toContain(
-      "- **Reply** answers a thread, and **Resolve** closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen** opens one again.",
+      "- **Reply**, under a thread, answers it, and **Resolve**, the check on its first comment, closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen**, where **Resolve** was, opens one again.",
     );
   });
 
@@ -4358,7 +4602,7 @@ describe("commenting on a postmortem and mentioning people", () => {
       "Only the person who wrote this comment can change what it says.",
     );
     expect(POSTMORTEM_COMMENT_SERVICE).toContain(
-      "Only the person who wrote this comment, or a project owner or admin, can delete it.",
+      "Only the person who wrote this comment, or a Project Owner or Project Admin, can delete it.",
     );
     // A thread's replies go with the comment that starts it.
     expect(
@@ -4552,20 +4796,39 @@ describe("a postmortem's version history", () => {
   const history: string = section(postmortems, "## Version history");
   const version: IncidentPostmortemVersion = new IncidentPostmortemVersion();
 
-  it("is Version History, in the Postmortem card's header, newest first", () => {
+  it("is Version History, in the Postmortem card's ⋯, newest first", () => {
+    const cardMenu: string = compact(
+      between(
+        POSTMORTEM_WORKSPACE,
+        "<PostmortemMoreMenu",
+        'id="incident-postmortem"',
+      ),
+    );
+
     expectLabelDeclared(
       POSTMORTEM_HISTORY_MODAL,
       "VERSION_HISTORY",
       "Version History",
     );
-    expect(compact(POSTMORTEM_WORKSPACE)).toContain(
-      compact("buttons={[\n          {\n            title: VERSION_HISTORY,"),
+    // An item of the card's ⋯, whatever the reader may write.
+    expect(POSTMORTEM_MORE_MENU).toContain(
+      'import { VERSION_HISTORY } from "./Document/PostmortemHistoryModal";',
+    );
+    expect(compact(POSTMORTEM_MORE_MENU)).toContain(
+      compact(
+        'if (props.onOpenHistory) {\n    items.push(\n      <MoreMenuItem\n        key="version-history"\n        text={VERSION_HISTORY}',
+      ),
+    );
+    expect(cardMenu).toContain(
+      compact(
+        "onOpenHistory={(): void => {\n              setIsShowingHistory(true);\n            }}",
+      ),
     );
     expect(POSTMORTEM_HISTORY_MODAL).toContain(
       "sort: { createdAt: SortOrder.Descending },",
     );
     expect(history).toContain(
-      "**Version History**, in the **Postmortem** card's header, lists the postmortem's earlier versions, newest first:",
+      "**Version History**, in the **Postmortem** card's **⋯** menu, lists the postmortem's earlier versions, newest first:",
     );
   });
 
@@ -4690,7 +4953,7 @@ describe("a postmortem's version history", () => {
     );
   });
 
-  it("copies or downloads the postmortem as Markdown from the ⋯ beside Version History, for anyone who reads it", () => {
+  it("copies or downloads the postmortem as Markdown from the same ⋯ as Version History, for anyone who reads it", () => {
     const header: string = compact(
       between(POSTMORTEM_WORKSPACE, "buttons={[", 'id="incident-postmortem"'),
     );
@@ -4705,10 +4968,11 @@ describe("a postmortem's version history", () => {
       "DOWNLOAD_MARKDOWN",
       "Download Markdown",
     );
-    // Beside Version History.
-    expect(header.indexOf("<PostmortemMoreMenu")).toBeGreaterThan(
-      header.indexOf("title:VERSION_HISTORY,"),
-    );
+    // The card's ⋯, the one Version History is in.
+    expect(header).toContain("<PostmortemMoreMenu");
+    expect(header).toContain("onOpenHistory={");
+    expect(header).toContain("onCopyMarkdown={copyMarkdown}");
+    expect(header).toContain("onDownloadMarkdown={downloadMarkdown}");
     // Never behind the gate of writing it.
     expect(POSTMORTEM_MORE_MENU).toContain("if (props.onCopyMarkdown) {");
     expect(POSTMORTEM_MORE_MENU).toContain("if (props.onDownloadMarkdown) {");
@@ -4720,7 +4984,7 @@ describe("a postmortem's version history", () => {
       "? `incident-${number}-postmortem.md`",
     );
     expect(history).toContain(
-      "To take the postmortem elsewhere, open the **⋯** menu beside **Version History**: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.",
+      "To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.",
     );
   });
 

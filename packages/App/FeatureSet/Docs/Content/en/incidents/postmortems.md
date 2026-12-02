@@ -35,11 +35,11 @@ flowchart TB
 :::steps
 ### Open the postmortem
 
-Open the incident, then click **Postmortem** under **Investigation** in its side menu. The **Postmortem** card shows the postmortem's **Status** and **Owners**, then the facts it is written from, read off the incident: its **Severity**, when it **Started**, its **Time to acknowledge** and **Time to resolve**, and how long it **Lasted**. **Add owners**, beside the owners, makes one of your project's people or teams an owner of the incident right there.
+Open the incident, then click **Postmortem** under **Investigation** in its side menu. The **Postmortem** card shows the postmortem's **Status** and **Owners**, then, under them, the facts it is written from, read off the incident: its **Severity**, when it **Started**, and its **Time to acknowledge** and **Time to resolve**. While the incident is still open, they also show how long it has **Lasted** so far. Once it is resolved, they show **Lasted** only if it was reopened and resolved again, because otherwise it equals the time to resolve. **Add owners**, beside the owners, makes one of your project's people or teams an owner of the incident right there.
 
 ### Start writing
 
-Click into the postmortem, under the facts, and type. The toolbar above it formats your words: headings, bold and italic, lists and task lists, links, code, tables and quotes. Type `/` to add a block: **Incident Timeline** puts in the incident's state changes and notes as a table, oldest first, and **Postmortem Sections** the sections a postmortem answers, from the summary to the lessons learned, each with a line that says what goes there. While the postmortem is empty, **Start with**, under it, offers the same, and a template or a draft by OneUptime AI: see [Start from a template or an AI draft](#start-from-a-template-or-an-ai-draft).
+Click into the postmortem, under the facts, and type. Select words to format them: a menu over them, or under them on a touch screen, offers **Bold**, **Italic**, **Strikethrough**, **Code** and **Link**. Headings, lists, task lists, tables and quotes are blocks. Type `/` to add a block: **Incident Timeline** puts in the incident's state changes and notes as a table, oldest first, and **Postmortem Sections** the sections a postmortem answers, from the summary to the lessons learned, each with a line that says what goes there. While the postmortem is empty, **Start with**, under it, offers the same, and a template or a draft by OneUptime AI: see [Start from a template or an AI draft](#start-from-a-template-or-an-ai-draft).
 
 ### Write it together
 
@@ -58,11 +58,11 @@ Writing a postmortem takes the Project Owner, Project Admin, Project Member, Inc
 
 ## Comment and mention people
 
-Discuss the postmortem where it is written. **Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem.
+Discuss the postmortem where it is written. **Comments**, beside the postmortem on a wide screen and under it otherwise, lists the open threads: those on the postmortem's words in the order the words come, then those on the whole postmortem. It is shown while threads are open, and the button in the card's header that counts them, **Show comments** or **Hide comments**, shows and hides it.
 
-- To comment on some words, select them and click **Comment** in the toolbar. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.
-- To comment on the whole postmortem, click **Comment on the Postmortem**.
-- **Reply** answers a thread, and **Resolve** closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen** opens one again.
+- To comment on some words, select them and click **Comment** in the menu over them. The words stay highlighted while the thread is open: click them to open the thread, or click the thread's quote of them to find them.
+- To comment on the whole postmortem, click **Comment on the Postmortem**, the + at the top of **Comments**. On a postmortem nobody has commented on yet, **Show comments** opens **Comments** with the box for the first comment.
+- **Reply**, under a thread, answers it, and **Resolve**, the check on its first comment, closes it. **Show resolved threads** lists the closed ones, each with who resolved it, and **Reopen**, where **Resolve** was, opens one again.
 - In a comment's **⋯** menu, its writer can **Edit** it, and its writer, a Project Owner or a Project Admin can **Delete** it. Deleting the comment that starts a thread deletes its replies too.
 
 To mention someone, type `@` and part of their name, in the postmortem or in a comment, and pick them from the project's people. They are told by email and push, with the words around the mention and a link to the postmortem, unless they change their **Mentioned in a postmortem** setting under **User Settings → Notification Settings**, on the **Incidents** tab.
@@ -75,7 +75,7 @@ Commenting takes the Project Owner, Project Admin, Project Member, Incident Admi
 
 ## Version history
 
-**Version History**, in the **Postmortem** card's header, lists the postmortem's earlier versions, newest first:
+**Version History**, in the **Postmortem** card's **⋯** menu, lists the postmortem's earlier versions, newest first:
 
 - one each time an editing session that changed it ends, by when it ended and who edited it last;
 - one marked **Before it was replaced** each time a template, an AI draft or a restore replaced what it said;
@@ -83,7 +83,7 @@ Commenting takes the Project Owner, Project Admin, Project Member, Incident Admi
 
 Click a version to read it: **Changes since then** shows the lines added and removed since, and **As it read** shows the version as it was. **Restore This Version** makes the postmortem read as it did, for everyone writing it. What it said just before is kept as a version first, so a restore can be undone too.
 
-To take the postmortem elsewhere, open the **⋯** menu beside **Version History**: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.
+To take the postmortem elsewhere, open the same **⋯** menu: **Copy as Markdown** copies it as it reads now, and **Download Markdown** saves it as a file named after the incident, such as `incident-42-postmortem.md`. Anyone who can read the postmortem can do both.
 
 Saving a version takes the Project Owner, Project Admin, Project Member, Incident Admin or Incident Member role, or a custom role with the Create Postmortem Version permission, and restoring one takes writing the postmortem too. Reading versions takes what reading the incident takes. A version never changes, and only Project Owners and Project Admins can delete one, through the API.
 
