@@ -3,6 +3,8 @@ import type {
   IncidentState,
   StateTimelineItem,
 } from "../api/types";
+import { isAcknowledged } from "./acknowledgedState";
+import { findState, isResolvedState } from "./resolvedState";
 
 function formatShortDuration(ms: number): string {
   const safeMs: number = Math.max(0, ms);
@@ -52,11 +54,6 @@ export function computeResponseTimelineSummary(options: {
     return {};
   }
 
-  const stateById: Map<string, IncidentState | AlertState> = new Map();
-  for (const s of states) {
-    stateById.set(s._id, s);
-  }
-
   const sorted: StateTimelineItem[] = [...timeline].sort(
     (a: StateTimelineItem, b: StateTimelineItem): number => {
       return (parseMs(a.createdAt) ?? 0) - (parseMs(b.createdAt) ?? 0);
@@ -71,6 +68,7 @@ export function computeResponseTimelineSummary(options: {
 
   let firstAckMs: number | null = null;
   let lastResolveMs: number | null = null;
+  let wasResolved: boolean = false;
 
   for (const entry of sorted) {
     const stateId: string | undefined =
@@ -78,17 +76,22 @@ export function computeResponseTimelineSummary(options: {
     if (!stateId) {
       continue;
     }
-    const meta: IncidentState | AlertState | undefined = stateById.get(stateId);
+    const meta: IncidentState | AlertState | undefined = findState(
+      states,
+      stateId,
+    );
     const ts: number | null = parseMs(entry.createdAt);
     if (!meta || ts === null || ts < startMs) {
       continue;
     }
-    if (meta.isAcknowledgedState && firstAckMs === null) {
+    if (isAcknowledged(states, meta) && firstAckMs === null) {
       firstAckMs = ts;
     }
-    if (meta.isResolvedState) {
+    const resolved: boolean = isResolvedState(states, meta);
+    if (resolved && !wasResolved) {
       lastResolveMs = ts;
     }
+    wasResolved = resolved;
   }
 
   const timeToAcknowledge: string | undefined =

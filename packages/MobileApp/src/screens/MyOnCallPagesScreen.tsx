@@ -41,6 +41,10 @@ import {
 import { markOnCallObserverPagesSeen } from "../api/onCallObserverPages";
 import { PASS_ON_TEXT } from "../oncall/passOn";
 import { OBSERVER_PAGE_TEXT } from "../oncall/observerPage";
+import {
+  getAcknowledgedState,
+  type AcknowledgedRuleState,
+} from "../utils/acknowledgedState";
 import { getFriendlyErrorMessage } from "../utils/error";
 import type { OnCallPageItem } from "../api/types";
 import type {
@@ -88,7 +92,7 @@ async function acknowledgeResponderPage(
   let stateTransitionError: unknown = null;
 
   try {
-    let states: Array<{ _id: string; isAcknowledgedState?: boolean }> = [];
+    let states: Array<AcknowledgedRuleState> = [];
 
     if (recordType === "incident") {
       states = await fetchIncidentStates(projectId);
@@ -100,10 +104,8 @@ async function acknowledgeResponderPage(
       states = await fetchAlertEpisodeStates(projectId);
     }
 
-    const ackState: { _id: string; isAcknowledgedState?: boolean } | undefined =
-      states.find((state: { _id: string; isAcknowledgedState?: boolean }) => {
-        return Boolean(state.isAcknowledgedState);
-      });
+    const ackState: AcknowledgedRuleState | undefined =
+      getAcknowledgedState(states);
 
     if (!ackState) {
       throw new Error("No Acknowledged state is configured for this project.");
