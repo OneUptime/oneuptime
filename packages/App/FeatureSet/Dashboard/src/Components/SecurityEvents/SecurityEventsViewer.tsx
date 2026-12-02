@@ -1439,6 +1439,7 @@ const SecurityEventsViewer: FunctionComponent<ComponentProps> = (
         live={{
           isLive: isLive,
           onToggle: setIsLive,
+          pollIntervalMs: LIVE_POLL_INTERVAL_MS,
         }}
         toolbarLeadingActions={
           props.scope ? undefined : (
